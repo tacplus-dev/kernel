@@ -5,6 +5,17 @@ the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
 - **<title>** (<date>, <issue/run link>): <what and why>
+- **Another service's wildcard in a ceiling covers nothing** (2026-11-29, #81): kernel's generated `Grants`
+  catalog holds kernel's grants only, so `TenantAdminServiceImpl.entitlementsSubsetOf` compares a grant from
+  outside it (`DOPPELGANGER_DOPPELGANGER_UPDATE_TENANT_CONTEXT`) as its literal token. That bounds it, but a
+  sub-tenant ceiling holding that service's wildcard (`DOPPELGANGER_ANY`) does not cover its exact grants: the
+  ceiling has to list each one. Generating kernel's `Grants` from the platform's whole grant registry (every
+  service's `EntitlementGrant`s, not kernel's alone) would let wildcards compare across services.
+- **A ceiling for a top-level tenant from the registry** (2026-11-29, #81): a top-level tenant has no
+  `entitlements_ceiling` (the registry and the boot seed write none, and no RPC sets one), so it is unbounded,
+  like the tenants root above it. If an operator should bound what one tenant's pairs may hold, the place is a
+  ceiling on its `TenantRegistryEntry`, applied by `TenantRegistry.apply` (and to existing tenants, which
+  `seedBootstrapTenant` leaves as they are today).
 - **The fleet renders the GCE allow-list, and lets kernel reach Google** (2026-11-29, #80; tacplus-dev/roadmap
   decisions/offcluster-tokens-2026-11-28.md): kernel takes a GCE instance identity token once
   `Config.gce_identity_audience` is set, for the delegates whose `cloud_identities` list a `CLOUD_VENDOR_GCP`

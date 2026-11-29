@@ -1000,7 +1000,8 @@ to the namespace).
   one, so a token never carries a tid over. A tenant deleted and created again under the same name has a new tid,
   and a refresh of a token from before carries the new one.
 - **Never from a request.** A relayed IdP claim named `tid` (Microsoft relays its directory id under that name) is a
-  platform claim name now, so `setClaimsFromStruct` drops it (`STANDARD_JWT_CLAIMS`). A delegate's `custom_claims` entry
+  platform claim name now, so `setClaimsFromStruct` drops it (`STANDARD_JWT_CLAIMS`; since #79 it is kept as
+  `origin_tid`, below). A delegate's `custom_claims` entry
   named `tid` is skipped like every platform claim name, and a proxy policy's `extra_claims` entry is refused (#40,
   #41; `POLICY_REFUSED_CLAIM_KEYS` is `EXCLUDED_CLAIM_KEYS`, which names `tid` through the enum, so the literal
   is gone). Should a token reach the signature with a `tid` kernel did not resolve, the mint is refused
@@ -1041,3 +1042,39 @@ to the namespace).
   `/tenants`, no record, a pre-tid record, no state; delete-and-recreate; a seeded tid across a restart).
 - `DevicePrincipalTest.deviceProofMintsThePersonsTokenNamingTheDevice`: a device token carries `people`'s tid.
 - `MintExternalTokenTest`: a policy naming `tid` is still refused (unchanged).
+
+## 2026-11-29 — The IdP's tid is kept as `origin_tid` (#79)
+
+Since #32, `tid` is kernel's claim, and a relayed IdP claim of that name was dropped at mint. Microsoft relays its
+directory's GUID as `tid`, and a tenant routed by an Entra directory (an oauth `ClaimMatcher` on `tid`) resolved on a
+fresh sign-in, where OPA reads the relayed claims, and not on oauth's CLI re-auth, which reads the claims back off the
+Schematic token (oauth `reauth_claims`, Schematic's own names left out): the directory was gone. Jody's issue takes the
+proposal of tacplus-dev/oauth PROPOSALS.md (2026-11-28): kernel keeps the IdP's `tid` as `origin_tid`, as it keeps the
+IdP's `iss` and `sub`.
+
+### What changed
+
+- **At intake.** `IdentityServiceImpl.relayedClaims` (formerly `withoutSynthesizedClaims`), which every relayed claim
+  set passes through (the IdP mint's tenant and people arms, and the CLI broker's CompleteNonce), copies a relayed
+  `tid` to `origin_tid`. OPA sees both names on a fresh login, and `origin_tid` alone on a re-auth, so a claim matcher
+  on `origin_tid` routes both. The proof of a session credential records it, so every exchange replays it.
+- **On the tokens.** `setClaimsFromStruct` still drops the relayed `tid` (a platform claim name) and keeps
+  `origin_tid`, which is no `JwtPayloadType`: the user and access tokens carry the directory as
+  `origin_tid` next to their own tenant's `tid`, and refresh and exchange clone it like any relayed claim.
+- **The verified tid wins.** A relayed `tid` replaces any `origin_tid` relayed beside it: oauth verifies Entra's `tid`
+  against the issuer, so an id_token cannot name another directory under `origin_tid` while carrying its own `tid`.
+  A relayed `origin_tid` with no `tid` is kept as relayed (that is oauth's re-auth, from a token kernel stamped);
+  like every relayed claim, it is the word of the issuer `origin_iss` names, and a matcher is scoped to its issuer.
+
+### Proof
+
+- `TenantTidClaimTest`: an Entra sign-in hands OPA the directory as `tid` and `origin_tid`, records it in the
+  credential's proof, and its access tokens (the login's and an exchange's) carry it next to acme's `tid`; a re-auth
+  from that access token through the CLI broker, with oauth's `reauth_claims` shape, hands OPA `origin_tid` and no
+  `tid`, and the delivered token and its refresh carry it; a relayed `origin_tid` beside a `tid` is the `tid`'s; a
+  login with no relayed `tid` carries no `origin_tid`; a forged relayed `tid` still never sets the token's `tid`.
+
+### Left to oauth
+
+oauth's matcher docs name `origin_tid` for Entra, and a matcher on `tid` is refused or warned about
+(tacplus-dev/oauth, the issue this one files there). fleet-seatrials' beta then matches `claim_key: origin_tid`.

@@ -145,6 +145,12 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	private static final String SERVICE_ENTITLEMENTS = Helpers.jwtPayloadTypeToString(JwtPayloadType.JWT_PAYLOAD_TYPE_SERVICE_ENTITLEMENTS);
 	/** The tenant's id claim (kernel#32, tacplus#284); stamped at the signature, {@link #stampTid}. */
 	static final String TID = Helpers.jwtPayloadTypeToString(JwtPayloadType.JWT_PAYLOAD_TYPE_TID);
+	/**
+	 * The IdP's own {@code tid} (Entra's directory), relayed under that name and
+	 * kept under this one, since {@link #TID} is kernel's (kernel#79); see
+	 * {@link #relayedClaims}.
+	 */
+	static final String ORIGIN_TID = "origin_" + TID;
 
 	private static final Pattern WORKLOAD_NAME_PATTERN = Pattern.compile("[a-zA-Z0-9_-]+");
 
@@ -795,7 +801,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		// Resolve and mint via shared internal method. The caller's own verified
 		// subject is threaded through rather than the bare delegate name, which
 		// no longer identifies one delegate on its own.
-		return mintUserTokenInternal(request.getSubject(), withoutSynthesizedClaims(request.getClaims()),
+		return mintUserTokenInternal(request.getSubject(), relayedClaims(request.getClaims()),
 				request.getExp(), request.getTraceId(), callerSub,
 				request.getOfflineAccess(), null);
 	}
@@ -864,7 +870,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 */
 	private Tokenrequest.TokenMintResponse mintPersonToken(
 			Tokenrequest.MintUserTokenRequest request, String callerSub) throws StatusException {
-		Struct claims = withoutSynthesizedClaims(request.getClaims());
+		Struct claims = relayedClaims(request.getClaims());
 		String issuer = claimString(claims, "origin_iss");
 		Kernel.PeopleIdpProvider provider = issuer == null ? null : PeopleTenant.providerForIssuer(issuer);
 		String providerSubject = provider == null ? null
@@ -909,10 +915,23 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		return KernelIdentityGraph.linkKey(idpId, providerSubject);
 	}
 
-	/** A relayed claim set without the names only kernel may set ({@link #SYNTHESIZED_CLAIMS}). */
-	static Struct withoutSynthesizedClaims(Struct relayed) {
+	/**
+	 * A relayed claim set without the names only kernel may set
+	 * ({@link #SYNTHESIZED_CLAIMS}), and with the IdP's {@code tid} (an Entra
+	 * directory) kept as {@link #ORIGIN_TID} beside it (#79). The {@code tid}
+	 * itself is a platform claim name that never reaches a token (#32), so
+	 * {@code origin_tid} is what the tokens carry and what oauth's re-auth hands
+	 * back; OPA sees it on the fresh login too, so a claim matcher on it routes
+	 * both. The relayed {@code tid} is the one the broker verified against the
+	 * issuer, so it replaces any {@code origin_tid} relayed beside it.
+	 */
+	static Struct relayedClaims(Struct relayed) {
 		Struct.Builder stripped = relayed.toBuilder();
 		SYNTHESIZED_CLAIMS.forEach(stripped::removeFields);
+		Value idpTid = relayed.getFieldsMap().get(TID);
+		if (idpTid != null) {
+			stripped.putFields(ORIGIN_TID, idpTid);
+		}
 		return stripped.build();
 	}
 

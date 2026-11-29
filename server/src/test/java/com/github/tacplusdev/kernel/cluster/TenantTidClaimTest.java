@@ -505,7 +505,7 @@ class TenantTidClaimTest {
 	}
 
 	/** Completes a CLI nonce on kernel's CLI broker, as oauth does; the refresh token it delivers. */
-	private String completeCliNonce(String subject, Struct claims) {
+	private String completeCliNonce(String subject, Struct claims) throws Exception {
 		int[] ports = {HazelcastTestMembers.freePort()};
 		HazelcastInstance hz = Hazelcast.newHazelcastInstance(
 				HazelcastTestMembers.hazelcastConfig("cli-broker-" + UUID.randomUUID(), ports[0], ports));

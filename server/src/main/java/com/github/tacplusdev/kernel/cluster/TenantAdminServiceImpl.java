@@ -578,8 +578,8 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
 
     /**
      * The ceiling bounding tenant {@code ns}, or null when it is unbounded. A
-     * top-level tenant comes from the tenant registry or the boot seed, which
-     * write no ceiling, and no RPC sets one (kernel#81): unset, its ceiling is
+     * top-level tenant the boot seed makes has no ceiling, and no RPC sets an
+     * existing tenant's (kernel#81): unset, its ceiling is
      * the tenants root's, unbounded (decisions/2026-09-21-people-tenant-bootstrap.md
      * §3). A sub-tenant's ceiling is the one CreateTenant gave it, bounded by its
      * parent's, and unset there means nothing granted.

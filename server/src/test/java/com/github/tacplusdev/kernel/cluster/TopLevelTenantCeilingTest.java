@@ -19,10 +19,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A top-level tenant's ceiling (kernel#81). The tenant registry and the boot
- * seed make a top-level tenant with no {@code entitlements_ceiling}, and no RPC
- * sets one, so the unset ceiling has to mean what it means for the tenants root
- * above it: unbounded (decisions/2026-09-21-people-tenant-bootstrap.md §3).
+ * A top-level tenant's ceiling (kernel#81). The boot seed makes a top-level
+ * tenant with no {@code entitlements_ceiling}, and no RPC sets one, so the
+ * unset ceiling has to mean what it means for the tenants root above it:
+ * unbounded (decisions/2026-09-21-people-tenant-bootstrap.md §3).
  * Read as "nothing granted", it refused every pair holding a grant, so the root
  * pair could never install the tenant's required admin pair.
  *
@@ -58,14 +58,9 @@ class TopLevelTenantCeilingTest {
 		}
 	}
 
-	private void registerAlpha() throws ProtoException {
-		new TenantRegistry(configMap, () -> {}).apply(Kernel.TenantRegistryEntry.newBuilder()
-				.setTid("alphatid")
-				.setName("alpha")
-				.setKubernetesNamespace("tac-dev-alphatid")
-				.setVersion(1)
-				.setStatus(Kernel.TenantStatus.TENANT_STATUS_ACTIVE)
-				.build());
+	private void seedAlpha() throws ProtoException {
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap,
+				List.of(Kernel.BootstrapTenant.newBuilder().setName("alpha").build()));
 	}
 
 	private static Credentials.CredPair pair(String id, String ns, List<String> grants) {
@@ -108,8 +103,8 @@ class TopLevelTenantCeilingTest {
 	}
 
 	@Test
-	void aRegisteredTenantTakesItsFirstAdminPair() throws Exception {
-		registerAlpha();
+	void aBootSeededTenantTakesAFirstAdminPairHoldingAnotherServicesGrant() throws Exception {
+		seedAlpha();
 
 		TenantConfigOuterClass.TenantConfig stored =
 				update(ALPHA, pair("ci-alpha", ALPHA, with(ADMIN, DOPPELGANGER)));
@@ -130,7 +125,7 @@ class TopLevelTenantCeilingTest {
 	/** Negative control: a top-level tenant given a ceiling is still bounded by it. */
 	@Test
 	void aTopLevelTenantWithACeilingIsBoundedByIt() throws Exception {
-		registerAlpha();
+		seedAlpha();
 		configMap.putTenants(ALPHA, configMap.getTenants(ALPHA).toBuilder().setConstraints(ceiling(ADMIN)).build());
 
 		ProtoException e = assertThrows(ProtoException.class,
@@ -140,10 +135,10 @@ class TopLevelTenantCeilingTest {
 		assertTrue(e.getMessage().contains("exceed the tenant's ceiling"), e.getMessage());
 	}
 
-	/** A sub-tenant is bounded by its parent's ceiling, and a registered parent's is unbounded. */
+	/** A sub-tenant is bounded by its parent's ceiling, and a boot-seeded parent's is unbounded. */
 	@Test
-	void aRegisteredTenantsSubTenantTakesTheCeilingItAsksFor() throws Exception {
-		registerAlpha();
+	void aBootSeededTenantsSubTenantTakesTheCeilingItAsksFor() throws Exception {
+		seedAlpha();
 
 		createSub(ALPHA + "/team", with(ADMIN, DOPPELGANGER));
 		update(ALPHA + "/team", pair("team-admin", ALPHA + "/team", with(ADMIN, DOPPELGANGER)));
@@ -154,7 +149,7 @@ class TopLevelTenantCeilingTest {
 	/** Negative control: a sub-tenant made with no ceiling still holds nothing. */
 	@Test
 	void aSubTenantWithNoCeilingTakesNoGrant() throws Exception {
-		registerAlpha();
+		seedAlpha();
 		admin.createTenant(null, Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(ALPHA + "/team").build());
 
 		ProtoException e = assertThrows(ProtoException.class,
@@ -166,7 +161,7 @@ class TopLevelTenantCeilingTest {
 	/** A grant outside kernel's catalog that the sub-tenant's ceiling does not hold is refused. */
 	@Test
 	void aPairsGrantFromAnotherServiceMustBeInTheCeiling() throws Exception {
-		registerAlpha();
+		seedAlpha();
 		createSub(ALPHA + "/team", ADMIN);
 
 		ProtoException e = assertThrows(ProtoException.class,
@@ -179,7 +174,7 @@ class TopLevelTenantCeilingTest {
 	/** And a sub-tenant's ceiling holding one bounds the sub-tenant below it. */
 	@Test
 	void aCeilingsGrantFromAnotherServiceBoundsTheSubTenantsBelow() throws Exception {
-		registerAlpha();
+		seedAlpha();
 		createSub(ALPHA + "/team", ADMIN);
 
 		ProtoException e = assertThrows(ProtoException.class,

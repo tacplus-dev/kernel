@@ -1,0 +1,27 @@
+= init
+= thinking_tokens
+= thinking_tokens
+> Bash cd /var/lib/looper-cache/work/kernel/issues/72; git status --short; git diff --stat 721ae97..8649633; git show 0f74dd1 --stat | head -20; grep -n 'distroless' Dockerfile; curl -sI -H 'Accept: application/vnd.oci.image.index.v1+json' https://gcr.io/v2/distroless/java25-debian13/manifests/latest | gre...
+<  HISTORY.md   | 1 +  tacplus.lock | 4 ++--  2 files changed, 3 insertions(+), 2 deletions(-) commit 0f74dd1833067f25b55af5bf5f2e47b119c3e0fb Author: jodydadescott <jody@thescottsweb.com> Date:   Sun Nov 29 09:40:17 2026 +0000      Relock: the pinned images to their lines' newest patches and builds a...
+Nothing to do: the push only relocked the build image, distroless `:latest` is still the pinned digest, and #78 is open.
+> Bash cd /var/lib/looper-cache/work/kernel/issues/72; /usr/local/bin/repo-looper --repo kernel --issue 72 --wait-until 2026-12-12T00:00:00Z "Re-checked 2026-11-29 after main's push 721ae97..8649633 (#86 tacplus.lock build image 2.6.16 -> 2.6.17, HISTORY.md; no Dockerfile/base change). Backport PR #78 to r...
+< fatal: ambiguous argument '': unknown revision or path not in the working tree. Use '--' to separate paths from revisions, like this: 'git <command> [<revision>...] -- [<file>...]' [2026-11-29T10:18:11Z] checkpoint of #72 (waiting until 2026-12-12T00:00:00Z) pushed to looper/kernel-72:  [2026-11-29T...
+I changed nothing on this run. The push to main (721ae97..8649633, #86) only updated the build image in `tacplus.lock` from 2.6.16 to 2.6.17 and added a line to `HISTORY.md`, so the Dockerfile's base image is untouched. The new HEAD hasn't been built or gated by this run.
+
+- **Base image:** `gcr.io/distroless/java25-debian13:latest` still resolves to `sha256:2b69a4e2…`, the digest the Dockerfile already pins, so there is no newer base to move to.
+- **Backport:** PR #78 to release/0.1 is still open; v0.1.8 gets tagged at its merge commit once it merges.
+- **Still open:** the four glibc CVEs (CVE-2026-121757, -121758, -124024, -126765) were unfixed in Debian when last checked on 2026-11-28. I didn't re-check the Debian tracker this run. Clearing them needs a later digest move once trixie fixes them and distroless rebuilds.
+
+I recorded a wait until 2026-12-12, scoped to the `Dockerfile`, so the issue comes back sooner only if a push to main changes it. The wait command printed a git error (`fatal: ambiguous argument ''`), but it still reported the checkpoint pushed to `looper/kernel-72` and the wait recorded.
+
+No handlers were touched, so there was no trace check to run.
+= success: I changed nothing on this run. The push to main (721ae97..8649633, #86) only updated the build image in `tacplus.lock` from 2.6.16 to 2.6.17 and added a line to `HISTORY.md`, so the Dockerfile's base image is untouched. The new HEAD hasn't been built or gated by this run.
+
+- **Base image:** `gcr.io/distroless/java25-debian13:latest` still resolves to `sha256:2b69a4e2…`, the digest the Dockerfile already pins, so there is no newer base to move to.
+- **Backport:** PR #78 to release/0.1 is still open; v0.1.8 gets tagged at its merge commit once it merges.
+- **Still open:** the four glibc CVEs (CVE-2026-121757, -121758, -124024, -126765) were unfixed in Debian when last checked on 2026-11-28. I didn't re-check the Debian tracker this run. Clearing them needs a later digest move once trixie fixes them and distroless rebuilds.
+
+I recorded a wait until 2026-12-12, scoped to the `Dockerfile`, so the issue comes back sooner only if a push to main changes it. The wait command printed a git error (`fatal: ambiguous argument ''`), but it still reported the checkpoint pushed to `looper/kernel-72` and the wait recorded.
+
+No handlers were touched, so there was no trace check to run.
+= usage: {"claude-opus-5-5":{"inputTokens":6,"outputTokens":1268,"cacheReadInputTokens":106920,"cacheCreationInputTokens":35723,"webSearchRequests":0,"costUSD":0.33255200000000007,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":61,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}

@@ -59,3 +59,4 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-11-28 looper issue STATE.md's Blocked on names closed tacplus-dev/kernel#34 and tacplus-dev/stratum#50 (#77)
 - 2026-11-28 looper release v0.2.1 (https://github.com/tacplus-dev/kernel/releases/tag/v0.2.1)
 - 2026-11-29 looper issue Keep the IdP's Entra tid as origin_tid: a tid ClaimMatcher misses on oauth's re-auth path (#32 drops it at mint) (#79)
+- 2026-11-29 looper issue Workload tokens for VMs outside the cluster: accept a GCE instance identity token from an allow-listed project and service account, mint a 1 h workload token (#80)

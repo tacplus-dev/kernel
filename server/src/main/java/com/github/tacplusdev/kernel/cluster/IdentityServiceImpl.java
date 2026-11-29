@@ -8,6 +8,7 @@ import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
 import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
 import com.github.tacplusdev.kernel.model.grants.Grants;
 import com.github.tacplusdev.kernel.model.chassis.x509.ImmutableCertChain;
+import com.github.tacplusdev.kernel.model.types.sys.cloudvendor.Cloudvendor;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.key.KeyOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.token.Helpers;
@@ -248,6 +249,13 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	static final long MEMBER_TOKEN_MAX_TTL_SECONDS = 300;
 
 	/**
+	 * Lifetime of a workload token minted from a GCE instance identity token
+	 * (kernel#80): one hour, with no refresh token. The VM mints again with a
+	 * fresh identity token before it runs out.
+	 */
+	static final long GCE_WORKLOAD_TOKEN_LIFETIME_SECONDS = 3600;
+
+	/**
 	 * Separates the two halves of a person key ({@link #linkKey}). Neither a namespace nor a
 	 * SPIFFE id may contain it, so the pair can never be ambiguous.
 	 */
@@ -376,6 +384,13 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	// another audience the same pod's projected tokens may hold.
 	private final KubernetesTokenVerifier kubernetesTokenVerifier;
 	private final String kubernetesTokenAudience;
+	/**
+	 * The GCE instance identity path (kernel#80), wired by {@link #setGceIdentity};
+	 * null — the default — refuses every GCE proof.
+	 */
+	@Nullable
+	private volatile GceIdentityTokenVerifier gceIdentityVerifier;
+	private volatile String gceIdentityAudience = "";
 	@Nullable
 	private final OpaEvalGrpcClient opaEvalClient;
 	@Nullable
@@ -538,11 +553,15 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			if (!request.getKubernetesToken().isEmpty()) {
 				return mintFromKubernetesToken(request);
 			} else if (request.hasCloudProof()) {
-				// cloud_proof is a no-op in the legacy router today (it is copied but
-				// never read). Route it to an explicit UNIMPLEMENTED stub rather than
-				// silently dropping it, until the cloud path is audited (plan Q7).
+				// GCP's instance identity token is the one cloud proof kernel takes
+				// (kernel#80). Every other vendor stays an explicit UNIMPLEMENTED
+				// rather than a silently dropped proof, each added when it is needed.
+				if (request.getCloudProof().getVendor() == Cloudvendor.CloudVendor.CLOUD_VENDOR_GCP) {
+					return mintFromGceIdentityToken(request);
+				}
 				throw new StatusException(Status.UNIMPLEMENTED,
-						"cloud_proof credential is not yet implemented in the mint path");
+						"cloud_proof credential is not yet implemented for "
+								+ request.getCloudProof().getVendor() + "; only CLOUD_VENDOR_GCP is");
 			} else if (!request.getInputToken().isEmpty()) {
 				return doTokenMint(adaptToLegacy(request));
 			} else {
@@ -628,11 +647,23 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 					delegateName, identity.podExtras());
 		}
 
+		return mintForResolvedDelegate(request, matchedDelegate, spiffeId, request.getExp());
+	}
+
+	/**
+	 * The service token for a delegate a credential proof resolved to: the
+	 * shared tail of the Kubernetes and GCE paths, so each path's token output
+	 * is identical. {@code exp} is the expiry to mint at (0: the default).
+	 */
+	private Tokenrequest.TokenMintResponse mintForResolvedDelegate(
+			Tokenrequest.MintServiceTokenRequest request, Kernel.Delegate matchedDelegate,
+			String spiffeId, long exp) throws StatusException {
+		String delegateName = matchedDelegate.getName();
 		String instanceId;
 		if (!request.getContinuityToken().isEmpty()) {
 			// H5 cross-check: bind the continuity token to the RESOLVED delegate's
 			// canonical SPIFFE subject (what the prior refresh token actually
-			// carries), NOT to anything derived from the presented K8s token.
+			// carries), NOT to anything derived from the presented credential.
 			instanceId = resolveInstanceIdFromContinuityToken(
 					request.getContinuityToken(), spiffeId, nameFormSubject(matchedDelegate));
 		} else {
@@ -650,11 +681,102 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		// bootstrap arm that previously also called it has been removed).
 		Tokenrequest.TokenMintRequest mintShape = Tokenrequest.TokenMintRequest.newBuilder()
 				.setAud(request.getAud())
-				.setExp(request.getExp())
+				.setExp(exp)
 				.setTokenPurpose(request.getTokenPurpose())
 				.setLocalityToken(request.getLocalityToken())
 				.build();
 		return mintRefreshToken(spiffeId, Kernel.getDescriptor().getPackage(), mintShape, extraClaims);
+	}
+
+	/**
+	 * Wires the GCE instance identity path (kernel#80): the verifier and the
+	 * audience a token must carry, exactly ({@code Config.gce_identity_audience}).
+	 * A null verifier or an empty audience — the default — refuses every GCE
+	 * proof with FAILED_PRECONDITION.
+	 */
+	void setGceIdentity(@Nullable GceIdentityTokenVerifier verifier, @Nullable String audience) {
+		this.gceIdentityVerifier = verifier;
+		this.gceIdentityAudience = audience != null ? audience : "";
+	}
+
+	/**
+	 * GCE instance identity path (kernel#80): a VM outside the cluster presents
+	 * the identity token its metadata server issued for kernel's audience
+	 * ({@code format=full}). Kernel verifies it ({@link GceIdentityTokenVerifier}),
+	 * maps the token's (project, service account) to the delegate whose
+	 * {@code cloud_identities} list that pair — the allow-list — and mints that
+	 * delegate's service token for at most {@link #GCE_WORKLOAD_TOKEN_LIFETIME_SECONDS}.
+	 * No refresh token: the VM mints again with a fresh identity token. The deny
+	 * list (WorkloadState.revocations) is checked here and on every exchange.
+	 */
+	private Tokenrequest.TokenMintResponse mintFromGceIdentityToken(
+			Tokenrequest.MintServiceTokenRequest request) throws StatusException {
+		String token = request.getCloudProof().getIdentityToken();
+		if (!isPlausibleJwt(token)) {
+			throw new StatusException(Status.INVALID_ARGUMENT,
+					"cloud_proof.identity_token is not a well-formed JWT");
+		}
+		GceIdentityTokenVerifier verifier = gceIdentityVerifier;
+		String audience = gceIdentityAudience;
+		if (verifier == null || audience.isEmpty()) {
+			throw new StatusException(Status.FAILED_PRECONDITION,
+					"this kernel takes no GCE identity tokens: Config.gce_identity_audience is not set");
+		}
+
+		GceIdentityTokenVerifier.Verified identity;
+		try {
+			identity = verifier.verify(token, audience);
+		} catch (GceIdentityTokenVerifier.VerificationException e) {
+			logger.warn("audit: gce identity refused: {}", e.getMessage());
+			throw new StatusException(e.status(), e.getMessage());
+		}
+
+		Kernel.Delegate matchedDelegate = findDelegateByGceIdentity(identity.projectId(), identity.email());
+		if (matchedDelegate == null) {
+			logger.warn("audit: gce identity refused: project={} email={} sub={} instance={}/{}: "
+							+ "not on the allow-list (no delegate's cloud_identities lists the pair)",
+					identity.projectId(), identity.email(), identity.subject(),
+					identity.instanceName(), identity.instanceId());
+			throw new StatusException(Status.PERMISSION_DENIED,
+					"no delegate authorizes GCP service account " + identity.email()
+							+ " in project " + identity.projectId());
+		}
+		String spiffeId = serviceSubject(matchedDelegate);
+		assertNotRevoked(workloadMap, spiffeId, "workload");
+
+		long now = Instant.now().getEpochSecond();
+		long maxExp = now + GCE_WORKLOAD_TOKEN_LIFETIME_SECONDS;
+		if (request.getExp() > maxExp) {
+			throw new StatusException(Status.INVALID_ARGUMENT,
+					"requested exp " + request.getExp() + " exceeds the GCE workload token ceiling " + maxExp);
+		}
+		long exp = request.getExp() > 0 ? request.getExp() : maxExp;
+
+		Tokenrequest.TokenMintResponse response = mintForResolvedDelegate(request, matchedDelegate, spiffeId, exp);
+		logger.info("audit: gce identity mint: project={} email={} sub={} instance={}/{} -> {} exp={}",
+				identity.projectId(), identity.email(), identity.subject(),
+				identity.instanceName(), identity.instanceId(), spiffeId, exp);
+		return response;
+	}
+
+	/**
+	 * Resolves a Delegate by a verified GCE (project, service account) pair: a
+	 * CLOUD_VENDOR_GCP matcher naming both. A matcher with no gcp_project_id
+	 * matches nothing.
+	 */
+	@Nullable
+	private Kernel.Delegate findDelegateByGceIdentity(String projectId, String email) {
+		for (Kernel.Delegate delegate : delegatesReader.get()) {
+			for (Kernel.CloudIdentityMatcher matcher : delegate.getCloudIdentitiesList()) {
+				if (matcher.getVendor() == Cloudvendor.CloudVendor.CLOUD_VENDOR_GCP
+						&& !matcher.getGcpProjectId().isEmpty()
+						&& matcher.getGcpProjectId().equals(projectId)
+						&& matcher.getExpectedIdentity().equals(email)) {
+					return delegate;
+				}
+			}
+		}
+		return null;
 	}
 
 	/**

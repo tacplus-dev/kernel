@@ -92,8 +92,16 @@ to a configured delegate through `kubernetes_token` or `cloud_proof`.
 - **`input_token` (= 1)** — a kernel-signed refresh/access token used for
   exchange. It is no longer a service bootstrap credential.
 - **`cloud_proof` (= 2)** — a cloud-native identity proof (AWS STS / GCP /
-  Azure). **Stub:** the mint path routes this to an explicit
-  `UNIMPLEMENTED` rather than silently accepting it.
+  Azure). **GCP only** (kernel#80): a GCE instance identity token
+  (`format=full`, for `Config.gce_identity_audience`), verified against
+  Google's JWKS, its age capped at 5 minutes, and mapped by its
+  `(google.compute_engine.project_id, email)` to the delegate whose
+  `cloud_identities` hold a `CLOUD_VENDOR_GCP` matcher with that
+  `gcp_project_id` and `expected_identity`. The token minted lives one hour,
+  with no refresh token, and the deny list (`WorkloadState.revocations`) is
+  checked at the mint. Every other vendor is an explicit `UNIMPLEMENTED`
+  rather than a silently accepted proof. README.md, Workload tokens for VMs
+  outside the cluster.
 - **`kubernetes_token` (= 8)** — a projected Kubernetes service-account JWT.
   The kernel structurally checks the token, hands it to a swappable
   `KubernetesTokenVerifier` seam, then maps the verified `(namespace,

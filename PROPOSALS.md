@@ -5,6 +5,19 @@ the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
 - **<title>** (<date>, <issue/run link>): <what and why>
+- **The fleet renders the GCE allow-list, and lets kernel reach Google** (2026-11-29, #80; tacplus-dev/roadmap
+  decisions/offcluster-tokens-2026-11-28.md): kernel takes a GCE instance identity token once
+  `Config.gce_identity_audience` is set, for the delegates whose `cloud_identities` list a `CLOUD_VENDOR_GCP`
+  `(gcp_project_id, expected_identity)` pair (README.md, Workload tokens for VMs outside the cluster). Nothing
+  sets them yet: the fleet's pipeline should render the audience and one delegate per looper VM service account
+  from what cloud's pipeline creates (the issue leaves that to the fleet). Kernel's pods also need egress to
+  `www.googleapis.com:443` for Google's JWKS, and the VM a route to `minter.Minter/MintServiceToken` from outside
+  the cluster. Until all three exist, looper#283 has nothing to call.
+- **Taking an account off the GCE allow-list needs a kernel roll** (2026-11-29, #80): kernel reads
+  `Config.delegates` once at boot (ClusterServer), so a delegate the fleet drops keeps minting on every kernel
+  that has not restarted on the new config. `Config` says delegates are hot-reloadable, but nothing re-reads
+  them. Reloading the delegates with the config (or carrying the allow-list in the ConfigOverride path) would make
+  a removal take effect without a roll; until then, `RevokeWorkload` on the identity is the immediate stop.
 - **Move the base images' digests when the base publishes fixes, not by hand** (2026-11-17, #67): the Dockerfile
   now pins `busybox` and `gcr.io/distroless/java25-debian13` by index digest (Jody's decision on #67), so the
   base's Debian fixes (#66's HIGH, #67's 79 MEDIUM/LOW) reach kernel's image only when someone moves the digest.

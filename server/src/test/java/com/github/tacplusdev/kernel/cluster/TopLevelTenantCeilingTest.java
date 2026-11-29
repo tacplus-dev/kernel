@@ -8,7 +8,9 @@ import com.github.tacplusdev.kernel.model.types.generated.entitlements.Entitleme
 import com.github.tacplusdev.kernel.model.types.generated.tenant_config.TenantConfigOuterClass;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
+import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -43,6 +45,19 @@ class TopLevelTenantCeilingTest {
 	private final TenantAdminServiceImpl admin =
 			new TenantAdminServiceImpl(configMap, () -> "test.schematic.io", () -> {});
 
+	private static final JwkOuterClass.Jwk KEY = key();
+
+	private static JwkOuterClass.Jwk key() {
+		List<JwkOuterClass.Jwk> published = new ArrayList<>();
+		KeyRotator keys = new KeyRotator(3600, 86_400, published::add, kid -> { }, () -> published, null);
+		keys.start();
+		try {
+			return keys.getActiveJwk(KeyRotator.SigAlg.ED25519);
+		} finally {
+			keys.stop();
+		}
+	}
+
 	private void registerAlpha() throws ProtoException {
 		new TenantRegistry(configMap, () -> {}).apply(Kernel.TenantRegistryEntry.newBuilder()
 				.setTid("alphatid")
@@ -57,6 +72,7 @@ class TopLevelTenantCeilingTest {
 		return Credentials.CredPair.newBuilder()
 				.setId(id)
 				.setTenantName(ns)
+				.setPublicKey(KEY)
 				.setEntitlements(Entitlements.TokenEntitlements.newBuilder().addAllGrants(grants))
 				.addNamespaces("*")
 				.build();
@@ -73,7 +89,7 @@ class TopLevelTenantCeilingTest {
 	}
 
 	private static List<String> with(List<String> grants, String... more) {
-		List<String> out = new java.util.ArrayList<>(grants);
+		List<String> out = new ArrayList<>(grants);
 		out.addAll(List.of(more));
 		return out;
 	}

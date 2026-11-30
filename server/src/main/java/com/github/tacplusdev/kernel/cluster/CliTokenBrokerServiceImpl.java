@@ -159,7 +159,7 @@ public class CliTokenBrokerServiceImpl implements
 				Tokenrequest.TokenMintResponse mintResponse = identityService.mintUserTokenInternal(
 						complete.getSubject(),
 						complete.hasClaims()
-								? IdentityServiceImpl.withoutSynthesizedClaims(complete.getClaims()) : null,
+								? IdentityServiceImpl.relayedClaims(complete.getClaims()) : null,
 						0, complete.getTraceId(), "oauth", offlineAccess, null);
 				return mintResponse.getRefreshToken().getBase64();
 			} catch (IdentityServiceImpl.StatusException e) {

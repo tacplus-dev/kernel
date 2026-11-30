@@ -5,6 +5,30 @@ the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
 - **<title>** (<date>, <issue/run link>): <what and why>
+- **Another service's wildcard in a ceiling covers nothing** (2026-11-29, #81): kernel's generated `Grants`
+  catalog holds kernel's grants only, so `TenantAdminServiceImpl.entitlementsSubsetOf` compares a grant from
+  outside it (`DOPPELGANGER_DOPPELGANGER_UPDATE_TENANT_CONTEXT`) as its literal token. That bounds it, but a
+  sub-tenant ceiling holding that service's wildcard (`DOPPELGANGER_ANY`) does not cover its exact grants: the
+  ceiling has to list each one. Generating kernel's `Grants` from the platform's whole grant registry (every
+  service's `EntitlementGrant`s, not kernel's alone) would let wildcards compare across services.
+- **A ceiling for a top-level tenant from the registry** (2026-11-29, #81): a top-level tenant has no
+  `entitlements_ceiling` (the registry and the boot seed write none, and no RPC sets one), so it is unbounded,
+  like the tenants root above it. If an operator should bound what one tenant's pairs may hold, the place is a
+  ceiling on its `TenantRegistryEntry`, applied by `TenantRegistry.apply` (and to existing tenants, which
+  `seedBootstrapTenant` leaves as they are today).
+- **The fleet renders the GCE allow-list, and lets kernel reach Google** (2026-11-29, #80; tacplus-dev/roadmap
+  decisions/offcluster-tokens-2026-11-28.md): kernel takes a GCE instance identity token once
+  `Config.gce_identity_audience` is set, for the delegates whose `cloud_identities` list a `CLOUD_VENDOR_GCP`
+  `(gcp_project_id, expected_identity)` pair (README.md, Workload tokens for VMs outside the cluster). Nothing
+  sets them yet: the fleet's pipeline should render the audience and one delegate per looper VM service account
+  from what cloud's pipeline creates (the issue leaves that to the fleet). Kernel's pods also need egress to
+  `www.googleapis.com:443` for Google's JWKS, and the VM a route to `minter.Minter/MintServiceToken` from outside
+  the cluster. Until all three exist, looper#283 has nothing to call.
+- **Taking an account off the GCE allow-list needs a kernel roll** (2026-11-29, #80): kernel reads
+  `Config.delegates` once at boot (ClusterServer), so a delegate the fleet drops keeps minting on every kernel
+  that has not restarted on the new config. `Config` says delegates are hot-reloadable, but nothing re-reads
+  them. Reloading the delegates with the config (or carrying the allow-list in the ConfigOverride path) would make
+  a removal take effect without a roll; until then, `RevokeWorkload` on the identity is the immediate stop.
 - **Move the base images' digests when the base publishes fixes, not by hand** (2026-11-17, #67): the Dockerfile
   now pins `busybox` and `gcr.io/distroless/java25-debian13` by index digest (Jody's decision on #67), so the
   base's Debian fixes (#66's HIGH, #67's 79 MEDIUM/LOW) reach kernel's image only when someone moves the digest.
@@ -34,15 +58,6 @@ the looper then marks it `promoted` or `declined` here with the date.
   job's effort and threshold (or the job's own invocation on `server/target/classes`), would fail the change
   locally and in the land, with the line and the pattern in the output anyone can read. Same story as the
   advisory check above: the gate that catches it is the one that runs on every change.
-- **Say on `extra_claims` which keys kernel refuses** (2026-11-03, #41; waits on tacplus-dev/tacplus#205): #41
-  refuses at mint every `extra_claims` key that names a kernel-set claim (`EXCLUDED_CLAIM_KEYS`, every
-  `JwtPayloadType` name and the registered JWT claims, plus `tid`). The contract does not say so yet: any edit to
-  `proto/vservices/proxy-policy.proto`, a comment included, fails `just gates` with "same path, different
-  contents" until tacplus#205 is fixed, and so would the land. The comment to add under `extra_claims`:
-  "A key may not name a claim kernel sets: every JwtPayloadType name (token_use, linked, namespace, sub, azp, exp,
-  ...), the registered JWT claims (nbf, typ) and tid. Kernel refuses a result naming one with PERMISSION_DENIED;
-  namespace is always the verified caller token's." `MintExternalToken`'s comment in `kernel.proto` could say the
-  same.
 - **Refuse a reserved `extra_claims` key when the proxy policy is loaded** (2026-11-03, #41): kernel refuses one at
   every mint, which is where it sees the result; it never loads the Rego. A policy is loaded by opa from what the
   deployment (operator) hands it, and `extra_claims` is computed per request, so a load-time check could only be a
@@ -51,7 +66,24 @@ the looper then marks it `promoted` or `declined` here with the date.
 - **Decide `tid` on external tokens with kernel#32** (2026-11-03, #40): #32 stamps `tid` on user, session, service
   and device tokens. It does not mention the external token. #40 makes sure no policy can set `tid` there. Once
   `tid` is a `JwtPayloadType` name, `EXCLUDED_CLAIM_KEYS` stops it being forwarded from the user token, so an external
-  token will carry no `tid` unless #32 derives one at mint, the way it derives the others.
+  token will carry no `tid` unless #32 derives one at mint, the way it derives the others. *Resolved by #32
+  (2026-11-15): the signature stamps every token whose namespace is in a tenant, the external token included; the
+  tenant's name is already in its `namespace`, so the tid adds nothing secret (IDENTITY.md, #32, "Decided here").*
+- **A `TokenWrapper` method to drop a claim, in tacplus** (2026-11-15, #32): the Java `TokenWrapper` can set a payload
+  claim but not remove one (`setCustomField("", ...)` leaves an empty value, and the generated readers call an empty
+  `tid` malformed). Kernel drops a cloned token's `tid` on the proto builder (`removePayload`) at each of its three
+  clone sites and refuses, at the signature, a token carrying a tid it did not resolve, where a `removeCustomField`
+  would let the signature simply strip it. A tacplus issue, once the chassis API is the place to ask.
+- **A tenant namespace with no kernel record mints without a `tid`** (2026-11-15, #32): #19 keeps a mint into
+  `/tenants/<x>` allowed when kernel holds no tenant record for `<x>` (a deployment naming it in delegates or policy).
+  Such a token now carries no `tid`, and the generated readers refuse its tenant-scoped calls. Once every deployment's
+  tenants are kernel records (the operator renders `Config.tenants`, #3), refusing the mint itself would fail closed
+  one hop earlier; that is a change to #19's rule for Jody to decide, not something #32 did.
+- **Should a sub-tenant's token name its own tid?** (2026-11-15, #32): the contract (tacplus#284, #32) says the tid of
+  the tenant at the *top* of the namespace, so `/tenants/acme/prod`'s tokens carry acme's tid while its service
+  subjects are rooted at prod's own tid (#23). Generated routing matches the request's target-tenant tid to the
+  instance; if sub-tenants are ever routed as tenants of their own, the claim and the subject would have to agree,
+  and the contract would change in tacplus first.
 - **A grammar for tenant names** (2026-11-02, #31): `CreateTenant` checks only that the leaf is non-empty and not
   tid-shaped (the boot seed adds "no `/`"), so upper case, dots or spaces pass, and the name becomes a SPIFFE path
   segment and a delegate key. One rule (say `^[a-z0-9][a-z0-9-]{0,62}$`, minus the tid shape), checked in
@@ -112,19 +144,16 @@ the looper then marks it `promoted` or `declined` here with the date.
   `security-exceptions.yaml` accepts Hazelcast 5.7.0's 8 shaded-Jackson HIGH until then (Jody, #59). When it expires the security gate goes red and
   the decision is revisited; when a Hazelcast with Jackson 2 >= 2.21.7 and 3 >= 3.1.7 ships, bump
   `hazelcast.version`, remove the eight entries and close #59 (decisions/2026-11-04-hazelcast-shaded-jackson.md).
-- **Remove the USO_UNSAFE_OBJECT_SYNCHRONIZATION exception with the tacplus pin that carries tacplus#712** (2026-11-15,
-  #48; Jody, 2026-11-14): `security-exceptions.yaml` accepts that SpotBugs rule anywhere in kernel until 2026-12-14,
-  for one finding in generated code (CollectionRuntime.java:102, `synchronized (Ring.this)` in tacplus's chassis
-  template), which tacplus-dev/tacplus#712 fixes upstream. The issue that pins kernel to the 2.6 patch carrying
-  #712 (#62, blocked on it) removes the entry in the same change; Jody's direction is not to wait for the expiry.
-  While it stands, a new finding of the rule in kernel's own code is accepted silently: review `synchronized`
-  blocks by hand in that window, or run SpotBugs locally (the item above).
 - **Scope a security exception to where it applies** (2026-11-14, #48): looper-scan matches an exception by finding
   id or alias only, and a trivy finding's id is the bare CVE, a spotbugs one the bare rule. So #59's entries accept
   their CVEs in kernel's own Jackson too, and an exception for one generated spotbugs hit (CollectionRuntime's
   USO_UNSAFE_OBJECT_SYNCHRONIZATION) would accept the rule everywhere. An optional `where` (a path or package
   pattern matched against the finding's `where`) would let an entry name only the copy decided on; a
-  tacplus-dev/looper change.
+  tacplus-dev/looper change. Update (nightly scan, 2026-11-21): looper-scan now reads an entry's `where` (README:
+  Security checks), and the build's report of 1259efb warns once for each of the 10 entries without one ("has no where: it
+  accepts <id> in every file (scope it: where)"). What remains is kernel's: give #59's eight entries a `where` naming the jars
+  that shade Hazelcast, so a downgrade of kernel's own Jackson is reported again (the USO entry is gone: #62 removed
+  it once tacplus 2.6.14 was pinned). The scope of an accepted risk is Jody's decision, recorded on #59.
 - **Drop the ratis-thirdparty pin with the next Ratis bump** (2026-11-04, #43): `ratis-thirdparty.version` (1.1.1)
   in the root pom overrides the 1.1.0 Ratis 3.3.1 asks for, for its shaded Netty. Once a Ratis release asks for
   `>= 1.1.1`, remove the property and its `dependencyManagement` entry, or the pin will later hold thirdparty
@@ -313,6 +342,48 @@ the looper then marks it `promoted` or `declined` here with the date.
   (`TokenReviewKubernetesTokenVerifier.verify`, caused by a MintToken with a projected SA token) is HTTP to the API
   server, not a generated client, and has no field for tacplus's `trace_id`; it carries none and needs no marker under
   the README's definition.
+- **The tenant registry needs its writer and its Stratum** (2026-11-20, #69): kernel follows
+  `kernel.TenantRegistryEntry` in the Stratum `Config.tenant_registry_tid` names, but nothing writes the registry
+  yet and no deployment renders that Stratum. Needed in tacplus-dev/operator: render a Stratum instance for the
+  system tenant (operator#2 renders none yet) and put its tid in kernel's config; write a tenant's entry, a new
+  `version` each time, through the record write surface when it approves the tenant (as its `/system` delegate
+  `operator`, which it already has), with each tenant-owned service's service account and authorized services; then
+  stop rendering `Config.tenants` and the per-tenant `Config.delegates`. A /system Stratum (an instance outside
+  `/tenants/<tid>`) is not routable today (tacplus `TenantConnections`); if the platform wants one, that is a
+  tacplus and stratum change, and kernel's config field goes.
+- **Reserve `Config.tenants` after one minor release** (2026-11-20, #69): deprecated by the registry, still seeded
+  so deployments move over without a gap. Once the operator writes the registry, reserve field 41 and drop
+  `TenantAdminServiceImpl.seedBootstrapTenants` from boot (the registry applies entries through
+  `seedBootstrapTenant`).
+- **The tenant's Stratum slice needs a home before `Config.tenants` is reserved** (2026-11-28, #34): each tenant's
+  Stratum seed members ride `BootstrapTenant.stratum` (#34), on the deprecated field, and the reserved `people`
+  tenant is listed there for its slice alone. Reserving field 41 (above) would drop them. Before that, the
+  operator's derived per-tenant state needs another carrier: `TenantRegistryEntry` gaining the slice (people has no
+  registry entry), or a list of its own in `Config`. The choice is Jody's.
+- **Kernel's backend pin and tacplus's generated pin read one key two ways** (2026-11-28, #34; tacplus-dev/tacplus#1009):
+  kernel's ConfigState server, generated by kernel's own codegen
+  (`authenticator_tenant_pinned_reads.java.template`), admits a `/tenants/<t>` caller to the entry keyed
+  `/tenants/<t>`. tacplus's generated Java pin admits it to the entry keyed `<t>`. tacplus#1009 makes tacplus's admit
+  both forms. Once it ships, `TenantPinnedReadTest`'s "bare leaf is denied" assertion and the kernel template
+  should be checked against the contract USER.md then states, so that both pins say the same thing.
+- **A tenant leaving the registry is not deleted** (2026-11-20, #69): a registry Delete drops the tenant's derived
+  delegates and keeps its record, since deletion purges what kernel holds (#19). Whether a registry Delete should
+  run that purge, or only suspend the tenant, is a decision for when the operator un-approves tenants.
+- **Registry status is per kernel node** (2026-11-20, #69): every kernel node follows the registry on its own and
+  holds the entries in its own disk snapshot; the tenant records they make are the shared ConfigState. Two nodes
+  agree once each has the same entries, by version. A node whose Watch cannot connect keeps serving its last
+  snapshot's entries; nothing reports how far behind it is. A `Cluster` status of the registry's revision per node
+  would show it.
+- **Hold the sys root `tenantdeletion.TenantDeletions`, one row per tombstoned tid** (2026-11-28, #75; for
+  tacplus-dev/tacplus#475): a product service keeps tenants' data keyed by `caller_tid`, and its generated
+  `OnTenantDeleted` reads this root to delete a tenant's rows; nothing writes it until kernel does, so custodian
+  data outlives its tenant. Kernel would take the root through the tacplus pin (as `ServiceHealth`, via
+  `backendServers.sys()`; `kernel.proto` unchanged), put `{tid, deleted_at_ms = tombstoned_at_ms}` in
+  `TenantIds.tombstone`, write every tombstone again at start and after each DeleteTenant (the root is in memory,
+  the tombstones are the truth), never remove a row, and serve it read-only by a policy in `InfraStatePolicies`.
+  A registry Delete tombstones nothing, so writes no row. Waits on a tacplus release carrying
+  `sys/tenantdeletion.proto`; the readers (product services binding `caller_tid` only, or the platform's too, and
+  who computes them) are Jody's to decide (#75).
 
 ## Promoted / declined
 - **Tenant-owned service identity carries the tid** (2026-10-28, #23): promoted 2026-10-28 (kernel ROADMAP.md, Next),

@@ -14,6 +14,7 @@ import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.spec.Spec;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
+import com.github.tacplusdev.kernel.model.types.services.stratum.Stratum;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
 
 import com.google.gson.JsonElement;
@@ -143,10 +144,17 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
             throw new ProtoException(ProtoException.INVALID_ARGUMENT, "tenant_namespace must have a leaf segment");
         }
         TenantIds.rejectTidShapedName(leaf);
+        // A top-level tenant exists because the operator approved it: the
+        // tenant registry is the only source of those (kernel#69).
+        if (ns.indexOf('/', TENANTS_PREFIX.length()) < 0) {
+            throw new ProtoException(ProtoException.FAILED_PRECONDITION,
+                    "a top-level tenant (" + ns + ") comes from the tenant registry, not CreateTenant;"
+                            + " CreateTenant creates sub-tenants");
+        }
 
         // Validate the new tenant's ceiling against the parent's ceiling. The
         // parent is the namespace one level up and must already exist (only
-        // TENANTS_ROOT, the parent of a top-level tenant, is unbounded).
+        // TENANTS_ROOT, and a top-level tenant with no ceiling, are unbounded).
         Kernel.Constraints constraints = request.hasConstraints()
                 ? request.getConstraints() : Kernel.Constraints.getDefaultInstance();
         Entitlements.TokenEntitlements parentCeiling = parentCeiling(ns);
@@ -299,14 +307,22 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
                 configMap.getTenantConfigs(ns).getConfig().getKernel().getWorkloadKeysList();
         TenantConfigOuterClass.TenantConfig.Builder merged = request.getConfig().toBuilder();
         merged.getKernelBuilder().clearWorkloadKeys().addAllWorkloadKeys(storedKeys);
+        // The Stratum slice is the bootstrap's to write, at boot (kernel#34): keep
+        // the stored one.
+        TenantConfigOuterClass.TenantConfig stored = configMap.getTenantConfigs(ns).getConfig();
+        if (stored.hasStratum()) {
+            merged.setStratum(stored.getStratum());
+        } else {
+            merged.clearStratum();
+        }
         TenantConfigOuterClass.TenantConfig newConfig = merged.build();
         List<Credentials.CredPair> credPairs = newConfig.getKernel().getCredPairsList();
 
-        Entitlements.TokenEntitlements ceiling = tenant.getConstraints().getEntitlementsCeiling();
+        Entitlements.TokenEntitlements ceiling = ceilingOf(ns, tenant);
 
         // Invariant 1: every cred_pair's entitlements ⊆ the tenant's ceiling.
         for (Credentials.CredPair cp : credPairs) {
-            if (!entitlementsSubsetOf(cp.getEntitlements(), ceiling)) {
+            if (ceiling != null && !entitlementsSubsetOf(cp.getEntitlements(), ceiling)) {
                 throw new ProtoException(ProtoException.INVALID_ARGUMENT,
                         "cred_pair '" + cp.getId() + "' entitlements exceed the tenant's ceiling");
             }
@@ -547,7 +563,8 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
 
     /**
      * Returns the parent tenant's entitlements ceiling, or {@code null} when the
-     * parent is {@link #TENANTS_ROOT} (unbounded ceiling — no validation needed).
+     * parent is {@link #TENANTS_ROOT}, or a top-level tenant with no ceiling of
+     * its own ({@link #ceilingOf}): unbounded, no validation needed.
      *
      * <p>Every other parent MUST already hold a tenant record: a tenant is only
      * ever created one level below an existing tenant, so a namespace whose
@@ -572,7 +589,23 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
             throw new ProtoException(ProtoException.NOT_FOUND,
                     "no parent tenant at " + parentNs);
         }
-        return parent.getConstraints().getEntitlementsCeiling();
+        return ceilingOf(parentNs, parent);
+    }
+
+    /**
+     * The ceiling bounding tenant {@code ns}, or null when it is unbounded. A
+     * top-level tenant comes from the tenant registry or the boot seed, which
+     * write no ceiling, and no RPC sets one (kernel#81): unset, its ceiling is
+     * the tenants root's, unbounded (decisions/2026-09-21-people-tenant-bootstrap.md
+     * §3). A sub-tenant's ceiling is the one CreateTenant gave it, bounded by its
+     * parent's, and unset there means nothing granted.
+     */
+    private static Entitlements.TokenEntitlements ceilingOf(String ns, Kernel.Tenant tenant) {
+        Kernel.Constraints constraints = tenant.getConstraints();
+        if (!constraints.hasEntitlementsCeiling() && TENANTS_ROOT.equals(ns.substring(0, ns.lastIndexOf('/')))) {
+            return null;
+        }
+        return constraints.getEntitlementsCeiling();
     }
 
     /**
@@ -711,8 +744,9 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
      * the ceiling never compared.
      *
      * <p>A null/empty ceiling means "nothing granted" (only an equally empty
-     * candidate is a subset). An unbounded ceiling (the tenants ROOT) is handled
-     * by the caller passing {@code null} and skipping the check.
+     * candidate is a subset). An unbounded ceiling (the tenants ROOT, and a
+     * top-level tenant with none: {@link #ceilingOf}) is handled by the caller
+     * skipping the check.
      */
     static boolean entitlementsSubsetOf(
             Entitlements.TokenEntitlements candidate, Entitlements.TokenEntitlements ceiling) {
@@ -725,6 +759,13 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         // grants: wildcards are expanded through the generated Grants catalog
         // before comparison.
         if (!Grants.containsAll(candidate.getGrantsList(), ceiling.getGrantsList())) {
+            return false;
+        }
+        // A grant outside the catalog (another service's, such as
+        // DOPPELGANGER_*) normalizes to nothing on both sides, so containsAll
+        // never bounds it (kernel#81): compare it as its literal token.
+        if (!new java.util.HashSet<>(Grants.unknownTokens(ceiling.getGrantsList()))
+                .containsAll(Grants.unknownTokens(candidate.getGrantsList()))) {
             return false;
         }
         // data_grants have no wildcard catalog entries — Grants.normalize would
@@ -939,13 +980,18 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
      * ({@code kernel.Config.tenants}) at every boot, after the disk snapshot is
      * rehydrated.
      *
-     * <p>A listed tenant that does not exist is created as {@code CreateTenant}
-     * would create a top-level one (active, unconstrained, with its empty
-     * {@code default} project), under the tid the entry carries or, without
+     * <p>A listed tenant that does not exist is created active, unconstrained,
+     * with its empty {@code default} project, under the tid the entry carries or, without
      * one, a freshly minted tid. One that exists keeps its record: a tid is
      * immutable, so an entry whose tid differs from the record's is refused,
      * and a record from before tids existed takes the listed tid. Each entry is
      * seeded on its own; the ones refused are reported together at the end.
+     *
+     * <p>Each seeded entry's {@code stratum_seed_members}, its tenant's Stratum
+     * seed members, then replace the tenant's {@code TenantConfig.stratum} (kernel#34): derived
+     * state, so the bootstrap value wins on every boot, and none clears it. The
+     * reserved {@code people} tenant may be listed for its slice alone: its record
+     * is {@link PeopleTenant}'s, so the entry only names it, under no tid or its own.
      */
     static void seedBootstrapTenants(ConfigMap configMap, List<Kernel.BootstrapTenant> tenants)
             throws ProtoException {
@@ -953,7 +999,14 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         for (Kernel.BootstrapTenant t : tenants) {
             String ns = TENANTS_PREFIX + t.getName();
             try {
-                seedBootstrapTenant(configMap, ns, t);
+                if (PeopleTenant.NAMESPACE.equals(ns)) {
+                    requirePeopleSliceOnly(configMap, t);
+                } else {
+                    seedBootstrapTenant(configMap, ns, t);
+                }
+                seedStratumSlice(configMap, ns, Stratum.StratumTenantConfig.newBuilder()
+                        .addAllSeedMembers(t.getStratumSeedMembersList())
+                        .build());
             } catch (ProtoException e) {
                 refused.add(ns + ": " + e.getMessage());
             }
@@ -964,7 +1017,50 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         }
     }
 
-    private static void seedBootstrapTenant(ConfigMap configMap, String ns, Kernel.BootstrapTenant t)
+    /**
+     * Refuses a bootstrap entry for the reserved {@code people} tenant that names
+     * any tid but its own, or comes before {@link PeopleTenant#seed} created it.
+     */
+    private static void requirePeopleSliceOnly(ConfigMap configMap, Kernel.BootstrapTenant t)
+            throws ProtoException {
+        if (!t.getTid().isEmpty() && !TenantIds.PEOPLE.equals(t.getTid())) {
+            throw new ProtoException(ProtoException.INVALID_ARGUMENT,
+                    "the reserved people tenant has tid " + TenantIds.PEOPLE + ", not " + t.getTid());
+        }
+        if (configMap.getTenants(PeopleTenant.NAMESPACE).getName().isEmpty()) {
+            throw new ProtoException(ProtoException.FAILED_PRECONDITION,
+                    "the reserved people tenant is not seeded");
+        }
+    }
+
+    /**
+     * Replaces tenant {@code ns}'s {@code TenantConfig.stratum} with {@code stratum},
+     * keeping every other slice of its config; unset clears it. A tenant with no
+     * config entry and no slice gets no entry.
+     */
+    private static void seedStratumSlice(ConfigMap configMap, String ns, Stratum.StratumTenantConfig stratum)
+            throws ProtoException {
+        Kernel.TenantConfigEntry stored = configMap.getTenantConfigs(ns);
+        TenantConfigOuterClass.TenantConfig.Builder cfg = stored.getConfig().toBuilder();
+        if (stratum.equals(Stratum.StratumTenantConfig.getDefaultInstance())) {
+            cfg.clearStratum();
+        } else {
+            cfg.setStratum(stratum);
+        }
+        TenantConfigOuterClass.TenantConfig next = cfg.build();
+        if (next.equals(stored.getConfig())) {
+            return;
+        }
+        configMap.putTenantConfigs(ns, stored.toBuilder().setTenantName(ns).setConfig(next).build());
+        logger.info("Bootstrap tenant {}: {} Stratum seed member(s)", ns, stratum.getSeedMembersCount());
+    }
+
+    /**
+     * Seeds one tenant, {@code ns} = /tenants/&lt;name&gt;, under the tid {@code t}
+     * gives (minted when it gives none). The tenant registry applies its entries
+     * through it too ({@link TenantRegistry}).
+     */
+    static void seedBootstrapTenant(ConfigMap configMap, String ns, Kernel.BootstrapTenant t)
             throws ProtoException {
         if (t.getName().isEmpty() || t.getName().indexOf('/') >= 0) {
             throw new ProtoException(ProtoException.INVALID_ARGUMENT, "name must be one bare segment");

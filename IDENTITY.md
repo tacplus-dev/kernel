@@ -92,8 +92,16 @@ to a configured delegate through `kubernetes_token` or `cloud_proof`.
 - **`input_token` (= 1)** — a kernel-signed refresh/access token used for
   exchange. It is no longer a service bootstrap credential.
 - **`cloud_proof` (= 2)** — a cloud-native identity proof (AWS STS / GCP /
-  Azure). **Stub:** the mint path routes this to an explicit
-  `UNIMPLEMENTED` rather than silently accepting it.
+  Azure). **GCP only** (kernel#80): a GCE instance identity token
+  (`format=full`, for `Config.gce_identity_audience`), verified against
+  Google's JWKS, its age capped at 5 minutes, and mapped by its
+  `(google.compute_engine.project_id, email)` to the delegate whose
+  `cloud_identities` hold a `CLOUD_VENDOR_GCP` matcher with that
+  `gcp_project_id` and `expected_identity`. The token minted lives one hour,
+  with no refresh token, and the deny list (`WorkloadState.revocations`) is
+  checked at the mint. Every other vendor is an explicit `UNIMPLEMENTED`
+  rather than a silently accepted proof. README.md, Workload tokens for VMs
+  outside the cluster.
 - **`kubernetes_token` (= 8)** — a projected Kubernetes service-account JWT.
   The kernel structurally checks the token, hands it to a swappable
   `KubernetesTokenVerifier` seam, then maps the verified `(namespace,
@@ -909,3 +917,172 @@ tid misleads people too.
   and no record or tid is written; the four other names are accepted on both; one refused seed entry leaves the
   others seeded; boot finds pre-guard records (top-level and nested) and not the reserved tenants; the cluster
   status carries what boot found.
+
+## 2026-11-20 — The tenant registry in the system tenant's Stratum (#69)
+
+Tenant existence is system data; a tenant's settings are tenant data (tacplus-dev/roadmap
+`decisions/skipper-and-admiral-2026-11-01.md`, 2026-11-19). The operator writes a tenant into the registry, one
+versioned record, when it approves the tenant; kernel reads it at boot and on change. A tenant's workloads get their
+identity from the registry, so kernel serves a tenant before it has any of the tenant's settings. Jody accepted the
+five recommendations on #69 (2026-11-20).
+
+### What changed
+
+- **The record.** `kernel.TenantRegistryEntry{tid, name, kubernetes_namespace, services, version, status,
+  namespace}`, a `(spec.record)` keyed by `tid` and held to `/system` in the store (`namespace`, its
+  `(spec.store_namespace)`, which tacplus requires of every record). The operator alone writes it (`s2s`, `s2s_write`), as its `/system` delegate
+  (`spiffe://<td>/system/services/operator`, the delegate it already has); kernel alone reads (`s2s_read`, with the
+  file-level `(spec.record_read)`) and watches it (`s2s_subscribe`, beside `stratum`). Not the Admiral, not a tenant.
+- **The trust** is `services`: the tenant-owned services its Kubernetes namespace may run, each
+  `TenantRegistryService{name, kubernetes_service_account, authorized_services}`. Kernel derives one delegate per
+  service: `name`, `tenant_namespace` `/tenants/<name>`, the one service account in the entry's Kubernetes namespace,
+  and its `authorized_services`. Its subject is `spiffe://<td>/tenants/<tid>/services/<name>`, as a configured
+  tenant delegate's is (#23). `Config.delegates` still come first, so a deployment that renders both is unchanged.
+- **Applying an entry** (`TenantRegistry.apply`): only at a higher `version` than the one held (a lower or equal one
+  is ignored); it makes `/tenants/<name>` under the entry's tid, taken as given, as the boot seed does (the same
+  checks: a reserved or tid-shaped name, a reserved or malformed tid, a tid another tenant holds). The tid and the
+  name are immutable: an entry naming a tenant kernel holds under another tid, or a tid kernel holds under another
+  name, is refused. `SUSPENDED` keeps the tenant, marks it suspended and derives no delegates; an entry deleted from
+  the registry derives none either, and the tenant's record is left for `DeleteTenant`.
+- **Where the registry is.** `Config.tenant_registry_tid` names the Stratum instance that holds it: the plane is
+  routed by tid (tacplus#207), and Stratum is one instance per tenant. Empty, the default, means no registry.
+- **Boot order.** The applied entries ride the disk snapshot (`KernelDiskState.tenant_registry`), so kernel serves
+  them at once. Stratum takes its tokens from kernel, so the registry's Watch (`TenantRegistryWatch`, on
+  `WatchTenantRegistryEntryChanges`) retries until it connects. Its first stream is the snapshot: an entry kernel
+  held that the snapshot no longer lists is dropped. Then come the changes, and a stream that ends resumes after the
+  last revision (from 0 again on `OUT_OF_RANGE`). An entry that is refused is logged and skipped. A tenant that is
+  neither in the registry nor in the snapshot is not served.
+- **The only source of top-level tenants.** `TenantAdmin.CreateTenant` refuses `/tenants/<name>` with
+  `FAILED_PRECONDITION`; sub-tenants and projects stay with TenantAdmin. `Config.tenants` is deprecated: still seeded
+  for one minor release, so a deployment moves its tenants over without a gap, then reserved.
+
+### Decided here (issue silent)
+
+- **The trust carries each service's service account and authorized services**, not only its name: the operator
+  names a tenant instance's service account `<svc>-<tenant>` and gives its delegate the services it calls
+  (operator `newServiceDelegate`), and kernel cannot derive either.
+- **`Config.tenant_registry_tid`** rather than a fixed tid: there is no `/system` Stratum instance yet, and a
+  Stratum instance outside `/tenants/<tid>` is not routable (`TenantConnections`). Which tenant hosts it is for the
+  operator that renders it.
+- **A registry delete does not delete the tenant**: deleting a tenant purges what kernel holds for it (#19), which
+  is `DeleteTenant`'s and its caller's decision. PROPOSALS.md.
+
+### Proof
+
+- `TenantRegistryTest`: an entry makes its tenant under its tid with no settings, and its workload mints
+  `spiffe://<td>/tenants/<tid>/services/docmanager` through a projected service-account token; the derived delegate is
+  the entry's trust; another service account or namespace mints nothing; a configured delegate matches first; a lower
+  or equal version changes nothing; a higher one replaces the trust; a changed tid or name is refused; a bootstrap
+  tenant keeps its tid; malformed entries are refused; a suspended or removed tenant's workloads mint nothing;
+  restored entries serve at once; the operator mints its `/system` identity; `CreateTenant` refuses a top-level tenant
+  and makes a registered tenant's sub-tenant.
+- `TenantRegistryWatchTest`: the snapshot then the changes; resuming after the last revision; dropping what the
+  snapshot no longer lists; a refused entry does not stop the feed; `OUT_OF_RANGE` restarts from 0, another failure
+  keeps the revision; the plane's events and the routed request map as they should.
+
+## 2026-11-28 — Every tenant token carries its tenant's tid (#32)
+
+Generated code needs the *caller's* tid (MCP sessions, tacplus#170; the c2s record reader, tacplus#207), and the
+namespace claim holds the tenant's *name*. Jody decided on 2026-11-02 (tacplus-dev/tacplus#284 option 1, "plus the
+name guard" of #31): kernel stamps a `tid` claim on every token whose namespace is in a tenant. tacplus#284 defines
+the claim, `JWT_PAYLOAD_TYPE_TID = 30` (`"tid"`) in `pkg/proto/sys/token.proto`, and its generated Go, Java and Rust
+read a caller's tid from that claim alone, refusing a tenant-scoped call without one (`PERMISSION_DENIED`, no fallback
+to the namespace).
+
+### What changed
+
+- **The claim.** `tid`, named by the generated `JwtPayloadType` like every claim kernel stamps
+  (`IdentityServiceImpl.TID`). Its value is the tid of the tenant at the top of the token's namespace:
+  `/tenants/<name>` and anything below it (`/tenants/<name>/default`, a sub-tenant) name `<name>`'s tid
+  (`TenantIds.topTenantOf`, `TenantIds.tidOfNamespace`). It is read from that tenant's record (`Tenant.tid`) at the
+  signature, from config state, never from a request.
+- **One place: the signature.** `signLive`, which every mint path signs through (the deleted-tenant check of #19 lives
+  there for the same reason), stamps it (`stampTid`). So user, session (the credential's access tokens and the
+  credential itself, in `people`), service (tenant-owned and the Kubernetes mint), workload, device, grant-minted,
+  offline, cred-pair, workload-key and external tokens all carry it when their namespace is in a tenant, and a path
+  added later cannot miss it.
+- **Absent outside a tenant.** A token whose namespace is root or `/system` carries no `tid` key at all (not an
+  empty one). Kernel's own self-minted token (`ClusterServer.mintSelfToken`) is `/system`'s and is unchanged.
+- **Re-derived on refresh and exchange.** The three paths that clone a presented token (the U2S exchange, the
+  refresh→access mint, the offline-token renewal) drop the input's `tid` before the signature stamps the current
+  one, so a token never carries a tid over. A tenant deleted and created again under the same name has a new tid,
+  and a refresh of a token from before carries the new one.
+- **Never from a request.** A relayed IdP claim named `tid` (Microsoft relays its directory id under that name) is a
+  platform claim name now, so `setClaimsFromStruct` drops it (`STANDARD_JWT_CLAIMS`; since #79 it is kept as
+  `origin_tid`, below). A delegate's `custom_claims` entry
+  named `tid` is skipped like every platform claim name, and a proxy policy's `extra_claims` entry is refused (#40,
+  #41; `POLICY_REFUSED_CLAIM_KEYS` is `EXCLUDED_CLAIM_KEYS`, which names `tid` through the enum, so the literal
+  is gone). Should a token reach the signature with a `tid` kernel did not resolve, the mint is refused
+  (`INTERNAL`): no path of kernel's puts one there.
+- **The name guard stays** (#31): a tenant's name may still not have a tid's shape.
+
+### Decided here (issue silent)
+
+- **A sub-tenant's token names the top tenant.** The contract says "the tid of the tenant at the top of the token's
+  namespace". `/tenants/acme/prod` has a tid of its own (#3, #23), and its service subjects are rooted at it, but its
+  tokens' `tid` is acme's: the tenant a request is routed by. The hierarchy stays in the namespace claim.
+- **The external token carries it too.** The issue lists user, session, service and device tokens; the proto comment
+  says "every token whose namespace is in a tenant". The proxy's external token already carries the tenant's name in
+  `namespace`, so the tid adds nothing secret, and the one rule at the signature is simpler than an exception.
+  (Resolves the PROPOSALS.md entry "Decide `tid` on external tokens with kernel#32".)
+- **A namespace with no kernel record mints without a tid.** A deployment may name `/tenants/<x>` in its delegates
+  or policy with no kernel tenant record (#19 keeps such a mint allowed; `TenantDeletionTest`). There is no tid to
+  stamp, so the token carries no claim and kernel logs a warning; the generated readers refuse a tenant-scoped call
+  without one, so the token fails closed exactly where the tid would be used. Refusing the mint instead would be a
+  behaviour change to #19's rule that this issue does not ask for.
+- **A rename.** Kernel has no tenant rename (#31: "a tenant's name is set only there"), so "after a rename, the tid is
+  unchanged" is proven as the record's property: the claim is read from `Tenant.tid`, never derived from the name, and
+  a bootstrap tenant seeded under a given tid stamps that tid boot after boot.
+- **The pin.** The claim is on tacplus main (e9c72c90) and in the backports to release/2.6 (tacplus#326) and
+  release/2.5 (tacplus#316). The first 2.6 patch that carries it is `v2.6.16` (2.6.13 to 2.6.15 were cut before
+  #326 merged), so tacplus.lock moves to 2.6.16, and kernel's patch ships with it.
+
+### Proof
+
+- `TenantTidClaimTest`: a person's credential carries `people`'s `00000001` and each exchanged access token its
+  tenant's tid; a tenant IdP login's refresh and access tokens and every refresh after; a namespace below the tenant
+  names the top tenant; the Kubernetes mint, its S2S exchange and a workload under it (bootstrap, refresh, access,
+  refreshed); a grant-minted token; two tenants, two tids; a bootstrap tenant's seeded tid; a `/system` service's S2S
+  token and a `/system` workload's tokens carry no `tid` key; a relayed `tid` is dropped; a
+  delegate's `custom_claims` `tid` is ignored; a refresh after delete-and-recreate carries the new tid while the old
+  token keeps its own; a namespace without a record mints with no claim.
+- `TenantIdTest`: `topTenantOf` and `tidOfNamespace` (the tenant, a project, a sub-tenant; root, `/system`,
+  `/tenants`, no record, a pre-tid record, no state; delete-and-recreate; a seeded tid across a restart).
+- `DevicePrincipalTest.deviceProofMintsThePersonsTokenNamingTheDevice`: a device token carries `people`'s tid.
+- `MintExternalTokenTest`: a policy naming `tid` is still refused (unchanged).
+
+## 2026-11-29 — The IdP's tid is kept as `origin_tid` (#79)
+
+Since #32, `tid` is kernel's claim, and a relayed IdP claim of that name was dropped at mint. Microsoft relays its
+directory's GUID as `tid`, and a tenant routed by an Entra directory (an oauth `ClaimMatcher` on `tid`) resolved on a
+fresh sign-in, where OPA reads the relayed claims, and not on oauth's CLI re-auth, which reads the claims back off the
+Schematic token (oauth `reauth_claims`, Schematic's own names left out): the directory was gone. Jody's issue takes the
+proposal of tacplus-dev/oauth PROPOSALS.md (2026-11-28): kernel keeps the IdP's `tid` as `origin_tid`, as it keeps the
+IdP's `iss` and `sub`.
+
+### What changed
+
+- **At intake.** `IdentityServiceImpl.relayedClaims` (formerly `withoutSynthesizedClaims`), which every relayed claim
+  set passes through (the IdP mint's tenant and people arms, and the CLI broker's CompleteNonce), copies a relayed
+  `tid` to `origin_tid`. OPA sees both names on a fresh login, and `origin_tid` alone on a re-auth, so a claim matcher
+  on `origin_tid` routes both. The proof of a session credential records it, so every exchange replays it.
+- **On the tokens.** `setClaimsFromStruct` still drops the relayed `tid` (a platform claim name) and keeps
+  `origin_tid`, which is no `JwtPayloadType`: the user and access tokens carry the directory as
+  `origin_tid` next to their own tenant's `tid`, and refresh and exchange clone it like any relayed claim.
+- **The verified tid wins.** A relayed `tid` replaces any `origin_tid` relayed beside it: oauth verifies Entra's `tid`
+  against the issuer, so an id_token cannot name another directory under `origin_tid` while carrying its own `tid`.
+  A relayed `origin_tid` with no `tid` is kept as relayed (that is oauth's re-auth, from a token kernel stamped);
+  like every relayed claim, it is the word of the issuer `origin_iss` names, and a matcher is scoped to its issuer.
+
+### Proof
+
+- `TenantTidClaimTest`: an Entra sign-in hands OPA the directory as `tid` and `origin_tid`, records it in the
+  credential's proof, and its access tokens (the login's and an exchange's) carry it next to acme's `tid`; a re-auth
+  from that access token through the CLI broker, with oauth's `reauth_claims` shape, hands OPA `origin_tid` and no
+  `tid`, and the delivered token and its refresh carry it; a relayed `origin_tid` beside a `tid` is the `tid`'s; a
+  login with no relayed `tid` carries no `origin_tid`; a forged relayed `tid` still never sets the token's `tid`.
+
+### Left to oauth
+
+oauth's matcher docs name `origin_tid` for Entra, and a matcher on `tid` is refused or warned about
+(tacplus-dev/oauth, the issue this one files there). fleet-seatrials' beta then matches `claim_key: origin_tid`.

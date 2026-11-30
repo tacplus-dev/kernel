@@ -8,6 +8,7 @@ import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
 import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
 import com.github.tacplusdev.kernel.model.grants.Grants;
 import com.github.tacplusdev.kernel.model.chassis.x509.ImmutableCertChain;
+import com.github.tacplusdev.kernel.model.types.sys.cloudvendor.Cloudvendor;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.key.KeyOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.token.Helpers;
@@ -143,6 +144,14 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			Helpers.jwtPayloadTypeToString(JwtPayloadType.JWT_PAYLOAD_TYPE_PARENT_SUB);
 	private static final String LOCALITY = Helpers.jwtPayloadTypeToString(JwtPayloadType.JWT_PAYLOAD_TYPE_LOCALITY);
 	private static final String SERVICE_ENTITLEMENTS = Helpers.jwtPayloadTypeToString(JwtPayloadType.JWT_PAYLOAD_TYPE_SERVICE_ENTITLEMENTS);
+	/** The tenant's id claim (kernel#32, tacplus#284); stamped at the signature, {@link #stampTid}. */
+	static final String TID = Helpers.jwtPayloadTypeToString(JwtPayloadType.JWT_PAYLOAD_TYPE_TID);
+	/**
+	 * The IdP's own {@code tid} (Entra's directory), relayed under that name and
+	 * kept under this one, since {@link #TID} is kernel's (kernel#79); see
+	 * {@link #relayedClaims}.
+	 */
+	static final String ORIGIN_TID = "origin_" + TID;
 
 	private static final Pattern WORKLOAD_NAME_PATTERN = Pattern.compile("[a-zA-Z0-9_-]+");
 
@@ -240,6 +249,13 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	static final long MEMBER_TOKEN_MAX_TTL_SECONDS = 300;
 
 	/**
+	 * Lifetime of a workload token minted from a GCE instance identity token
+	 * (kernel#80): one hour, with no refresh token. The VM mints again with a
+	 * fresh identity token before it runs out.
+	 */
+	static final long GCE_WORKLOAD_TOKEN_LIFETIME_SECONDS = 3600;
+
+	/**
 	 * Separates the two halves of a person key ({@link #linkKey}). Neither a namespace nor a
 	 * SPIFFE id may contain it, so the pair can never be ambiguous.
 	 */
@@ -262,19 +278,15 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 
 	/**
 	 * Claims the proxy policy's {@code extra_claims} may not set on an external
-	 * token: every kernel-set claim (kernel#41), {@link #EXCLUDED_CLAIM_KEYS}, plus
-	 * {@code tid}, the tenant's id claim (kernel#32). {@code extra_claims} may only add
-	 * keys outside them. A policy naming one is refused, so it can never mint into
-	 * another tenant (namespace, tid: kernel#40), widen the token's namespaces
-	 * (linked), or turn an external token into one an internal service accepts
-	 * (token_use).
+	 * token: every kernel-set claim (kernel#41), {@link #EXCLUDED_CLAIM_KEYS}, which
+	 * names {@code tid}, the tenant's id claim kernel stamps at the signature
+	 * (kernel#32; a {@code JwtPayloadType} since tacplus#284). {@code extra_claims}
+	 * may only add keys outside them. A policy naming one is refused, so it can
+	 * never mint into another tenant (namespace, tid: kernel#40), widen the token's
+	 * namespaces (linked), or turn an external token into one an internal service
+	 * accepts (token_use).
 	 */
-	private static final Set<String> POLICY_REFUSED_CLAIM_KEYS;
-	static {
-		var keys = new java.util.HashSet<>(EXCLUDED_CLAIM_KEYS);
-		keys.add("tid");
-		POLICY_REFUSED_CLAIM_KEYS = Set.copyOf(keys);
-	}
+	private static final Set<String> POLICY_REFUSED_CLAIM_KEYS = EXCLUDED_CLAIM_KEYS;
 
 	private static final String TOKEN_USE_EXTERNAL =
 			Helpers.tokenUseToString(TokenUse.TOKEN_USE_EXTERNAL);
@@ -372,6 +384,13 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	// another audience the same pod's projected tokens may hold.
 	private final KubernetesTokenVerifier kubernetesTokenVerifier;
 	private final String kubernetesTokenAudience;
+	/**
+	 * The GCE instance identity path (kernel#80), wired by {@link #setGceIdentity};
+	 * null — the default — refuses every GCE proof.
+	 */
+	@Nullable
+	private volatile GceIdentityTokenVerifier gceIdentityVerifier;
+	private volatile String gceIdentityAudience = "";
 	@Nullable
 	private final OpaEvalGrpcClient opaEvalClient;
 	@Nullable
@@ -534,11 +553,15 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			if (!request.getKubernetesToken().isEmpty()) {
 				return mintFromKubernetesToken(request);
 			} else if (request.hasCloudProof()) {
-				// cloud_proof is a no-op in the legacy router today (it is copied but
-				// never read). Route it to an explicit UNIMPLEMENTED stub rather than
-				// silently dropping it, until the cloud path is audited (plan Q7).
+				// GCP's instance identity token is the one cloud proof kernel takes
+				// (kernel#80). Every other vendor stays an explicit UNIMPLEMENTED
+				// rather than a silently dropped proof, each added when it is needed.
+				if (request.getCloudProof().getVendor() == Cloudvendor.CloudVendor.CLOUD_VENDOR_GCP) {
+					return mintFromGceIdentityToken(request);
+				}
 				throw new StatusException(Status.UNIMPLEMENTED,
-						"cloud_proof credential is not yet implemented in the mint path");
+						"cloud_proof credential is not yet implemented for "
+								+ request.getCloudProof().getVendor() + "; only CLOUD_VENDOR_GCP is");
 			} else if (!request.getInputToken().isEmpty()) {
 				return doTokenMint(adaptToLegacy(request));
 			} else {
@@ -624,11 +647,23 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 					delegateName, identity.podExtras());
 		}
 
+		return mintForResolvedDelegate(request, matchedDelegate, spiffeId, request.getExp());
+	}
+
+	/**
+	 * The service token for a delegate a credential proof resolved to: the
+	 * shared tail of the Kubernetes and GCE paths, so each path's token output
+	 * is identical. {@code exp} is the expiry to mint at (0: the default).
+	 */
+	private Tokenrequest.TokenMintResponse mintForResolvedDelegate(
+			Tokenrequest.MintServiceTokenRequest request, Kernel.Delegate matchedDelegate,
+			String spiffeId, long exp) throws StatusException {
+		String delegateName = matchedDelegate.getName();
 		String instanceId;
 		if (!request.getContinuityToken().isEmpty()) {
 			// H5 cross-check: bind the continuity token to the RESOLVED delegate's
 			// canonical SPIFFE subject (what the prior refresh token actually
-			// carries), NOT to anything derived from the presented K8s token.
+			// carries), NOT to anything derived from the presented credential.
 			instanceId = resolveInstanceIdFromContinuityToken(
 					request.getContinuityToken(), spiffeId, nameFormSubject(matchedDelegate));
 		} else {
@@ -646,11 +681,102 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		// bootstrap arm that previously also called it has been removed).
 		Tokenrequest.TokenMintRequest mintShape = Tokenrequest.TokenMintRequest.newBuilder()
 				.setAud(request.getAud())
-				.setExp(request.getExp())
+				.setExp(exp)
 				.setTokenPurpose(request.getTokenPurpose())
 				.setLocalityToken(request.getLocalityToken())
 				.build();
 		return mintRefreshToken(spiffeId, Kernel.getDescriptor().getPackage(), mintShape, extraClaims);
+	}
+
+	/**
+	 * Wires the GCE instance identity path (kernel#80): the verifier and the
+	 * audience a token must carry, exactly ({@code Config.gce_identity_audience}).
+	 * A null verifier or an empty audience — the default — refuses every GCE
+	 * proof with FAILED_PRECONDITION.
+	 */
+	void setGceIdentity(@Nullable GceIdentityTokenVerifier verifier, @Nullable String audience) {
+		this.gceIdentityVerifier = verifier;
+		this.gceIdentityAudience = audience != null ? audience : "";
+	}
+
+	/**
+	 * GCE instance identity path (kernel#80): a VM outside the cluster presents
+	 * the identity token its metadata server issued for kernel's audience
+	 * ({@code format=full}). Kernel verifies it ({@link GceIdentityTokenVerifier}),
+	 * maps the token's (project, service account) to the delegate whose
+	 * {@code cloud_identities} list that pair — the allow-list — and mints that
+	 * delegate's service token for at most {@link #GCE_WORKLOAD_TOKEN_LIFETIME_SECONDS}.
+	 * No refresh token: the VM mints again with a fresh identity token. The deny
+	 * list (WorkloadState.revocations) is checked here and on every exchange.
+	 */
+	private Tokenrequest.TokenMintResponse mintFromGceIdentityToken(
+			Tokenrequest.MintServiceTokenRequest request) throws StatusException {
+		String token = request.getCloudProof().getIdentityToken();
+		if (!isPlausibleJwt(token)) {
+			throw new StatusException(Status.INVALID_ARGUMENT,
+					"cloud_proof.identity_token is not a well-formed JWT");
+		}
+		GceIdentityTokenVerifier verifier = gceIdentityVerifier;
+		String audience = gceIdentityAudience;
+		if (verifier == null || audience.isEmpty()) {
+			throw new StatusException(Status.FAILED_PRECONDITION,
+					"this kernel takes no GCE identity tokens: Config.gce_identity_audience is not set");
+		}
+
+		GceIdentityTokenVerifier.Verified identity;
+		try {
+			identity = verifier.verify(token, audience);
+		} catch (GceIdentityTokenVerifier.VerificationException e) {
+			logger.warn("audit: gce identity refused: {}", e.getMessage());
+			throw new StatusException(e.status(), e.getMessage());
+		}
+
+		Kernel.Delegate matchedDelegate = findDelegateByGceIdentity(identity.projectId(), identity.email());
+		if (matchedDelegate == null) {
+			logger.warn("audit: gce identity refused: project={} email={} sub={} instance={}/{}: "
+							+ "not on the allow-list (no delegate's cloud_identities lists the pair)",
+					identity.projectId(), identity.email(), identity.subject(),
+					identity.instanceName(), identity.instanceId());
+			throw new StatusException(Status.PERMISSION_DENIED,
+					"no delegate authorizes GCP service account " + identity.email()
+							+ " in project " + identity.projectId());
+		}
+		String spiffeId = serviceSubject(matchedDelegate);
+		assertNotRevoked(workloadMap, spiffeId, "workload");
+
+		long now = Instant.now().getEpochSecond();
+		long maxExp = now + GCE_WORKLOAD_TOKEN_LIFETIME_SECONDS;
+		if (request.getExp() > maxExp) {
+			throw new StatusException(Status.INVALID_ARGUMENT,
+					"requested exp " + request.getExp() + " exceeds the GCE workload token ceiling " + maxExp);
+		}
+		long exp = request.getExp() > 0 ? request.getExp() : maxExp;
+
+		Tokenrequest.TokenMintResponse response = mintForResolvedDelegate(request, matchedDelegate, spiffeId, exp);
+		logger.info("audit: gce identity mint: project={} email={} sub={} instance={}/{} -> {} exp={}",
+				identity.projectId(), identity.email(), identity.subject(),
+				identity.instanceName(), identity.instanceId(), spiffeId, exp);
+		return response;
+	}
+
+	/**
+	 * Resolves a Delegate by a verified GCE (project, service account) pair: a
+	 * CLOUD_VENDOR_GCP matcher naming both. A matcher with no gcp_project_id
+	 * matches nothing.
+	 */
+	@Nullable
+	private Kernel.Delegate findDelegateByGceIdentity(String projectId, String email) {
+		for (Kernel.Delegate delegate : delegatesReader.get()) {
+			for (Kernel.CloudIdentityMatcher matcher : delegate.getCloudIdentitiesList()) {
+				if (matcher.getVendor() == Cloudvendor.CloudVendor.CLOUD_VENDOR_GCP
+						&& !matcher.getGcpProjectId().isEmpty()
+						&& matcher.getGcpProjectId().equals(projectId)
+						&& matcher.getExpectedIdentity().equals(email)) {
+					return delegate;
+				}
+			}
+		}
+		return null;
 	}
 
 	/**
@@ -797,7 +923,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		// Resolve and mint via shared internal method. The caller's own verified
 		// subject is threaded through rather than the bare delegate name, which
 		// no longer identifies one delegate on its own.
-		return mintUserTokenInternal(request.getSubject(), withoutSynthesizedClaims(request.getClaims()),
+		return mintUserTokenInternal(request.getSubject(), relayedClaims(request.getClaims()),
 				request.getExp(), request.getTraceId(), callerSub,
 				request.getOfflineAccess(), null);
 	}
@@ -866,7 +992,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 */
 	private Tokenrequest.TokenMintResponse mintPersonToken(
 			Tokenrequest.MintUserTokenRequest request, String callerSub) throws StatusException {
-		Struct claims = withoutSynthesizedClaims(request.getClaims());
+		Struct claims = relayedClaims(request.getClaims());
 		String issuer = claimString(claims, "origin_iss");
 		Kernel.PeopleIdpProvider provider = issuer == null ? null : PeopleTenant.providerForIssuer(issuer);
 		String providerSubject = provider == null ? null
@@ -911,10 +1037,23 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		return KernelIdentityGraph.linkKey(idpId, providerSubject);
 	}
 
-	/** A relayed claim set without the names only kernel may set ({@link #SYNTHESIZED_CLAIMS}). */
-	static Struct withoutSynthesizedClaims(Struct relayed) {
+	/**
+	 * A relayed claim set without the names only kernel may set
+	 * ({@link #SYNTHESIZED_CLAIMS}), and with the IdP's {@code tid} (an Entra
+	 * directory) kept as {@link #ORIGIN_TID} beside it (#79). The {@code tid}
+	 * itself is a platform claim name that never reaches a token (#32), so
+	 * {@code origin_tid} is what the tokens carry and what oauth's re-auth hands
+	 * back; OPA sees it on the fresh login too, so a claim matcher on it routes
+	 * both. The relayed {@code tid} is the one the broker verified against the
+	 * issuer, so it replaces any {@code origin_tid} relayed beside it.
+	 */
+	static Struct relayedClaims(Struct relayed) {
 		Struct.Builder stripped = relayed.toBuilder();
 		SYNTHESIZED_CLAIMS.forEach(stripped::removeFields);
+		Value idpTid = relayed.getFieldsMap().get(TID);
+		if (idpTid != null) {
+			stripped.putFields(ORIGIN_TID, idpTid);
+		}
 		return stripped.build();
 	}
 
@@ -1010,7 +1149,46 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 */
 	private void signLive(TokenWrapper token, ImmutableKey signingKey) throws StatusException {
 		refuseDeletedTenant(token.getNamespace());
+		stampTid(token);
 		token.sign(signingKey);
+	}
+
+	/**
+	 * Stamps the {@code tid} claim (kernel#32; tacplus#284 option 1): the tid of
+	 * the tenant at the top of the token's namespace ({@code /tenants/<name>}, or
+	 * anything below it), read from that tenant's record at the signature
+	 * ({@link TenantIds#tidOfNamespace}). Every mint path signs here, so every
+	 * token kernel signs into a tenant carries it, and a refresh or exchange
+	 * re-derives it from the namespace rather than carrying it over from the
+	 * presented token (the clone paths drop the input's first). A request can
+	 * put no tid on a token: a relayed IdP claim named {@code tid} is dropped
+	 * (a platform claim name), a delegate's or a policy's is refused, and the
+	 * value written here is kernel's own. A token whose namespace is in no tenant
+	 * (root, {@code /system}) carries none; one reaching the signature with a tid
+	 * kernel did not resolve is refused, since no path of kernel's puts one there.
+	 * A tenant namespace kernel holds no record (or no tid) for gets none: the
+	 * generated readers refuse a tenant-scoped call that carries no claim, so
+	 * such a token fails closed where the tid would be used.
+	 */
+	private void stampTid(TokenWrapper token) throws StatusException {
+		String namespace = token.getNamespace();
+		String tid;
+		try {
+			tid = TenantIds.tidOfNamespace(configMap, namespace);
+		} catch (ProtoException e) {
+			throw new StatusException(Status.UNAVAILABLE, "tenant records unavailable: " + e.getMessage());
+		}
+		if (tid != null) {
+			token.setTid(tid);
+			return;
+		}
+		if (token.getCustomField(TID) != null) {
+			throw new StatusException(Status.INTERNAL,
+					"a token in " + namespace + " carries a tid kernel did not resolve");
+		}
+		if (TenantIds.topTenantOf(namespace) != null) {
+			logger.warn("No tid for a token in {}: kernel holds no tenant record with a tid for it", namespace);
+		}
 	}
 
 	/** PERMISSION_DENIED when {@code namespace} lies in a deleted tenant; see {@link #signLive}. */
@@ -3604,11 +3782,13 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		} else {
 			// U2S: clone the entire input token as a mutable copy.
 			// Preserves all claims (profiles, azp, custom IDP claims) exactly.
-			// Only update the fields that differ for a service token.
+			// Only update the fields that differ for a service token. The tid is
+			// never carried over: signLive re-derives it (kernel#32).
 			newToken = TokenWrapper.from(inputToken.getProto().toBuilder()
 					.setSignature("")
 					.setBase64("")
 					.removePayload("typ")
+					.removePayload(TID)
 					.build());
 
 			if (!request.getAud().isEmpty()) {
@@ -3685,6 +3865,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 				.setBase64("")
 				.removePayload("typ")
 				.removePayload(SERVICE_ENTITLEMENTS)
+				// Re-derived at the signature, never carried over (kernel#32).
+				.removePayload(TID)
 				.build());
 		accessToken.setTokenUse(TOKEN_USE_ACCESS);
 		// v3: an IDP user's access token is scoped to exactly one project. The
@@ -3846,6 +4028,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 				.setSignature("")
 				.setBase64("")
 				.removePayload(SERVICE_ENTITLEMENTS)
+				// Re-derived at the signature, never carried over (kernel#32).
+				.removePayload(TID)
 				.build());
 		freshOt.setIssuedAt(now)
 				.setExpiration(exp)

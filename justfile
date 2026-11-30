@@ -69,7 +69,6 @@ gates:
     exit 1
   fi
   mvn -B verify
-  just verify
 
 clean:
   rm -rf tacplus/target codegen/target server/target target

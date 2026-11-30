@@ -39,7 +39,7 @@ class TenantServiceSubjectTest {
 	}
 
 	private Kernel.Tenant create(String ns) throws ProtoException {
-		return TestTenants.create(admin, configMap, ns);
+		return admin.createTenant(null, Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(ns).build());
 	}
 
 	private String tid(String ns) throws ProtoException {

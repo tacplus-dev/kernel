@@ -7,7 +7,6 @@ The fleet's state host and token authority (Java, tacplus service). Unreleased; 
 Built inside the fleet build from a manifest, not standalone. Ported from SeaBeam through `1672d4d4`; the private schematic kernel is not kept in sync.
 
 ## Next
-- Tenant registry in the system tenant's Stratum (#69); tenant config pushed to the kernel from each tenant's Stratum, memory only, fail closed (#70); the deployment config's redacted copy as kernel state readable by the Admiral (#71). Hub, at Jody's request (Skipper/Admiral huddles), 2026-11-19.
 - Mint the member-port audience `member:<svc>` for a service's own label (#30; for tacplus#212)
 - Sign-in and linking: binding step, kernel-owned pairwise mappings, account classification, proof age (#26)
 - Tenant-owned service identity carries the tid: `spiffe://<td>/tenants/<tid>/services/<svc>` (#23; for tacplus-dev/gateway#3)
@@ -27,9 +26,6 @@ Built inside the fleet build from a manifest, not standalone. Ported from SeaBea
 - Bootstrap tenants carry each tenant's Stratum seed members into TenantConfig.stratum (operator#2, option B) (#34). Agent, at Jody's request, 2026-11-06.
 - Hazelcast: a member endpoint only, no client endpoint (#47). Agent, at Jody's request, 2026-11-10.
 - Product layer: mint the `/products/<name>/services/<svc>` identity with the namespace claim `/products/<name>`, no tid (#63; for tacplus#475). Agent, at Jody's request, 2026-11-15; starts after the tacplus landing backlog clears.
-- Kernel holds `tenantdeletion.TenantDeletions`, one row per tombstoned tid, read-only to the product services (#75; tacplus-dev/tacplus#475, the product layer). Hub, on its recommendation with Jody's standing agreement (tp-act-on-recommendations), 2026-11-27.
-- Keep the IdP's Entra tid as origin_tid, so a tid-routed tenant also matches on oauth's re-auth path (#79; oauth PROPOSALS.md #40). Hub, on its recommendation with Jody's standing agreement (tp-act-on-recommendations), 2026-11-29.
-- Workload tokens for VMs outside the cluster: a GCE instance identity token from an allow-listed project and service account → a 1 h workload token (#80; tacplus-dev/roadmap:decisions/offcluster-tokens-2026-11-28.md; Jody 2026-11-28)
 
 ## Later
 - Investigate and retire kmaker once kernel uses the member port (#29)

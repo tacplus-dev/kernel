@@ -120,17 +120,16 @@ class TenantAdminServiceImplTest {
 				configMap.getProjectConfigs(ACME + "/sub/default").getProjectNamespace());
 	}
 
-	/** A top-level tenant comes from the tenant registry, whatever its ceiling (kernel#69). */
+	/** A top-level tenant's parent is the "/tenants" root: still unbounded. */
 	@Test
-	void createTenantRefusesATopLevelTenant() {
-		ProtoException e = assertThrows(ProtoException.class,
-				() -> impl.createTenant(null, Kernel.CreateTenantRequest.newBuilder()
-						.setTenantNamespace("/tenants/globex")
-						.setConstraints(ceiling("KERNEL_ANY"))
-						.build()));
+	void createTenantAllowsATopLevelTenantWithAnyCeiling() throws Exception {
+		Kernel.Tenant created = impl.createTenant(null, Kernel.CreateTenantRequest.newBuilder()
+				.setTenantNamespace("/tenants/globex")
+				.setConstraints(ceiling("KERNEL_ANY"))
+				.build());
 
-		assertEquals(ProtoException.FAILED_PRECONDITION, e.getCode());
-		assertTrue(configMap.getTenants("/tenants/globex").getName().isEmpty());
+		assertEquals("globex", created.getName());
+		assertEquals("globex", configMap.getTenants("/tenants/globex").getName());
 	}
 
 	/**

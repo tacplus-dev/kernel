@@ -65,7 +65,7 @@ class MintServiceTokenKubernetesTest {
     void createTenants() throws Exception {
         TenantAdminServiceImpl admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { });
         for (String ns : List.of(ACME_NS, BETA_NS)) {
-            TestTenants.create(admin, configMap, ns);
+            admin.createTenant(CALLER, Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(ns).build());
         }
     }
 
@@ -572,7 +572,8 @@ class MintServiceTokenKubernetesTest {
     @Test
     void aSubTenantsInstanceIsRootedAtItsOwnTid() throws Exception {
         String prodNs = ACME_NS + "/prod";
-        TestTenants.create(new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { }), configMap, prodNs);
+        new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { }).createTenant(CALLER,
+                Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(prodNs).build());
         addDelegate(TENANT_DELEGATE_NAME, prodNs, K8S_NAMESPACE, ACME_SA);
 
         TokenWrapper prod = mintAccessForSa(ACME_SA);

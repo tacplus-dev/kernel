@@ -50,13 +50,16 @@ generate:
 verify:
   {{TACPLUS}} verify
 
-# What every change must pass: regenerate from scratch with the pinned tacplus,
+# What every change must pass: the Rust kernel's gates (#90) and the Java kernel's.
+gates: rust-gates java-gates
+
+# The Java kernel's gates: regenerate from scratch with the pinned tacplus,
 # check generation touched nothing under version control, then build and test.
 # tacplus/target is removed first because the tacplus module skips generation
 # whenever generated sources exist, so stale ones would otherwise be compiled.
 # `verify` is not a gate: the compiler image has no mvn, so it cannot resolve
 # the proofs' classpath when tacplus runs as a container.
-gates:
+java-gates:
   #!/usr/bin/env bash
   set -euo pipefail
   rm -rf tacplus/target
@@ -70,5 +73,26 @@ gates:
   fi
   mvn -B verify
 
+# The Rust kernel's gates (#90, docs/rust-rewrite.md): rust/ generates its own crates from ../proto with the
+# pinned tacplus (rust/tacplus.yaml), which must leave every tracked file as it found it, then builds and tests,
+# as the platform's Rust services' gates do: the build image has no rustfmt or clippy. protoc on the path: a
+# dependency's build script (prost-wkt-types) runs it.
+rust-gates:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  tacplus="{{TACPLUS}}"
+  [[ "$tacplus" != */* || "$tacplus" == /* ]] || tacplus="$PWD/$tacplus"
+  cd rust
+  rm -rf target/generated-sources
+  before="$(git status --porcelain -uall; git diff HEAD)"
+  "$tacplus" build
+  if [[ "$(git status --porcelain -uall; git diff HEAD)" != "$before" ]]; then
+    echo "rust-gates: generation changed files under version control:" >&2
+    git status --short >&2
+    exit 1
+  fi
+  cargo build --locked
+  cargo test --locked
+
 clean:
-  rm -rf tacplus/target codegen/target server/target target
+  rm -rf tacplus/target codegen/target server/target target rust/target

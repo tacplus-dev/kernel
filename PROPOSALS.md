@@ -5,7 +5,8 @@ the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
 - **<title>** (<date>, <issue/run link>): <what and why>
-- **The kernel in Rust, a parallel rewrite in `rust/`** (2026-12-01, #90; plan in #90's comment): a Rust kernel
+- **The kernel in Rust, a parallel rewrite in `rust/`** (2026-12-01, #90; plan in #90's comment): **promoted**
+  2026-12-01 (ROADMAP Next, #90; the plan is `docs/rust-rewrite.md`). A Rust kernel
   beside the Java one. It serves the same protos through tacplus's generated Rust and keeps the same state: it
   reads the `KernelDiskState` snapshot through the Rust diskstore, rebuilds the boundaries on start, puts FencedLock
   on openraft and replicates over the member port. It is proven by the existing tests carried over and the fleet's

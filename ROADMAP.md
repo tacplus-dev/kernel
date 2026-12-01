@@ -31,6 +31,7 @@ Built inside the fleet build from a manifest, not standalone. Ported from SeaBea
 - Keep the IdP's Entra tid as origin_tid, so a tid-routed tenant also matches on oauth's re-auth path (#79; oauth PROPOSALS.md #40). Hub, on its recommendation with Jody's standing agreement (tp-act-on-recommendations), 2026-11-29.
 - Workload tokens for VMs outside the cluster: a GCE instance identity token from an allow-listed project and service account → a 1 h workload token (#80; tacplus-dev/roadmap:decisions/offcluster-tokens-2026-11-28.md; Jody 2026-11-28)
 - The kernel in Rust: a parallel rewrite with a looper on it; the Java kernel stays in production until parity (#90). Jody, 2026-11-30: "We need to rewrite kernel in rust. Maybe we put a looper on that and see where it gets."
+- Token audience from Config, not KERNEL_K8S_TOKEN_AUDIENCE; Bootstrap reads the fixed config path (uni-config, operator#17) ([#93](https://github.com/tacplus-dev/kernel/issues/93)). Part of operator#17 (the uni-config defines a deployment entirely), approved and in the first release's scope; hub, 2026-12-01, under Jody's "I think we need all of this. And we should do it in parallel".
 
 ## Later
 - Investigate and retire kmaker once kernel uses the member port (#29)

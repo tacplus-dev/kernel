@@ -91,8 +91,8 @@ rust-gates:
     git status --short >&2
     exit 1
   fi
-  cargo build
-  cargo test
+  cargo build --locked
+  cargo test --locked
 
 clean:
   rm -rf tacplus/target codegen/target server/target target rust/target

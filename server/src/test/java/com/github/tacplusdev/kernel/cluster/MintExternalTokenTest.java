@@ -86,6 +86,8 @@ class MintExternalTokenTest {
 				null,            // kubernetesTokenVerifier
 				null,            // kubernetesTokenAudience
 				null);           // webauthnRelyingParty (fail closed)
+		// kernel#70: these sign-ins are about something else; every tenant has settings.
+		identityService.setTenantSettings(TestTenants.ANY_SIGN_IN);
 	}
 
 	@AfterEach

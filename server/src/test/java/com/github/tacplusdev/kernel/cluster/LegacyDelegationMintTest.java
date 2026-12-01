@@ -74,7 +74,7 @@ class LegacyDelegationMintTest {
                 () -> verifyingKeys,
                 null);
         keyRotator.start();
-        return new IdentityServiceImpl(
+        IdentityServiceImpl signIn = new IdentityServiceImpl(
                 3600, 900, 86_400, 86_400, 86_400,
                 keyRotator,
                 () -> verifyingKeys,
@@ -96,6 +96,9 @@ class LegacyDelegationMintTest {
                 null,            // kubernetesTokenVerifier
                 KERNEL_AUDIENCE,
                 null);           // webauthnRelyingParty (fail closed)
+        // kernel#70: these sign-ins are about something else; every tenant has settings.
+        signIn.setTenantSettings(TestTenants.ANY_SIGN_IN);
+        return signIn;
     }
 
     private void registerDelegate() {

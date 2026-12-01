@@ -92,7 +92,7 @@ public class SerializableWrapperGenerator {
             if (!scalarFields.isEmpty()) {
                 scalarProjections.append("        // Queryable scalar field projections\n");
                 for (FieldDescriptor field : scalarFields) {
-                    String getter = "msg.get" + StringUtils.toPascalCase(field.getName()) + "()";
+                    String getter = "msg.get" + StringUtils.protoAccessorName(field.getName()) + "()";
                     String writeMethod = scalarWriteMethod(field.getType());
                     if (writeMethod != null) {
                         scalarProjections.append("        writer.").append(writeMethod).append("(\"")

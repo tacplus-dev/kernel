@@ -1,0 +1,33 @@
+= init
+> Bash git status --short && git diff ad471dc..f108719 --stat && git diff ad471dc..f108719 | head -60; curl -s https://repo1.maven.org/maven2/com/hazelcast/hazelcast/maven-metadata.xml | grep -E '<latest>|<release>'
+<  ROADMAP.md | 1 +  1 file changed, 1 insertion(+) diff --git a/ROADMAP.md b/ROADMAP.md index e9ad578..5aa4cc7 100644 --- a/ROADMAP.md +++ b/ROADMAP.md @@ -30,6 +30,7 @@ Built inside the fleet build from a manifest, not standalone. Ported from SeaBea  - Kernel holds `tenantdeletion.TenantDeletions`, ...
+Unrelated; still nothing to do. Back off.
+> Bash /usr/local/bin/repo-looper --repo kernel --issue 59 --wait-until 2026-12-10T00:00:00Z "Nothing on the branch (2026-12-01 02:33Z: main's push ad471dc..f108719 only added ROADMAP #90, the kernel in Rust, unrelated; Maven Central's Hazelcast still 5.7.0). On 2026-12-10: if Maven Central has a Hazelcast...
+< Author identity unknown  *** Please tell me who you are.  Run    git config --global user.email "you@example.com"   git config --global user.name "Your Name"  to set your account's default identity. Omit --global to set the identity only in this repository.  fatal: empty ident name (for <looper-59@l...
+= thinking_tokens
+= thinking_tokens
+Nothing to do for #59 this run, so it backs off until 2026-12-10 again.
+
+- **The push that woke it:** ad471dc..f108719 only adds the ROADMAP line for #90 (the kernel in Rust). It doesn't touch Hazelcast or the security exceptions.
+- **Hazelcast:** Maven Central's latest is still 5.7.0, so there is no bump to make.
+- **Exceptions:** the 8 on main still expire on 2026-12-14.
+- **Branch:** `looper/kernel-59` has no changes from main, so I committed and built nothing.
+- **Wake-up:** I narrowed it to `pom.xml` and `security-exceptions.yaml`. Before 2026-12-10, only a push to main changing one of those wakes this issue, besides a member's comment, a label change or a closing Blocked-by.
+- **Checkpoint:** git has no name or email set for my user here, so the checkpoint commit failed. The tool still reported the push, with an empty commit hash. With nothing on the branch, nothing was lost, but a run with real changes would lose its checkpoint the same way until this machine's git identity is set.
+
+**On 2026-12-10:**
+- If Hazelcast has shipped Jackson 2 >= 2.21.7 and 3 >= 3.1.7, the next run bumps `hazelcast.version`, removes the 8 exceptions, checks the acceptance criteria, lands it and closes the issue.
+- If not, the hub renews the exceptions to 2027-01-13, as Jody approved on 2026-11-28. #47 has to land first; it is still open.
+= success: Nothing to do for #59 this run, so it backs off until 2026-12-10 again.
+
+- **The push that woke it:** ad471dc..f108719 only adds the ROADMAP line for #90 (the kernel in Rust). It doesn't touch Hazelcast or the security exceptions.
+- **Hazelcast:** Maven Central's latest is still 5.7.0, so there is no bump to make.
+- **Exceptions:** the 8 on main still expire on 2026-12-14.
+- **Branch:** `looper/kernel-59` has no changes from main, so I committed and built nothing.
+- **Wake-up:** I narrowed it to `pom.xml` and `security-exceptions.yaml`. Before 2026-12-10, only a push to main changing one of those wakes this issue, besides a member's comment, a label change or a closing Blocked-by.
+- **Checkpoint:** git has no name or email set for my user here, so the checkpoint commit failed. The tool still reported the push, with an empty commit hash. With nothing on the branch, nothing was lost, but a run with real changes would lose its checkpoint the same way until this machine's git identity is set.
+
+**On 2026-12-10:**
+- If Hazelcast has shipped Jackson 2 >= 2.21.7 and 3 >= 3.1.7, the next run bumps `hazelcast.version`, removes the 8 exceptions, checks the acceptance criteria, lands it and closes the issue.
+- If not, the hub renews the exceptions to 2027-01-13, as Jody approved on 2026-11-28. #47 has to land first; it is still open.
+= usage: {"claude-opus-5-5":{"inputTokens":6,"outputTokens":1205,"cacheReadInputTokens":81579,"cacheCreationInputTokens":22871,"webSearchRequests":0,"costUSD":0.2234078,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":72,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}

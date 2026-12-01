@@ -18,6 +18,24 @@ the looper then marks it `promoted` or `declined` here with the date.
   who generates it in Rust; replication (one Raft group or Raft plus gossip); proving parity when the JUnit
   tests are white-box; fence continuity at the switch; a whole-cluster cut-over (Java and Rust nodes cannot share
   Hazelcast); and Java changes drifting from Rust until parity.
+- **Take tacplus#1059 and #1060 when they ship, and drop their stopgaps** (2026-12-01, #90 slice 1): the
+  snapshot round trip found two generator bugs. tacplus-dev/tacplus#1059: the Rust reader skips
+  `KernelDiskState.verifying_keys`' enum normalization, so `rust/src/snapshot.rs` loads the snapshot with that one
+  step added instead of the generated `load_kernel_disk_state`. tacplus-dev/tacplus#1060: the Java reader drops every
+  `Timestamp`, so **the Java kernel loses each tenant's `created_at`/`updated_at` on every restart today**, and
+  `KernelDiskStateCrossLanguageTest` compares without them. Once a pin carries the fixes, go back to the generated
+  load and compare whole messages (`rust_reads_java_written_fixture` and the Java test fail when the fix lands, as
+  tripwires). Why: the stopgaps are hand-written code beside the generated reader, and the Java kernel's data loss is
+  live until then.
+- **A `java` gate set, and rustfmt and clippy in the Rust gates** (2026-12-01, #90 slice 1): `gates.yaml` maps
+  `rust/**` to the Rust gates, but every other path runs full, both kernels' gates. A `java` set
+  (`just java-gates` for `server/**`, `codegen/**`, `tacplus/**`) would keep a Java-only change off the Rust build.
+  The build image has no rustfmt or clippy, so `just rust-gates` builds and tests only, as every Rust service's
+  gates do. Formatting and lints are checked by hand until the image has them, which is a tacplus build-image
+  change for the platform. Why: shorter Java lands, and a Rust style floor that does not depend on the author.
+- **The Rust kernel's `Config` env-var overlay** (2026-12-01, #90 slice 1): `rust/src/config.rs` finds the config
+  file as the Java kernel does, but does not merge the Java kernel's env vars (`Helpers.configFromEnvVar`).
+  Needed before a fleet runs the Rust binary (slice 9). Until then it is a difference a deployment could trip on.
 - **Another service's wildcard in a ceiling covers nothing** (2026-11-29, #81): kernel's generated `Grants`
   catalog holds kernel's grants only, so `TenantAdminServiceImpl.entitlementsSubsetOf` compares a grant from
   outside it (`DOPPELGANGER_DOPPELGANGER_UPDATE_TENANT_CONTEXT`) as its literal token. That bounds it, but a

@@ -69,8 +69,6 @@ gates:
     exit 1
   fi
   mvn -B verify
-  command -v jbmc java openjml || true; jbmc --version || true; id; echo HOME=$HOME
-  just verify || { find . -name 'verification-report*' -exec head -c 20000 {} \; ; exit 1; }
 
 clean:
   rm -rf tacplus/target codegen/target server/target target

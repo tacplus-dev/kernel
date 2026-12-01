@@ -318,6 +318,16 @@ message Config {
   // reach the registry. Empty — the default — means no registry: kernel serves
   // the tenants of its disk snapshot and Config.tenants, and follows nothing.
   string tenant_registry_tid = 43 [(spec.assert_max_size) = 8];
+
+  // gce_identity_audience is the audience a GCE instance identity token must
+  // carry, exactly, for Mint.MintServiceToken to take it as a cloud_proof
+  // (vendor CLOUD_VENDOR_GCP; kernel#80): what a VM outside the cluster asks
+  // its metadata server for, with format=full. Kernel verifies the token
+  // against Google's JWKS and mints a one-hour token for the delegate whose
+  // cloud_identities list the token's project and service account (the
+  // allow-list). Empty — the default — means kernel takes no GCE identity
+  // token, and fetches nothing from Google.
+  string gce_identity_audience = 44 [(spec.assert_max_size) = 256];
 }
 
 // BootstrapTenant is one tenant listed in the deployment's bootstrap config
@@ -460,7 +470,8 @@ message TrustedCa {
 // kernel — the cluster trust root. Kernel signs all tokens (S2S, U2S, refresh,
 // external/WIF) and all X.509 certificates / workload identities. S2S-only
 // (gateway fronts the client-reachable methods as C2S); kernel makes no
-// off-cluster calls.
+// off-cluster calls but one: it reads Google's public JWKS to verify a GCE
+// instance identity token, when Config.gce_identity_audience is set (kernel#80).
 //
 // This is the CLEAN consolidated surface (one service, was 4): the former
 // kernel.Mint / kernel.MintClient / kernel.ExternalTokenMint / kernel.TokenExchange
@@ -1091,6 +1102,13 @@ message CloudIdentityMatcher {
   // expected_identity is the cloud identity to match against.
   // AWS: IAM role ARN. GCP: service account email. Azure: managed identity client ID.
   string expected_identity = 2 [(spec.assert_required) = true];
+
+  // gcp_project_id is, for CLOUD_VENDOR_GCP, the project the VM runs in: its
+  // instance identity token's google.compute_engine.project_id (kernel#80).
+  // Both it and expected_identity (the VM's service account email) must
+  // match, exactly. A GCP matcher without it matches nothing. Unused for
+  // other vendors.
+  string gcp_project_id = 3 [(spec.assert_max_size) = 64];
 }
 
 // KubernetesServiceAccountMatcher configures which Kubernetes service accounts

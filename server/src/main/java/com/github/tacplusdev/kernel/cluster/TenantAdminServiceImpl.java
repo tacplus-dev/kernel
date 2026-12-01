@@ -146,7 +146,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
 
         // Validate the new tenant's ceiling against the parent's ceiling. The
         // parent is the namespace one level up and must already exist (only
-        // TENANTS_ROOT, the parent of a top-level tenant, is unbounded).
+        // TENANTS_ROOT, and a top-level tenant with no ceiling, are unbounded).
         Kernel.Constraints constraints = request.hasConstraints()
                 ? request.getConstraints() : Kernel.Constraints.getDefaultInstance();
         Entitlements.TokenEntitlements parentCeiling = parentCeiling(ns);
@@ -302,11 +302,11 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         TenantConfigOuterClass.TenantConfig newConfig = merged.build();
         List<Credentials.CredPair> credPairs = newConfig.getKernel().getCredPairsList();
 
-        Entitlements.TokenEntitlements ceiling = tenant.getConstraints().getEntitlementsCeiling();
+        Entitlements.TokenEntitlements ceiling = ceilingOf(ns, tenant);
 
         // Invariant 1: every cred_pair's entitlements ⊆ the tenant's ceiling.
         for (Credentials.CredPair cp : credPairs) {
-            if (!entitlementsSubsetOf(cp.getEntitlements(), ceiling)) {
+            if (ceiling != null && !entitlementsSubsetOf(cp.getEntitlements(), ceiling)) {
                 throw new ProtoException(ProtoException.INVALID_ARGUMENT,
                         "cred_pair '" + cp.getId() + "' entitlements exceed the tenant's ceiling");
             }
@@ -547,7 +547,8 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
 
     /**
      * Returns the parent tenant's entitlements ceiling, or {@code null} when the
-     * parent is {@link #TENANTS_ROOT} (unbounded ceiling — no validation needed).
+     * parent is {@link #TENANTS_ROOT}, or a top-level tenant with no ceiling of
+     * its own ({@link #ceilingOf}): unbounded, no validation needed.
      *
      * <p>Every other parent MUST already hold a tenant record: a tenant is only
      * ever created one level below an existing tenant, so a namespace whose
@@ -572,7 +573,23 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
             throw new ProtoException(ProtoException.NOT_FOUND,
                     "no parent tenant at " + parentNs);
         }
-        return parent.getConstraints().getEntitlementsCeiling();
+        return ceilingOf(parentNs, parent);
+    }
+
+    /**
+     * The ceiling bounding tenant {@code ns}, or null when it is unbounded. A
+     * top-level tenant the boot seed makes has no ceiling, and no RPC sets an
+     * existing tenant's (kernel#81): unset, its ceiling is
+     * the tenants root's, unbounded (decisions/2026-09-21-people-tenant-bootstrap.md
+     * §3). A sub-tenant's ceiling is the one CreateTenant gave it, bounded by its
+     * parent's, and unset there means nothing granted.
+     */
+    private static Entitlements.TokenEntitlements ceilingOf(String ns, Kernel.Tenant tenant) {
+        Kernel.Constraints constraints = tenant.getConstraints();
+        if (!constraints.hasEntitlementsCeiling() && TENANTS_ROOT.equals(ns.substring(0, ns.lastIndexOf('/')))) {
+            return null;
+        }
+        return constraints.getEntitlementsCeiling();
     }
 
     /**
@@ -711,8 +728,9 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
      * the ceiling never compared.
      *
      * <p>A null/empty ceiling means "nothing granted" (only an equally empty
-     * candidate is a subset). An unbounded ceiling (the tenants ROOT) is handled
-     * by the caller passing {@code null} and skipping the check.
+     * candidate is a subset). An unbounded ceiling (the tenants ROOT, and a
+     * top-level tenant with none: {@link #ceilingOf}) is handled by the caller
+     * skipping the check.
      */
     static boolean entitlementsSubsetOf(
             Entitlements.TokenEntitlements candidate, Entitlements.TokenEntitlements ceiling) {
@@ -725,6 +743,13 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         // grants: wildcards are expanded through the generated Grants catalog
         // before comparison.
         if (!Grants.containsAll(candidate.getGrantsList(), ceiling.getGrantsList())) {
+            return false;
+        }
+        // A grant outside the catalog (another service's, such as
+        // DOPPELGANGER_*) normalizes to nothing on both sides, so containsAll
+        // never bounds it (kernel#81): compare it as its literal token.
+        if (!new java.util.HashSet<>(Grants.unknownTokens(ceiling.getGrantsList()))
+                .containsAll(Grants.unknownTokens(candidate.getGrantsList()))) {
             return false;
         }
         // data_grants have no wildcard catalog entries — Grants.normalize would

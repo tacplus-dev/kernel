@@ -34,58 +34,6 @@ kernel.proto imports `generated/*.proto`, which the fleet build synthesizes from
 the deployment. Kernel is the centre of the fleet build (roadmap item `tacplus-registry-and-floor`),
 so it is built there, from a manifest, not alone.
 
-## Workload tokens for VMs outside the cluster
-
-A VM outside the cluster (a looper VM first) gets a kernel workload token by presenting its GCE instance identity
-token, and holds no static credential (#80; tacplus-dev/roadmap `decisions/offcluster-tokens-2026-11-28.md`).
-
-**The exchange.** The VM asks its metadata server for an identity token for kernel's audience, in full format:
-
-    curl -s -H 'Metadata-Flavor: Google' \
-      'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=<audience>&format=full'
-
-and calls `minter.Minter/MintServiceToken` with it as the `cloud_proof`:
-`{"cloud_proof": {"vendor": "CLOUD_VENDOR_GCP", "identity_token": "<token>"}}`. Kernel answers with an access token
-(`aud` `kernel`, `sub_type` `service`) that lives **one hour**; a shorter `exp` may be asked for, a longer one is
-refused. There is no refresh token: the VM mints again, with a fresh identity token, before the hour is out. It
-exchanges the access token for a service's token with `MintToken` (`aud` one of the delegate's
-`authorized_services`), as every service does.
-
-**What kernel checks.** Google's RS256 signature, against Google's JWKS (`https://www.googleapis.com/oauth2/v3/certs`,
-cached for its `max-age`); `iss` is `https://accounts.google.com`; `aud` is the configured audience, exactly; `exp`
-and `iat` are within 60 seconds of kernel's clock, and `iat` is no more than 5 minutes old; the token names a
-service account (`email`, not unverified) and a project (`google.compute_engine.project_id`, which only
-`format=full` carries). A token that fails any of these is refused UNAUTHENTICATED. Then the token's project and
-service account must be on the **allow-list**, or the token is refused PERMISSION_DENIED. Both are logged
-(`audit: gce identity refused: …`), as is every mint (`audit: gce identity mint: …`).
-
-**The config.** Two parts of kernel's `Config`:
-
-- `gce_identity_audience`: the audience. Empty, the default, takes no GCE identity token (FAILED_PRECONDITION) and
-  reads nothing from Google. Kernel needs egress to `www.googleapis.com:443` once it is set.
-- The allow-list is the delegates' `cloud_identities`: a `CLOUD_VENDOR_GCP` matcher names the VM's service account
-  (`expected_identity`) and its project (`gcp_project_id`), and the pair mints for that delegate's identity,
-  `spiffe://<trust-domain>/system/services/<delegate name>` (or the tenant's, with `tenant_namespace`). A GCP
-  matcher without a project matches nothing.
-
-```yaml
-gce_identity_audience: "https://kernel.<fqdn>"
-delegates:
-  - name: looper-vm-tacplus-looper-kernel        # spiffe://<td>/system/services/looper-vm-tacplus-looper-kernel
-    authorized_services: [SERVICE_NAME_LLMPROXY]  # for example: what its token may be exchanged for
-    cloud_identities:
-      - vendor: CLOUD_VENDOR_GCP
-        gcp_project_id: tacplus-looper-kernel
-        expected_identity: looper-vm@tacplus-looper-kernel.iam.gserviceaccount.com
-```
-
-The fleet's pipeline renders the allow-list from the service accounts its cloud pipeline creates; it is never edited
-by hand. Taking an entry off it stops new tokens being minted for that account from the kernel that runs the new config on.
-
-**Revocation.** Kernel's deny list (`WorkloadState.revocations`, written by `RevokeWorkload`) applies: a revoked
-identity, or one below a revoked ancestor, mints nothing from an identity token, and a token it already holds buys
-no service token.
-
 ## Releasing
 
 Releases are tags `vMAJOR.MINOR.PATCH` on main (on a `release/MAJOR.MINOR` branch for a patch to an older

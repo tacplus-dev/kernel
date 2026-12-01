@@ -890,14 +890,6 @@ public class ClusterServer {
 					kubernetesTokenAudience,
 					webauthnRelyingParty());
 			identityService.setPeopleSignupsPaused(configOverrides::peopleSignupsPaused);
-			// GCE instance identity tokens (kernel#80): only with an audience
-			// configured does kernel take them, or read Google's JWKS at all.
-			String gceIdentityAudience = cfg.getGceIdentityAudience();
-			if (!gceIdentityAudience.isEmpty()) {
-				identityService.setGceIdentity(new GceIdentityTokenVerifier(GoogleJwksKeySource.google(),
-						() -> System.currentTimeMillis() / 1000), gceIdentityAudience);
-				logger.info("Taking GCE instance identity tokens for audience {}", gceIdentityAudience);
-			}
 			this.xidAgeing = new XidAgeing(identityService.identityGraph(), cfg.getXidAgeingPeriodSeconds(),
 					System::currentTimeMillis);
 

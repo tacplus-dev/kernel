@@ -19,13 +19,10 @@ import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import com.google.protobuf.Struct;
 import com.google.protobuf.Value;
-import com.hazelcast.core.Hazelcast;
-import com.hazelcast.core.HazelcastInstance;
 import io.grpc.CallOptions;
 import io.grpc.Channel;
 import io.grpc.ClientCall;
 import io.grpc.MethodDescriptor;
-import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -72,10 +69,6 @@ class TenantTidClaimTest {
 	private static final String TENANT_ISSUER = "https://login.acme.example/oidc";
 	private static final String GRANT_ID = "grant-acme";
 	private static final String FORGED_TID = "zzzzzzzz";
-	/** An Entra directory (fleet-seatrials' beta claims one by it) and another. */
-	private static final String ENTRA_DIRECTORY = "ec3604c3-01c7-4537-aa2b-c39874000664";
-	private static final String OTHER_DIRECTORY = "72f988bf-86f1-41af-91ab-2d7cd011db47";
-	private static final String ENTRA_OID = "00000000-0000-0000-66f3-3332eca7ea81";
 	private static final Caller CALLER = new Caller("", "test-req");
 
 	private final List<JwkOuterClass.Jwk> verifyingKeys = new CopyOnWriteArrayList<>();
@@ -83,8 +76,6 @@ class TenantTidClaimTest {
 	private final List<Kernel.Grant> grants = new CopyOnWriteArrayList<>();
 	/** What OPA names as the tenant a login (or a grant's replayed claims) routes to. */
 	private String opaNamespace = ACME_NS;
-	/** Every claim set the fake OPA was handed, in order. */
-	private final List<Struct> opaClaims = new CopyOnWriteArrayList<>();
 	private KeyRotator keyRotator;
 	private ConfigMap configMap;
 	private IdentityServiceImpl svc;
@@ -296,9 +287,9 @@ class TenantTidClaimTest {
 	// ------------------------------------------------------------------
 
 	/**
-	 * A relayed IdP claim named {@code tid} (Microsoft relays one) never sets
-	 * the token's {@code tid}, which is kernel's: it is kept as the IdP's
-	 * {@code origin_tid} (#79), and the tenant's tid is stamped beside it.
+	 * A relayed IdP claim named {@code tid} (Microsoft relays one) is dropped,
+	 * as every platform claim name is ({@code STANDARD_JWT_CLAIMS}); the
+	 * {@code tid} claim is kernel's.
 	 */
 	@Test
 	void aForgedTidInTheRelayedClaimsIsIgnored() throws Exception {
@@ -308,92 +299,8 @@ class TenantTidClaimTest {
 		for (TokenWrapper token : List.of(refreshToken(login), accessToken(login),
 				accessToken(mintFrom(refreshToken(login).getBase64())))) {
 			assertTid(acmeTid, token, ACME_NS);
-			assertEquals(FORGED_TID, token.getCustomField(IdentityServiceImpl.ORIGIN_TID),
-					"the IdP's tid is the IdP's, under origin_tid");
+			assertNull(token.getCustomField("origin_tid"), "a platform claim name is dropped, not prefixed");
 		}
-	}
-
-	// ------------------------------------------------------------------
-	// The IdP's tid, kept as origin_tid (#79)
-	// ------------------------------------------------------------------
-
-	/**
-	 * An Entra sign-in: Microsoft relays its directory's GUID as {@code tid}.
-	 * OPA sees it under both names, so a claim matcher on {@code origin_tid}
-	 * routes the fresh login, and every token minted from it carries the
-	 * directory as {@code origin_tid} next to its own tenant's {@code tid}.
-	 */
-	@Test
-	void anEntraSignInCarriesTheDirectoryAsOriginTidNextToTheTokensTid() throws Exception {
-		Tokenrequest.TokenMintResponse login = entraLogin();
-		TokenWrapper credential = refreshToken(login);
-
-		Struct seen = opaClaims.get(opaClaims.size() - 1);
-		assertEquals(ENTRA_DIRECTORY, seen.getFieldsOrThrow("tid").getStringValue());
-		assertEquals(ENTRA_DIRECTORY, seen.getFieldsOrThrow(IdentityServiceImpl.ORIGIN_TID).getStringValue());
-
-		// The credential holds the login's claims in its proof, which every
-		// exchange replays.
-		assertTid(TenantIds.PEOPLE, credential, PeopleTenant.NAMESPACE);
-		assertEquals(ENTRA_DIRECTORY, SessionCredential.proofsOf(credential).get(0).claims()
-				.getFieldsOrThrow(IdentityServiceImpl.ORIGIN_TID).getStringValue());
-		for (TokenWrapper token : List.of(accessToken(login), accessToken(exchange(credential, ACME_NS)))) {
-			assertTid(acmeTid, token, ACME_NS);
-			assertOriginTid(ENTRA_DIRECTORY, token);
-		}
-	}
-
-	/**
-	 * oauth's CLI re-auth ("already authenticated") reads the claims back off
-	 * the caller's Schematic token, without Schematic's own (tid among them),
-	 * and completes the nonce on kernel's CLI broker. The directory is still
-	 * there as {@code origin_tid}: OPA routes on it again, and the token the
-	 * broker delivers, and every refresh of it, carries it next to its tid.
-	 */
-	@Test
-	void aReauthFromAnEntraTokenStillCarriesOriginTid() throws Exception {
-		TokenWrapper callerToken = accessToken(entraLogin());
-		opaClaims.clear();
-
-		TokenWrapper reauthed = TokenWrapper.parse(completeCliNonce(callerToken.getSubject(),
-				reauthClaims(callerToken)));
-
-		assertEquals(1, opaClaims.size());
-		assertFalse(opaClaims.get(0).containsFields("tid"), "oauth hands back no Schematic claim");
-		assertEquals(ENTRA_DIRECTORY,
-				opaClaims.get(0).getFieldsOrThrow(IdentityServiceImpl.ORIGIN_TID).getStringValue());
-		for (TokenWrapper token : List.of(reauthed, accessToken(mintFrom(reauthed.getBase64())))) {
-			assertTid(acmeTid, token, ACME_NS);
-			assertOriginTid(ENTRA_DIRECTORY, token);
-		}
-	}
-
-	/**
-	 * The relayed {@code tid} is the one oauth verified against the issuer, so
-	 * it wins over an {@code origin_tid} the id_token carries beside it: an IdP
-	 * cannot name another directory under the matcher's claim.
-	 */
-	@Test
-	void aRelayedOriginTidNextToATidIsTheTids() throws Exception {
-		Tokenrequest.TokenMintResponse login = userMint(TENANT_ISSUER, "alice", Struct.newBuilder()
-				.putFields("tid", Value.newBuilder().setStringValue(ENTRA_DIRECTORY).build())
-				.putFields(IdentityServiceImpl.ORIGIN_TID,
-						Value.newBuilder().setStringValue(OTHER_DIRECTORY).build()));
-
-		assertEquals(ENTRA_DIRECTORY, opaClaims.get(opaClaims.size() - 1)
-				.getFieldsOrThrow(IdentityServiceImpl.ORIGIN_TID).getStringValue());
-		assertOriginTid(ENTRA_DIRECTORY, refreshToken(login));
-		assertOriginTid(ENTRA_DIRECTORY, accessToken(login));
-	}
-
-	/** A login whose IdP relays no tid carries no origin_tid. */
-	@Test
-	void aLoginWithoutARelayedTidCarriesNoOriginTid() throws Exception {
-		Tokenrequest.TokenMintResponse login = tenantIdpLogin();
-
-		assertFalse(opaClaims.get(opaClaims.size() - 1).containsFields(IdentityServiceImpl.ORIGIN_TID));
-		assertNull(refreshToken(login).getCustomField(IdentityServiceImpl.ORIGIN_TID));
-		assertNull(accessToken(login).getCustomField(IdentityServiceImpl.ORIGIN_TID));
 	}
 
 	/** A delegate's custom claims cannot name the tid either: the platform's claim names are skipped. */
@@ -456,11 +363,6 @@ class TenantTidClaimTest {
 		assertEquals(tid, token.getProto().getPayloadMap().get(IdentityServiceImpl.TID), "the claim as signed");
 	}
 
-	private static void assertOriginTid(String directory, TokenWrapper token) {
-		assertEquals(directory, token.getCustomField(IdentityServiceImpl.ORIGIN_TID),
-				"origin_tid of " + token.getSubject() + " in " + token.getNamespace());
-	}
-
 	private static void assertNoTid(TokenWrapper token) {
 		assertFalse(token.getProto().getPayloadMap().containsKey(IdentityServiceImpl.TID),
 				token.getSubject() + " in " + token.getNamespace() + " carries a tid: " + token.getTid());
@@ -475,76 +377,6 @@ class TenantTidClaimTest {
 	/** A login through a tenant's own IdP; OPA names the tenant. */
 	private Tokenrequest.TokenMintResponse tenantIdpLogin() throws Exception {
 		return userMint(TENANT_ISSUER, "alice", Struct.newBuilder());
-	}
-
-	/**
-	 * A Microsoft sign-in from {@link #ENTRA_DIRECTORY} as oauth relays it: the
-	 * directory's issuer as origin_iss, tid and oid verbatim. OPA's claim
-	 * matchers route it to acme.
-	 */
-	private Tokenrequest.TokenMintResponse entraLogin() throws Exception {
-		return userMint("https://login.microsoftonline.com/" + ENTRA_DIRECTORY + "/v2.0", "pairwise-sub",
-				Struct.newBuilder()
-						.putFields("tid", Value.newBuilder().setStringValue(ENTRA_DIRECTORY).build())
-						.putFields("oid", Value.newBuilder().setStringValue(ENTRA_OID).build()));
-	}
-
-	/**
-	 * oauth's {@code reauth_claims}: every claim of the token that is not a
-	 * Schematic payload type, the origin_ ones kept, and {@code sub} its subject.
-	 */
-	private static Struct reauthClaims(TokenWrapper token) {
-		Struct.Builder claims = Struct.newBuilder();
-		token.getProto().getPayloadMap().forEach((key, value) -> {
-			if (key.startsWith("origin_")
-					|| (!key.equals("typ") && !IdentityServiceImpl.STANDARD_JWT_CLAIMS.contains(key))) {
-				claims.putFields(key, Value.newBuilder().setStringValue(value).build());
-			}
-		});
-		return claims.putFields("sub", Value.newBuilder().setStringValue(token.getSubject()).build()).build();
-	}
-
-	/** Completes a CLI nonce on kernel's CLI broker, as oauth does; the refresh token it delivers. */
-	private String completeCliNonce(String subject, Struct claims) throws Exception {
-		int[] ports = {HazelcastTestMembers.freePort()};
-		HazelcastInstance hz = Hazelcast.newHazelcastInstance(
-				HazelcastTestMembers.hazelcastConfig("cli-broker-" + UUID.randomUUID(), ports[0], ports));
-		try {
-			List<Kernel.CliTokenBrokerResponse> responses = new CopyOnWriteArrayList<>();
-			StreamObserver<Kernel.CliTokenBrokerRequest> requests =
-					new CliTokenBrokerServiceImpl(svc, hz).brokerStream(null, new StreamObserver<>() {
-						@Override
-						public void onNext(Kernel.CliTokenBrokerResponse value) {
-							responses.add(value);
-						}
-
-						@Override
-						public void onError(Throwable t) {
-						}
-
-						@Override
-						public void onCompleted() {
-						}
-					});
-			String nonce = "n".repeat(64);
-			requests.onNext(Kernel.CliTokenBrokerRequest.newBuilder()
-					.setRegister(Kernel.CliTokenBrokerRegister.newBuilder().setInstanceId("oauth-a"))
-					.build());
-			requests.onNext(Kernel.CliTokenBrokerRequest.newBuilder()
-					.setRegisterNonce(Kernel.CliTokenBrokerRegisterNonce.newBuilder().setNonce(nonce))
-					.build());
-			requests.onNext(Kernel.CliTokenBrokerRequest.newBuilder()
-					.setCompleteNonce(Kernel.CliTokenBrokerCompleteNonce.newBuilder()
-							.setNonce(nonce).setSubject(subject).setClaims(claims))
-					.build());
-			return responses.stream()
-					.filter(Kernel.CliTokenBrokerResponse::hasTokenDelivery)
-					.map(r -> r.getTokenDelivery().getRefreshToken())
-					.findFirst()
-					.orElseThrow(() -> new AssertionError("the broker minted nothing: " + responses));
-		} finally {
-			hz.shutdown();
-		}
 	}
 
 	private Tokenrequest.TokenMintResponse userMint(String issuer, String subject, Struct.Builder claims)
@@ -648,7 +480,6 @@ class TenantTidClaimTest {
 		@Override
 		public Userentitlements.EntitlementEvalResult evalEntitlement(
 				Userentitlements.EntitlementEvalInput request) {
-			opaClaims.add(request.getClaims());
 			return Userentitlements.EntitlementEvalResult.newBuilder()
 					.setNamespace(opaNamespace)
 					.setTokenEntitlements(Entitlements.TokenEntitlements.newBuilder()

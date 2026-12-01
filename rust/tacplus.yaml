@@ -1,0 +1,16 @@
+tacplus: "2.6"
+language: rust
+# The Rust kernel (#90, docs/rust-rewrite.md): the same contract as the Java kernel, generated from the same protos
+# (../tacplus.yaml), in Rust. Rust takes only pkg's last segment: the crate is kernel-model.
+pkg: com.github.tacplusdev.kernel
+output-dir: target/generated-sources
+src: ../proto
+# As ../tacplus.yaml, and for the same reasons.
+depends:
+  - opa
+  - oauth
+  - stratum
+  - eventbus
+header: |
+  Copyright (c) 2026 Jody Scott
+  SPDX-License-Identifier: Apache-2.0

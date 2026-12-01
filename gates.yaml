@@ -1,0 +1,17 @@
+# The gate map of kernel (#90; tacplus-dev/looper README, Gates scaled to the diff): the gates a land runs, chosen by
+# the paths its diff changes. A path no set names, a path under full's paths, a change to this file, the nightly
+# gates and every release run full. Each set's run is a shell command at the root of the checkout, with
+# LOOPER_GATES_BASE the main the land is rebased on.
+#
+# full (`just gates`) is the Rust kernel's gates and the Java kernel's: every path but rust/ is the Java kernel's,
+# and the rolling check of main builds both. rust/testdata/ holds the snapshots both kernels read
+# (KernelDiskStateCrossLanguageTest and rust/tests/kernel_disk_state.rs), so a change to them runs both.
+full:
+  run: just gates
+  minutes: 45
+  paths: [rust/testdata/**]
+# The Rust kernel (docs/rust-rewrite.md), which the Java kernel does not build or read.
+rust:
+  run: just rust-gates
+  minutes: 20
+  paths: [rust/**]

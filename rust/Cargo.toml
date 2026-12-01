@@ -1,0 +1,33 @@
+# The kernel in Rust (#90, docs/rust-rewrite.md), beside the Java kernel, on the same protos: `just rust-gates`
+# generates target/generated-sources (not committed) from ../proto with rust/tacplus.yaml.
+[package]
+name = "kernel"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+kernel-model = { path = "target/generated-sources/model" }
+# The generated wrappers' Caller and page types.
+servicemanager = { path = "target/generated-sources/model/chassis/servicemanager" }
+collection = { path = "target/generated-sources/model/chassis/collection" }
+# The kernel's own Authorizer, over the verifying keys it holds (the Java kernel's LocalJwkSource).
+grpcserver = { path = "target/generated-sources/model/chassis/grpcserver" }
+jwk = { path = "target/generated-sources/model/chassis/jwk" }
+diskstore = { path = "target/generated-sources/model/chassis/diskstore" }
+logger = { path = "target/generated-sources/model/chassis/logger" }
+tokio = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = { version = "0.14", features = ["transport"] }
+tonic-health = "0.14"
+tracing = "0.1"
+
+[dev-dependencies]
+# A throwaway signing key and the bearer it signs, for the RPC tests.
+key = { path = "target/generated-sources/model/chassis/key" }
+token = { path = "target/generated-sources/model/chassis/token" }
+base64 = "0.22"
+# Tenant.created_at; the version the generated types pin, so the same crate.
+prost-wkt-types = "0.7.1"
+serde_json = "1"
+tempfile = "3"

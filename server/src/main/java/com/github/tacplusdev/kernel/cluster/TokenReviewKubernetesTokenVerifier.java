@@ -159,6 +159,7 @@ public final class TokenReviewKubernetesTokenVerifier implements KubernetesToken
 
         HttpResponse<String> response;
         try {
+            // trace: unrelated: the Kubernetes API server's TokenReview takes no trace_id.
             response = client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

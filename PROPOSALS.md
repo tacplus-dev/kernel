@@ -5,6 +5,18 @@ the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
 - **<title>** (<date>, <issue/run link>): <what and why>
+- **The token audience from `Config`, and `Bootstrap` reads the fixed config path** (2026-12-01, #93; design in
+  #93's comment; parent tacplus-dev/operator#17, whose approval it does not inherit): a new
+  `Kernel.Config.k8s_token_audience` (default `schematic-kernel`) replaces the `KERNEL_K8S_TOKEN_AUDIENCE` that
+  `ClusterServer` reads. `Bootstrap` stops reading `BOOTSTRAP_CONFIG` and takes `--config`, then tacplus's fixed
+  `BOOTSTRAP_CONFIG_PATH` (`/etc/tacplus/bootstrap.yaml`, tacplus#262). A test shows that a different env value
+  changes nothing. Why: the uni-config rule (tacplus-dev/roadmap decisions/deterministic-deployments-2026-11-02.md)
+  allows no configuration in a pod's environment, and the operator can drop both env vars only once kernel reads
+  them elsewhere. The audience is the one kernel requires as the verifier, so it goes on kernel's `Config`, not
+  the chassis' grpcconfig. One small merge request. Open questions:
+  - re-pin tacplus for the constant, or hard-code the path;
+  - land after the operator mounts the fixed path, or keep `BOOTSTRAP_CONFIG` one release as a fallback;
+  - whether `KERNEL_KUBE_*` and `KERNEL_WEBAUTHN_*` move in the same change.
 - **The kernel in Rust, a parallel rewrite in `rust/`** (2026-12-01, #90; plan in #90's comment): **promoted**
   2026-12-01 (ROADMAP Next, #90; the plan is `docs/rust-rewrite.md`). A Rust kernel
   beside the Java one. It serves the same protos through tacplus's generated Rust and keeps the same state: it

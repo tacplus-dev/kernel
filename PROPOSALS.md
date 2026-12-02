@@ -5,18 +5,21 @@ the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
 - **<title>** (<date>, <issue/run link>): <what and why>
-- **The token audience from `Config`, and `Bootstrap` reads the fixed config path** (2026-12-01, #93; design in
-  #93's comment; parent tacplus-dev/operator#17, whose approval it does not inherit): a new
-  `Kernel.Config.k8s_token_audience` (default `schematic-kernel`) replaces the `KERNEL_K8S_TOKEN_AUDIENCE` that
-  `ClusterServer` reads. `Bootstrap` stops reading `BOOTSTRAP_CONFIG` and takes `--config`, then tacplus's fixed
-  `BOOTSTRAP_CONFIG_PATH` (`/etc/tacplus/bootstrap.yaml`, tacplus#262). A test shows that a different env value
-  changes nothing. Why: the uni-config rule (tacplus-dev/roadmap decisions/deterministic-deployments-2026-11-02.md)
-  allows no configuration in a pod's environment, and the operator can drop both env vars only once kernel reads
-  them elsewhere. The audience is the one kernel requires as the verifier, so it goes on kernel's `Config`, not
-  the chassis' grpcconfig. One small merge request. Open questions:
-  - re-pin tacplus for the constant, or hard-code the path;
-  - land after the operator mounts the fixed path, or keep `BOOTSTRAP_CONFIG` one release as a fallback;
-  - whether `KERNEL_KUBE_*` and `KERNEL_WEBAUTHN_*` move in the same change.
+- **The token audience from `Config`, and `Bootstrap` reads the fixed config path** (2026-12-01, #93): **promoted**
+  2026-12-01 (ROADMAP, part of tacplus-dev/operator#17's scope) and built in #93: `Kernel.Config.k8s_token_audience`
+  (default `schematic-kernel`) replaces `KERNEL_K8S_TOKEN_AUDIENCE`, and `Bootstrap` reads `/etc/tacplus/bootstrap.yaml`
+  when `--config` names nothing. Left from it:
+  - **Drop the `BOOTSTRAP_CONFIG` fallback** once the operator mounts kernel's config at the fixed path and stops
+    setting it (operator#17). Kernel reads it, with a WARN, only when nothing is at the fixed path, because the
+    operator half was built in parallel and a kernel rolled first must still start.
+  - **Use tacplus's `BOOTSTRAP_CONFIG_PATH` constant** when kernel's tacplus pin (2.6.17) moves to a release with
+    tacplus#262; `Bootstrap.BOOTSTRAP_CONFIG_PATH` writes the path out until then.
+  - **`KERNEL_KUBE_TOKEN_FILE`, `KERNEL_KUBE_CA_FILE`, `KERNEL_KUBE_API_URL`** (`TokenReviewKubernetesTokenVerifier`)
+    **and `KERNEL_WEBAUTHN_RP_ID`, `KERNEL_WEBAUTHN_ORIGINS`** (`WebauthnProof`) are still read from the environment,
+    against the same uni-config rule; #93 left them out of scope (its question 4, unanswered). Each wants a typed
+    `Kernel.Config` field the same way.
+  - **Replace the hand-written `Bootstrap` loader with tacplus's generated one**, which already reads the fixed path:
+    one loader, one merge and defaults path for every service.
 - **The kernel in Rust, a parallel rewrite in `rust/`** (2026-12-01, #90; plan in #90's comment): **promoted**
   2026-12-01 (ROADMAP Next, #90; the plan is `docs/rust-rewrite.md`). A Rust kernel
   beside the Java one. It serves the same protos through tacplus's generated Rust and keeps the same state: it

@@ -110,10 +110,12 @@ final class WebauthnProof {
 	 *
 	 * <p><b>Where the values come from.</b> Two environment variables read once
 	 * at startup, {@link #RP_ID_ENV} and {@link #ORIGINS_ENV}. That is the
-	 * mechanism kernel already uses for per-deployment values the bundle's
-	 * {@code Config} has no field for — {@code KERNEL_K8S_TOKEN_AUDIENCE},
-	 * {@code KERNEL_KUBE_API_URL} — and it is read in {@code ClusterServer}
-	 * beside those, so the service itself still takes the value by injection.
+	 * mechanism kernel still uses for some per-deployment values the bundle's
+	 * {@code Config} has no field for — {@code KERNEL_KUBE_API_URL} — and it is
+	 * read in {@code ClusterServer}, so the service itself still takes the value
+	 * by injection. The uni-config rule (tacplus-dev/operator#17) moves such
+	 * values onto {@code Config}, as kernel#93 did for the token audience
+	 * ({@code Config.k8s_token_audience}); these two are still to follow.
 	 *
 	 * <p><b>No default, and no default is safe.</b> An RP ID is the deployment's
 	 * own domain; any constant compiled in here would be wrong for every

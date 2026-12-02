@@ -328,6 +328,16 @@ message Config {
   // allow-list). Empty — the default — means kernel takes no GCE identity
   // token, and fetches nothing from Google.
   string gce_identity_audience = 44 [(spec.assert_max_size) = 256];
+
+  // k8s_token_audience is the audience a projected Kubernetes service-account
+  // token must carry for Mint.MintServiceToken to take it as a workload's
+  // proof: kernel asks the TokenReview API for it, and checks it on the
+  // answer. It is kernel's, as the relying party, so it is here and not in the
+  // chassis' grpcconfig, whose k8s_token_file is a client reading its own
+  // token. It was the KERNEL_K8S_TOKEN_AUDIENCE environment variable, which
+  // kernel no longer reads (kernel#93): a pod's environment carries no
+  // configuration (tacplus-dev/operator#17).
+  string k8s_token_audience = 45 [(spec.assert_max_size) = 256, (spec.default_string) = "schematic-kernel"];
 }
 
 // BootstrapTenant is one tenant listed in the deployment's bootstrap config

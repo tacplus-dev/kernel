@@ -5,6 +5,7 @@ package com.github.tacplusdev.kernel;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,6 +24,21 @@ public class Bootstrap {
 
 	private static final Logger logger = LoggerFactory.getLogger(Bootstrap.class);
 	private static final String DEFAULT_CONFIG_NAME = "config";
+
+	/**
+	 * The fixed path every tacplus service reads its bootstrap config from
+	 * (tacplus#262's {@code BOOTSTRAP_CONFIG_PATH}), written out here until
+	 * kernel's tacplus pin carries the constant.
+	 */
+	static final Path BOOTSTRAP_CONFIG_PATH = Path.of("/etc/tacplus/bootstrap.yaml");
+
+	/**
+	 * The environment variable that named the config file before the fixed
+	 * path. Read only when nothing is at {@link #BOOTSTRAP_CONFIG_PATH}, so a
+	 * kernel rolled before the operator mounts its config there still starts;
+	 * it goes once the operator does (tacplus-dev/operator#17).
+	 */
+	private static final String LEGACY_CONFIG_ENV = "BOOTSTRAP_CONFIG";
 
 	/**
 	 * Resolves configuration from args and environment, then starts the server.
@@ -91,7 +107,7 @@ public class Bootstrap {
 	 * Resolves the config from args/env.
 	 */
 	public static Kernel.Config resolveConfig(String[] args) throws Exception {
-		String configPath = parseConfigArg(args);
+		String configPath = configPath(args, System.getenv(), BOOTSTRAP_CONFIG_PATH);
 		Kernel.Config fileConfig = loadConfigFile(configPath);
 		var envConfig = Helpers.configFromEnvVar(System.getenv()).build();
 
@@ -104,7 +120,8 @@ public class Bootstrap {
 			config = envConfig;
 		} else {
 			System.err.println(
-					"No config found. Provide --config <path>, place config.yaml in working dir, or set env vars.");
+					"No config found. Provide --config <path>, mount it at " + BOOTSTRAP_CONFIG_PATH
+							+ ", place config.yaml in working dir, or set env vars.");
 			System.exit(1);
 			return null;
 		}
@@ -116,15 +133,26 @@ public class Bootstrap {
 	}
 
 	// ── helpers ──────────────────────────────────────────────────────────
-	private static String parseConfigArg(String[] args) {
+	/**
+	 * The config file to load: {@code --config}/{@code -c}, else the fixed
+	 * path when a file is there, else (deprecated) {@code BOOTSTRAP_CONFIG}.
+	 * Null leaves {@code config.{yaml,json,toml}} in the working directory,
+	 * for local runs.
+	 */
+	static String configPath(String[] args, Map<String, String> env, Path fixedPath) {
 		for (int i = 0; i < args.length - 1; i++) {
 			if ("--config".equals(args[i]) || "-c".equals(args[i])) {
 				return args[i + 1];
 			}
 		}
-		String env = System.getenv("BOOTSTRAP_CONFIG");
-		if (env != null && !env.isEmpty()) {
-			return env;
+		if (Files.exists(fixedPath)) {
+			return fixedPath.toString();
+		}
+		String legacy = env.get(LEGACY_CONFIG_ENV);
+		if (legacy != null && !legacy.isEmpty()) {
+			logger.warn("Reading the config named by {} ({}): it is deprecated, and nothing is at {}, "
+					+ "the fixed path kernel reads", LEGACY_CONFIG_ENV, legacy, fixedPath);
+			return legacy;
 		}
 		return null;
 	}

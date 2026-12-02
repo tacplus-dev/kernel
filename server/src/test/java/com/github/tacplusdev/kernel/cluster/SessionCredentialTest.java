@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.github.tacplusdev.kernel.cluster;
 
+import com.code_intelligence.jazzer.api.FuzzedDataProvider;
+import com.code_intelligence.jazzer.junit.FuzzTest;
 import com.github.tacplusdev.kernel.authz.InMemoryManager;
 import com.github.tacplusdev.kernel.model.chassis.key.ImmutableKey;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
@@ -25,18 +27,26 @@ import io.grpc.CallOptions;
 import io.grpc.Channel;
 import io.grpc.ClientCall;
 import io.grpc.MethodDescriptor;
+import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -925,6 +935,249 @@ class SessionCredentialTest {
 		assertEquals("Jody Scott", accessToken(exchange(credential, ACME)).getCustomField("name"));
 		assertEquals("Jody Scott",
 				accessToken(exchange(credential, PeopleTenant.NAMESPACE)).getCustomField("name"));
+	}
+
+	// ------------------------------------------------------------------
+	// Fuzz targets (just fuzz)
+	// ------------------------------------------------------------------
+
+	/** The IdP ids kernel links: fixed, so neither half of a link key holds its separator. */
+	private static final String[] FUZZ_IDPS = {"google", "apple", "microsoft"};
+	private static final String[] FUZZ_SUBJECTS = {GOOGLE_SUB, "9" + GOOGLE_SUB, APPLE_SUB, "a|b"};
+	private static final String[] FUZZ_TENANTS = {PeopleTenant.NAMESPACE, ACME, BETA};
+
+	/** A proofs claim of any shape reads as proofs or as none, never as an exception. */
+	@FuzzTest(maxDuration = "30s")
+	void anyProofsClaimReadsAsProofsOrAsNone(FuzzedDataProvider data) {
+		TokenWrapper token = TokenWrapper.create();
+		token.setCustomField(SessionCredential.CLAIM_PROOFS, utf8(data.consumeRemainingAsString()));
+
+		assertNotNull(SessionCredential.proofsOf(token));
+	}
+
+	/** A subject names a person only as {@code .../users/<xid>}, the XID one non-empty segment. */
+	@FuzzTest(maxDuration = "30s")
+	void aSubjectsXidIsItsOneSegmentAfterUsers(FuzzedDataProvider data) {
+		String subject = data.consumeRemainingAsString();
+
+		String xid = SessionCredential.xidOfSubject(subject);
+
+		if (xid != null) {
+			assertFalse(xid.isEmpty());
+			assertFalse(xid.contains("/"), xid);
+			assertTrue(subject.endsWith("/users/" + xid), subject);
+		}
+	}
+
+	/**
+	 * Merge keeps one proof per identity, the freshest, the base's first and in
+	 * order; merging the same proofs again changes nothing; and the merged set
+	 * reads back from the claim exactly as it was written.
+	 */
+	@FuzzTest(maxDuration = "30s")
+	void mergeKeepsTheFreshestProofOfEachIdentity(FuzzedDataProvider data) {
+		// A credential's proofs are always a merge's result: one per identity.
+		List<SessionCredential.Proof> base = SessionCredential.merge(List.of(), fuzzedProofs(data));
+		List<SessionCredential.Proof> more = fuzzedProofs(data);
+
+		List<SessionCredential.Proof> merged = SessionCredential.merge(base, more);
+
+		Map<List<String>, Long> freshest = new LinkedHashMap<>();
+		for (List<SessionCredential.Proof> set : List.of(base, more)) {
+			for (SessionCredential.Proof proof : set) {
+				freshest.merge(List.of(proof.idpId(), proof.providerSubject()), proof.authTime(), Long::max);
+			}
+		}
+		assertEquals(List.copyOf(freshest.keySet()),
+				merged.stream().map(proof -> List.of(proof.idpId(), proof.providerSubject())).toList());
+		for (SessionCredential.Proof proof : merged) {
+			assertEquals(freshest.get(List.of(proof.idpId(), proof.providerSubject())), proof.authTime());
+		}
+		assertEquals(merged, SessionCredential.merge(merged, more));
+		TokenWrapper token = TokenWrapper.create();
+		token.setCustomField(SessionCredential.CLAIM_PROOFS, SessionCredential.encode(merged));
+		assertEquals(merged, SessionCredential.proofsOf(token));
+	}
+
+	/**
+	 * Link (MergePeople) and Unlink, in any order with sign-ins, memberships,
+	 * devices and deletions, keep the identity graph whole: every index row names
+	 * a live person holding that link, every live person's link resolves to them,
+	 * no person holds a link or a membership twice or more than 16 devices, and
+	 * no device is on two people. A refusal is never INTERNAL.
+	 */
+	@FuzzTest(maxDuration = "30s")
+	void linkAndUnlinkKeepTheIdentityGraphWhole(FuzzedDataProvider data) throws Exception {
+		PrincipalMap people = new PrincipalMap(new InMemoryManager());
+		KernelIdentityGraph graph = new KernelIdentityGraph(people, () -> { }, () -> false);
+		List<String> xids = new ArrayList<>();
+		int steps = data.consumeInt(1, 24);
+		for (int i = 0; i < steps; i++) {
+			int step = data.consumeInt(0, 5);
+			try {
+				if (step == 0 || xids.isEmpty()) {
+					xids.add(graph.resolveOrCreate(data.pickValue(FUZZ_IDPS), fuzzedSubject(data)).person().getXid());
+				} else if (step == 1) {
+					graph.addMembership(data.pickValue(xids), data.pickValue(FUZZ_TENANTS));
+				} else if (step == 2) {
+					graph.addDevice(data.pickValue(xids), Kernel.PersonalCredential.newBuilder()
+							.setCredentialId("device-" + data.consumeInt(0, 40))
+							.setPublicKey(JwkOuterClass.Jwk.newBuilder().setKid("device"))
+							.build());
+				} else if (step == 3) {
+					String survivor = data.pickValue(xids);
+					String loser = data.pickValue(xids);
+					boolean absorb = data.consumeBoolean();
+					// Two credentials of one person are a Merge, which never reaches the graph.
+					if (!survivor.equals(loser)) {
+						graph.mergePeople(survivor, loser, person -> absorb);
+					}
+				} else if (step == 4) {
+					graph.removeLink(data.pickValue(xids), data.pickValue(FUZZ_IDPS), fuzzedSubject(data));
+				} else {
+					graph.deleteAccount(data.pickValue(xids));
+				}
+			} catch (IdentityServiceImpl.StatusException e) {
+				assertNotEquals(Status.Code.INTERNAL, e.toGrpcStatus().getCode(), e.getMessage());
+			}
+			assertIdentityGraphWhole(people);
+		}
+	}
+
+	/** The three-proof session the unmerge target signs out of; built on its first input. */
+	private TokenWrapper fuzzSession;
+
+	/**
+	 * Unmerge (RevokeCredentialProof) drops exactly the proofs a request names:
+	 * none named is NOT_FOUND, all named is a sign-out, and otherwise the
+	 * re-signed credential carries the rest, in order, and the access token is
+	 * in a tenant one of them vouches for, or {@code people}.
+	 */
+	@FuzzTest(maxDuration = "30s")
+	void unmergeDropsExactlyTheNamedProofs(FuzzedDataProvider data) throws Exception {
+		if (fuzzSession == null) {
+			TokenWrapper google = credential(login(GOOGLE_ISSUER, GOOGLE_SUB));
+			opaNamespace = ACME;
+			TokenWrapper org = credential(login(GOOGLE_ISSUER, "9" + GOOGLE_SUB, google));
+			TokenWrapper apple = credential(login(APPLE_ISSUER, APPLE_SUB, google));
+			opaNamespace = "";
+			fuzzSession = TokenWrapper.parse(svc.mergeCredentials(callerOf(google),
+					Kernel.MergeCredentialsRequest.newBuilder()
+							.addCredentials(google.getBase64())
+							.addCredentials(org.getBase64())
+							.addCredentials(apple.getBase64())
+							.build()).getCredential().getBase64());
+		}
+		String idpId = data.consumeBoolean() ? data.pickValue(FUZZ_IDPS) : utf8(data.consumeString(16));
+		String subject = data.consumeBoolean() ? "" : fuzzedSubject(data);
+		String bearerTenant = data.pickValue(FUZZ_TENANTS);
+		List<SessionCredential.Proof> proofs = SessionCredential.proofsOf(fuzzSession);
+		List<SessionCredential.Proof> remaining = proofs.stream()
+				.filter(proof -> subject.isEmpty()
+						? !proof.idpId().equals(idpId)
+						: !proof.sameIdentity(idpId, subject))
+				.toList();
+		Kernel.RevokeCredentialProofRequest request = Kernel.RevokeCredentialProofRequest.newBuilder()
+				.setCredential(fuzzSession.getBase64())
+				.setIdpId(idpId)
+				.setProviderSubject(subject)
+				.build();
+
+		if (remaining.size() == proofs.size()) {
+			assertEquals(ProtoException.NOT_FOUND, assertThrows(ProtoException.class,
+					() -> svc.revokeCredentialProof(callerOf(fuzzSession, bearerTenant), request)).getCode());
+			return;
+		}
+		Kernel.RevokeCredentialProofResponse out =
+				svc.revokeCredentialProof(callerOf(fuzzSession, bearerTenant), request);
+		if (remaining.isEmpty()) {
+			assertFalse(out.hasCredential());
+			assertFalse(out.hasAccessToken());
+			return;
+		}
+		assertEquals(remaining, SessionCredential.proofsOf(TokenWrapper.parse(out.getCredential().getBase64())));
+		String tenant = TokenWrapper.parse(out.getAccessToken().getBase64()).getNamespace();
+		assertTrue(PeopleTenant.NAMESPACE.equals(tenant) || remaining.stream().anyMatch(p -> p.vouches(tenant)),
+				tenant + " is vouched by no remaining proof");
+	}
+
+	private static String fuzzedSubject(FuzzedDataProvider data) {
+		return data.consumeBoolean() ? data.pickValue(FUZZ_SUBJECTS) : utf8(data.consumeString(64));
+	}
+
+	private static List<SessionCredential.Proof> fuzzedProofs(FuzzedDataProvider data) {
+		List<SessionCredential.Proof> proofs = new ArrayList<>();
+		int count = data.consumeInt(0, 4);
+		for (int i = 0; i < count; i++) {
+			String idpId = data.consumeBoolean() ? data.pickValue(FUZZ_IDPS) : utf8(data.consumeString(16));
+			String subject = fuzzedSubject(data);
+			long authTime = data.consumeLong();
+			long exp = data.consumeLong();
+			List<String> tenants = new ArrayList<>();
+			int tenantCount = data.consumeInt(0, 2);
+			for (int t = 0; t < tenantCount; t++) {
+				tenants.add(data.consumeBoolean() ? data.pickValue(FUZZ_TENANTS) : utf8(data.consumeString(32)));
+			}
+			Struct.Builder claims = Struct.newBuilder();
+			int claimCount = data.consumeInt(0, 3);
+			for (int c = 0; c < claimCount; c++) {
+				String name = utf8(data.consumeString(16));
+				Value value = switch (data.consumeInt(0, 3)) {
+					case 0 -> Value.newBuilder().setStringValue(utf8(data.consumeString(32))).build();
+					case 1 -> Value.newBuilder().setBoolValue(data.consumeBoolean()).build();
+					// What an IdP's JSON can carry: a finite number.
+					case 2 -> Value.newBuilder().setNumberValue(data.consumeRegularDouble()).build();
+					default -> Value.newBuilder().setNullValueValue(0).build();
+				};
+				claims.putFields(name, value);
+			}
+			proofs.add(new SessionCredential.Proof(idpId, subject, authTime, exp, List.copyOf(tenants),
+					claims.build(), data.consumeBoolean()));
+		}
+		return proofs;
+	}
+
+	private static void assertIdentityGraphWhole(PrincipalMap people) throws Exception {
+		var state = people.proto();
+		for (Kernel.IdentityLinkRow row : state.getIdentityLinksList()) {
+			Kernel.Person owner = people.getPeople(row.getXid());
+			assertTrue(isLive(owner), "index row " + row.getLinkKey() + " names a person who is not live");
+			assertTrue(owner.getLinksList().stream().anyMatch(link -> row.getLinkKey().equals(
+					KernelIdentityGraph.linkKey(link.getIdpId(), link.getProviderSubject()))),
+					"index row " + row.getLinkKey() + " names a person without that link");
+		}
+		Set<String> devices = new HashSet<>();
+		for (Kernel.Person person : state.getPeopleList()) {
+			if (!isLive(person)) {
+				continue;
+			}
+			Set<String> links = new HashSet<>();
+			for (Kernel.IdentityLink link : person.getLinksList()) {
+				String key = KernelIdentityGraph.linkKey(link.getIdpId(), link.getProviderSubject());
+				assertTrue(links.add(key), person.getXid() + " holds " + key + " twice");
+				assertEquals(person.getXid(), people.getIdentityLinks(key).getXid(),
+						key + " does not resolve to the live person holding it");
+			}
+			Set<String> tenants = new HashSet<>();
+			for (Kernel.PersonMembership membership : person.getMembershipsList()) {
+				assertTrue(tenants.add(membership.getTenantNamespace()),
+						person.getXid() + " is a member of " + membership.getTenantNamespace() + " twice");
+			}
+			assertTrue(person.getDevicesCount() <= 16, person.getXid() + " holds " + person.getDevicesCount() + " devices");
+			for (Kernel.PersonalCredential device : person.getDevicesList()) {
+				assertTrue(devices.add(device.getCredentialId()), device.getCredentialId() + " is on two people");
+			}
+		}
+	}
+
+	private static boolean isLive(Kernel.Person person) {
+		return !person.getXid().isEmpty() && person.getDisabledAtMs() == 0 && person.getDeletedAtMs() == 0
+				&& person.getMergedIntoXid().isEmpty();
+	}
+
+	/** A string as a proto string field holds it: valid UTF-8, so a lone surrogate becomes '?'. */
+	private static String utf8(String s) {
+		return new String(s.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
 	}
 
 	// ------------------------------------------------------------------

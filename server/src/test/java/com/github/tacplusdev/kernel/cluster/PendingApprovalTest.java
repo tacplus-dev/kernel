@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.github.tacplusdev.kernel.cluster;
 
+import com.code_intelligence.jazzer.api.FuzzedDataProvider;
+import com.code_intelligence.jazzer.junit.FuzzTest;
 import com.github.tacplusdev.kernel.authz.InMemoryManager;
 import com.github.tacplusdev.kernel.model.chassis.key.ImmutableKey;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
@@ -36,6 +38,7 @@ import java.security.PrivateKey;
 import java.security.Signature;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
@@ -642,6 +645,81 @@ class PendingApprovalTest {
 								.build()));
 
 		assertEquals(ProtoException.INVALID_ARGUMENT, ex.getCode());
+	}
+
+	// ------------------------------------------------------------------
+	// Fuzz target (just fuzz)
+	// ------------------------------------------------------------------
+
+	/** The live approval the fuzz target tries to spend; proposed again once one is spent. */
+	private Kernel.CreatePendingApprovalResponse fuzzApproval;
+
+	/**
+	 * A broker request approves only when it is exactly the proposed one — this
+	 * approval, its RPC and request hash, the person it is for, and a tap of
+	 * that person's device over its challenge for this relying party — and then
+	 * only once. Any other request is refused, never as INTERNAL, and leaves the
+	 * approval live.
+	 */
+	@FuzzTest(maxDuration = "30s")
+	void onlyTheExactRequestTappedByThePersonsDeviceApprovesAndOnlyOnce(FuzzedDataProvider data)
+			throws Exception {
+		byte[] hash = requestHash("transfer 5 to alice");
+		if (fuzzApproval == null) {
+			fuzzApproval = propose(personCaller(), hash);
+		}
+		String approvalId = data.consumeBoolean() ? fuzzApproval.getApprovalId() : utf8(data.consumeString(48));
+		String rpcMethod = data.consumeBoolean() ? RPC_METHOD : utf8(data.consumeString(48));
+		byte[] presentedHash = data.consumeBoolean() ? hash : data.consumeBytes(40);
+		String namespace = data.consumeBoolean() ? PeopleTenant.NAMESPACE : utf8(data.consumeString(32));
+		String subject = data.consumeBoolean() ? personSubject() : utf8(data.consumeString(96));
+		String challenge = data.consumeBoolean() ? fuzzApproval.getChallenge() : utf8(data.consumeString(96));
+		String rpId = data.consumeBoolean() ? RP_ID : utf8(data.consumeString(32));
+		String origin = data.consumeBoolean() ? ORIGIN : utf8(data.consumeString(48));
+		Kernel.WebauthnAssertion tap = passkey.assertFor(challenge, rpId, origin);
+		boolean tampered = data.consumeBoolean();
+		if (tampered) {
+			byte[] signature = tap.getSignature().toByteArray();
+			signature[data.consumeInt(0, signature.length - 1)] ^= (byte) data.consumeInt(1, 255);
+			tap = tap.toBuilder().setSignature(ByteString.copyFrom(signature)).build();
+		}
+		// The namespace the guarded service presents is not part of the pin: the
+		// person is the subject's XID, whichever tenant the caller stands in.
+		boolean exact = approvalId.equals(fuzzApproval.getApprovalId())
+				&& rpcMethod.equals(RPC_METHOD)
+				&& Arrays.equals(presentedHash, hash)
+				&& subject.equals(personSubject())
+				&& challenge.equals(fuzzApproval.getChallenge())
+				&& rpId.equals(RP_ID)
+				&& origin.equals(ORIGIN)
+				&& !tampered;
+		Kernel.BrokerPendingApprovalRequest request =
+				brokerRequest(approvalId, rpcMethod, presentedHash, owner(namespace, subject), tap);
+
+		Kernel.BrokerPendingApprovalResponse approved;
+		try {
+			approved = brokerCall(request);
+		} catch (ProtoException e) {
+			assertFalse(exact, "the proposed request was refused: " + e.getMessage());
+			assertNotEquals(ProtoException.INTERNAL, e.getCode(), e.getMessage());
+			assertEquals(0, principalMap.getPendingApprovals(fuzzApproval.getApprovalId()).getConsumedAtMs(),
+					"a refused request burned the approval");
+			return;
+		}
+		assertTrue(exact, "approved a request that is not the proposed one: " + request);
+		assertEquals(personKey(), approved.getPersonUserKey());
+		assertEquals(ProtoException.PERMISSION_DENIED,
+				assertThrows(ProtoException.class, () -> brokerCall(request)).getCode(),
+				"an approval is single-use");
+		// Spent: the next input gets a fresh one, and the spent row goes so the
+		// registry does not fill up within its expiry.
+		principalMap.deletePendingApprovals(fuzzApproval.getApprovalId());
+		fuzzApproval = null;
+	}
+
+	/** A string as a proto string field holds it: valid UTF-8, so a lone surrogate becomes '?'. */
+	private static String utf8(String s) {
+		return new String(s.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
 	}
 
 	// ------------------------------------------------------------------

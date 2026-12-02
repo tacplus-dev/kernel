@@ -47,15 +47,36 @@ generate:
   "$PROTOC_BINARY" --version
   {{TACPLUS}} build --tag latest
 
-verify:
-  {{TACPLUS}} verify
+# Generated code is not fuzzed or proved here: tacplus verifies it once, on its
+# kitchensink (tacplus-dev/roadmap decisions/kitchensink-verification-2026-10-27.md).
+# A finding fails the recipe and Jazzer writes its input to server/crash-<sha1>:
+# commit that file under server/src/test/resources/<package>/<Class>Inputs/<method>/
+# with the fix, and `mvn verify`, which runs each fuzz test on its committed inputs,
+# keeps it fixed. Jazzer fuzzes one test per JVM, so each runs in its own mvn.
+# Fuzzes kernel's hand-written code: each @FuzzTest for the maxDuration it declares.
+fuzz:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  targets="$(grep -rl --include='*.java' '@FuzzTest' server/src/test/java | sort | while read -r f; do
+    awk -v class="$(basename "$f" .java)" '
+      /@FuzzTest/ { pending = 1; next }
+      pending && match($0, /void [A-Za-z0-9_]+\(/) { print class "#" substr($0, RSTART + 5, RLENGTH - 6); pending = 0 }
+    ' "$f"
+  done)"
+  if [[ -z "$targets" ]]; then
+    echo "fuzz: no @FuzzTest under server/src/test/java" >&2
+    exit 1
+  fi
+  for target in $targets; do
+    echo "fuzz: $target"
+    JAZZER_FUZZ=1 mvn -B test -Dtest="$target" -Dsurefire.failIfNoSpecifiedTests=false
+  done
 
 # What every change must pass: regenerate from scratch with the pinned tacplus,
 # check generation touched nothing under version control, then build and test.
 # tacplus/target is removed first because the tacplus module skips generation
 # whenever generated sources exist, so stale ones would otherwise be compiled.
-# `verify` is not a gate: the compiler image has no mvn, so it cannot resolve
-# the proofs' classpath when tacplus runs as a container.
+# Then kernel's hand-written code is fuzzed (`fuzz`).
 gates:
   #!/usr/bin/env bash
   set -euo pipefail
@@ -69,6 +90,7 @@ gates:
     exit 1
   fi
   mvn -B verify
+  just fuzz
 
 clean:
-  rm -rf tacplus/target codegen/target server/target target
+  rm -rf tacplus/target codegen/target server/target target server/.cifuzz-corpus server/crash-*

@@ -9,6 +9,9 @@ import com.github.tacplusdev.kernel.model.types.services.oauth.Oauth;
 
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.code_intelligence.jazzer.api.FuzzedDataProvider;
+import com.code_intelligence.jazzer.junit.FuzzTest;
+import com.google.protobuf.Descriptors;
 import com.google.protobuf.util.JsonFormat;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,10 +19,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -279,5 +286,111 @@ class ConfigOverridesTest {
 
 		assertTrue(installs.isEmpty());
 		assertTrue(logged("REFUSED", "is not a ConfigOverride"));
+	}
+
+	// ------------------------------------------------------------------ fuzz target (just fuzz)
+
+	/** The paths a fuzzed override picks from, beside paths of its own. */
+	private static final String[] FUZZ_PATHS = {
+			"configs.oauth_config.enable",
+			"configs.oauth_config.session_timeout_seconds",
+			"configs.oauth_config.providers",
+			"configs.llmproxy_config.blocked_callers",
+			"configs.oauth_config",
+			"configs",
+			"people_signups_paused",
+			"flipped_by",
+	};
+
+	/**
+	 * Whatever the file holds, a poll applies the override whole or refuses it
+	 * whole, and never throws. Applied: exactly the services its paths name are
+	 * installed, each a valid Config, and the sign-ups flag is the override's
+	 * when a path names it. Refused: nothing is installed and the flag stays the
+	 * bundle's.
+	 */
+	@FuzzTest(maxDuration = "30s")
+	void anyOverrideFileIsAppliedWholeOrRefusedWhole(FuzzedDataProvider data) throws Exception {
+		installs.clear();
+		log.list.clear();
+		Files.deleteIfExists(file);
+		ConfigOverrides o = overrides();
+		o.bootConfigs();
+
+		byte[] bytes;
+		if (data.consumeBoolean()) {
+			Kernel.ConfigOverride.Builder override = Kernel.ConfigOverride.newBuilder()
+					.setFlippedBy(data.consumeBoolean() ? "jody" : utf8(data.consumeString(16)))
+					.setReason(utf8(data.consumeString(32)))
+					.setFlippedAtMs(data.consumeLong())
+					.setPeopleSignupsPaused(data.consumeBoolean());
+			int paths = data.consumeInt(0, 3);
+			for (int i = 0; i < paths; i++) {
+				override.addPaths(data.consumeBoolean() ? data.pickValue(FUZZ_PATHS) : utf8(data.consumeString(64)));
+			}
+			Llmproxy.Config.Builder llmproxy = Llmproxy.Config.newBuilder();
+			int callers = data.consumeInt(0, 2);
+			for (int i = 0; i < callers; i++) {
+				llmproxy.addBlockedCallers(utf8(data.consumeString(64)));
+			}
+			override.setConfigs(ServicesConfig.Services.newBuilder()
+					.setOauthConfig(Oauth.Config.newBuilder()
+							.setEnable(data.consumeBoolean())
+							.setSessionTimeoutSeconds(data.consumeInt()))
+					.setLlmproxyConfig(llmproxy));
+			bytes = JsonFormat.printer().print(override.build()).getBytes(StandardCharsets.UTF_8);
+		} else {
+			bytes = data.consumeRemainingAsBytes();
+		}
+		Files.write(file, bytes);
+
+		o.poll();
+
+		Kernel.ConfigOverride written = parsed(bytes);
+		if (written == null || logged("REFUSED")) {
+			assertTrue(installs.isEmpty(), "a refused override installed " + installs);
+			assertFalse(o.peopleSignupsPaused(), "a refused override flipped the sign-ups flag");
+			return;
+		}
+		Set<String> named = new TreeSet<>();
+		for (String path : written.getPathsList()) {
+			if (path.startsWith("configs.")) {
+				named.add(path.split("\\.")[1]);
+			}
+		}
+		if (named.isEmpty()) {
+			assertTrue(installs.isEmpty(), "an override naming no service installed " + installs);
+		} else {
+			assertEquals(1, installs.size(), "one poll is one install");
+			ServicesConfig.Services installed = installs.get(0);
+			Set<String> fields = new TreeSet<>();
+			for (Descriptors.FieldDescriptor fd : installed.getAllFields().keySet()) {
+				fields.add(fd.getName());
+			}
+			assertEquals(named, fields, "the services installed are the ones the paths name");
+			com.github.tacplusdev.kernel.model.types.generated.services_config.Helpers.validateServices(installed);
+		}
+		assertEquals(written.getPathsList().contains("people_signups_paused") && written.getPeopleSignupsPaused(),
+				o.peopleSignupsPaused());
+	}
+
+	/** The file's bytes as ConfigOverrides reads them: blank is no override; null when it is not one. */
+	private static Kernel.ConfigOverride parsed(byte[] bytes) {
+		String json = new String(bytes, StandardCharsets.UTF_8);
+		if (json.isBlank()) {
+			return Kernel.ConfigOverride.getDefaultInstance();
+		}
+		Kernel.ConfigOverride.Builder b = Kernel.ConfigOverride.newBuilder();
+		try {
+			JsonFormat.parser().merge(json, b);
+		} catch (IOException e) {
+			return null;
+		}
+		return b.build();
+	}
+
+	/** A string as a proto string field holds it: valid UTF-8, so a lone surrogate becomes '?'. */
+	private static String utf8(String s) {
+		return new String(s.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
 	}
 }

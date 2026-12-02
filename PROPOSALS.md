@@ -5,6 +5,24 @@ the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
 - **<title>** (<date>, <issue/run link>): <what and why>
+- **`KernelIdentityGraph.mergePeople` refuses one person merged into itself** (2026-12-02, #11): called with
+  the same XID twice, it writes the person back with their devices doubled and then tombstones them as merged
+  into themselves, so their links resolve to a dead person. `IdentityServiceImpl.doMergePeople` never calls it
+  that way (two credentials of one person are a Merge and write nothing), and #11's
+  `linkAndUnlinkKeepTheIdentityGraphWhole` fuzz target skips that pair for the same reason. A FAILED_PRECONDITION
+  in the graph itself would make it safe for its next caller (the people service, #2) and let the fuzz target
+  drive it.
+- **A non-finite number in a broker's relayed claims is INVALID_ARGUMENT, not INTERNAL** (2026-12-02, #11):
+  `SessionCredential.encode` prints each proof's claims with protobuf's `JsonFormat`, which throws
+  `IllegalArgumentException` for a `Value` holding NaN or ±Infinity. A `MintUserTokenRequest.claims` Struct
+  carrying one (binary proto can; JSON cannot, so no IdP's claims do) reaches that throw at the mint and comes
+  back INTERNAL. Refusing it at the request, or carrying it as a string, gives the broker a reason. Only a
+  trusted broker can send one, so it is low priority.
+- **Seed corpora for the fuzz targets** (2026-12-02, #11): `just fuzz` starts each target from nothing for 30
+  seconds and keeps what it learns only in the run's `server/.cifuzz-corpus/`, which a fresh build discards. A
+  few hand-made inputs under `server/src/test/resources/<package>/<Class>Inputs/<method>/` (a valid override
+  file, a three-proof claim) would start every run deeper and be replayed by `mvn verify`; a cache of the
+  corpus between CI runs would keep the progress too.
 - **The token audience from `Config`, and `Bootstrap` reads the fixed config path** (2026-12-01, #93; design in
   #93's comment; parent tacplus-dev/operator#17, whose approval it does not inherit): a new
   `Kernel.Config.k8s_token_audience` (default `schematic-kernel`) replaces the `KERNEL_K8S_TOKEN_AUDIENCE` that

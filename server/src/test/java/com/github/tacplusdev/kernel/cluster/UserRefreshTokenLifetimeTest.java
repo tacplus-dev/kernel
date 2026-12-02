@@ -69,7 +69,7 @@ class UserRefreshTokenLifetimeTest {
 				.setName(DELEGATE_NAME)
 				.addAuthBrokerKinds(Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP)
 				.build());
-		return new IdentityServiceImpl(
+		IdentityServiceImpl signIn = new IdentityServiceImpl(
 				DEFAULT_EXPIRY_SECONDS, ACCESS_LIFETIME_SECONDS, REFRESH_LIFETIME_SECONDS,
 				30L * 86_400, 90L * 86_400,
 				keyRotator,
@@ -92,6 +92,9 @@ class UserRefreshTokenLifetimeTest {
 				null,            // kubernetesTokenVerifier
 				null,            // kubernetesTokenAudience
 				null);           // webauthnRelyingParty (fail closed)
+		// kernel#70: these sign-ins are about something else; every tenant has settings.
+		signIn.setTenantSettings(TestTenants.ANY_SIGN_IN);
+		return signIn;
 	}
 
 	/** The delegate's own S2S token, which is what authenticates a MintUserToken call. */

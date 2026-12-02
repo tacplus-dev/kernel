@@ -320,8 +320,8 @@ final class KernelIdentityGraph implements IdentityGraph {
 			Kernel.CompanyMapping existing = principalMap.getCompanyMappings(key);
 			if (!existing.getMappingKey().isEmpty() && !mayReplace.test(existing)) {
 				// Bound already, by a sign-in that got here first, or disabled by
-				// the tenant: a subject is never re-pointed and never reused.
-
+				// the tenant: a subject is never re-pointed and never reused. Only
+				// a re-bind of a mapping that fails closed replaces it.
 				throw new StatusException(Status.ALREADY_EXISTS,
 						"this account is already bound in " + tenantNamespace + ": sign in again");
 			}

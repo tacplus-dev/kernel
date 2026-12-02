@@ -1086,3 +1086,67 @@ IdP's `iss` and `sub`.
 
 oauth's matcher docs name `origin_tid` for Entra, and a matcher on `tid` is refused or warned about
 (tacplus-dev/oauth, the issue this one files there). fleet-seatrials' beta then matches `claim_key: origin_tid`.
+
+## 2026-12-02 — The binding step and kernel-owned company mappings (#26, first part)
+
+The accepted sign-in design (tacplus-dev/roadmap `items/login-flow-design-2026-10-29.md` and
+`decisions/login-flow-panel-2026-10-29/SYNTHESIS.md`, which takes precedence) moves a company's subject → person
+mapping into kernel. This part builds the binding step (point 1), the mappings and their pairwise identifiers (point 2,
+Jody's answer A) and the fail-closed rule for an unknown XID (point 8, Jody's answer C). oauth's half (oauth#15) sets
+the claims it reads.
+
+### What changed
+
+- **Company sign-in.** A `MintUserToken` whose claims carry `signin_tenant` (oauth sets it only for a sign-in through
+  that tenant's authorized IdP) signs in through the tenant's company mapping of `origin_sub`, whatever the issuer is,
+  never through a personal link. A mapped subject mints at once: the credential is the person's (`/users/<xid>`), and
+  its company proof (`idp_id` `company:<tenant>`) vouches that tenant only. A disabled mapping is refused. The
+  `signin_tenant` must name a live tenant kernel holds, never `people`.
+- **The binding step.** An unmapped subject is a first sign-in: its leg opens a `SignInBinding` under its
+  `signin_transaction_id` (32 to 128 URL-safe characters) and mints nothing (an empty response). The personal leg is
+  a people-provider sign-in with `signin_leg: "binding"` and the same transaction, through the same broker; it is
+  refused unless its `auth_time` is no older than the company leg (60 s of skew), so no earlier proof, a session left
+  on a shared browser included, is reused; and unless `AccountClass` finds an account the person controls (Google with
+  `hd`, a non-consumer Entra directory, or no verified email is never personal). It is recorded once and mints
+  nothing either. `Mint.CompleteSignInBinding` then names both identities (the tenant, both emails, whether the
+  personal account has a person) and writes nothing; with `confirm` it spends the binding and binds the subject to
+  that person, made with that link if it has none, or with `skip_personal` to a new person with no link (a
+  company-born XID), and mints the session: the company proof and the personal one (vouching `people`). A binding
+  lives 10 minutes, is the opening broker's alone, and is not persisted (a lost one fails closed).
+- **Only kernel writes a mapping.** `IdentityGraph.bindCompanySubject` is the only write that sets what a mapping
+  points at, under the graph's lock, so concurrent first sign-ins are serialized: a subject mapped already (bound by
+  another sign-in, or disabled) is refused with ALREADY_EXISTS and nothing is written. A mapping stores `first_seen_ms`.
+- **Pairwise identifiers.** A mapping points at the tenant's `PairwiseIdRow`, a random 128-bit identifier per
+  (tenant, XID), shaped as an XID, and only kernel resolves it. A company tenant's access token (the login's and every
+  exchange's) carries `/users/<pairwise_id>`; the people tenant's carries the XID. Two tenants holding one person hold
+  two unrelated identifiers. Random rather than HMAC(tenant, XID): there is no fleet key to keep, lose or rotate, and
+  the row kernel holds anyway is the lookup.
+- **An unknown XID fails closed.** A mapping whose person kernel no longer holds as live (merged past its redirect,
+  aged out, deleted, anything) never mints and never makes a new XID: the sign-in is refused (FAILED_PRECONDITION)
+  and opens a re-bind, which completes only with a personal leg. A merged person's redirect is followed for 30 days
+  (`Person.merged_at_ms`, set by MergePeople).
+- **The admin kick reaches a session.** A company proof is resolved through its mapping at every exchange, as a
+  personal proof is through its link, so a mapping disabled stops the next tenant token, and the personal side is
+  untouched.
+- **Durable and deleted with the tenant.** `company_mappings` and `pairwise_ids` ride the identity snapshot
+  (`KernelDiskState` 16 and 17) and are restored with the people; deleting a tenant removes its mappings and
+  identifiers with its memberships.
+
+### Proof
+
+- `CompanySignInBindingTest` (23): the ceremony onto an existing personal account (the view, then the bind and the
+  pairwise subject), a bound subject signing in directly, two tenants' unrelated identifiers, the skip, confirming with
+  neither, a binding used once, concurrent first sign-ins bound once; point 12's attacks: kiosk binding (a stale or
+  missing `auth_time`), login CSRF (a transaction not opened, or opened by another broker), a second personal leg, a
+  company-controlled or unverified account as the personal leg, a company leg naming a person, a recycled (disabled)
+  subject, an unknown XID failing closed and re-bound, an expired redirect; the admin kick, a company-only session
+  holding no people token, the tenant check, deletion, the snapshot, and the `trace_id` on each OPA call.
+- `AccountClassTest` (13): the classification and the registered-domain match.
+
+### Left
+
+Driven by the tenant's `signin.Tenant` config, once kernel pins tacplus 2.7 (#85): the join mode (admin approval),
+the maximum company proof age (`auth_time`), the redirect's and the grace window's durations, the account-model
+switch, and the registered-domain refuse rule; registration (DNS and IdP proof, one IdP per tenant, lapse and transfer,
+suspension); personal links from a fresh proof of an existing one, and merges on fresh personal proofs, with the
+re-resolve event and revocation; the tenant's own disable and delete of its subjects.

@@ -1,0 +1,1 @@
+- 2026-12-02 looper issue gitleaks generic-api-key (4 CRITICAL) in kernel's codegen output: CaMap.java:114/124/134, X509CertChainMap.java:41 fail every build's security job (#61)

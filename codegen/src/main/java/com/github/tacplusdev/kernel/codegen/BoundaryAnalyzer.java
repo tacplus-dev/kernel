@@ -177,7 +177,7 @@ public class BoundaryAnalyzer {
 						}
 						AnnotationValue epochAnn = f.getAnnotations().get("epoch_expiration");
 						if (epochAnn != null && epochAnn.getBoolValue()) {
-							b.setEpochExpirationGetter("get" + StringUtils.toPascalCase(f.getName()));
+							b.setEpochExpirationGetter("get" + StringUtils.protoAccessorName(f.getName()));
 						}
 					}
 				}

@@ -1,0 +1,737 @@
+// Copyright (c) 2026 Jody Scott
+// SPDX-License-Identifier: Apache-2.0
+package com.github.tacplusdev.kernel.cluster;
+
+import com.github.tacplusdev.kernel.authz.InMemoryManager;
+import com.github.tacplusdev.kernel.model.chassis.key.ImmutableKey;
+import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
+import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
+import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
+import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.clients.vservices.userentitlements.OpaEvalGrpcClient;
+import com.github.tacplusdev.kernel.model.types.generated.entitlements.Entitlements;
+import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
+import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
+import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
+import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
+import com.github.tacplusdev.kernel.model.types.vservices.userentitlements.Userentitlements;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
+import com.google.protobuf.Struct;
+import com.google.protobuf.Value;
+import io.grpc.CallOptions;
+import io.grpc.Channel;
+import io.grpc.ClientCall;
+import io.grpc.MethodDescriptor;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The first company sign-in's binding step, the kernel-owned company mappings
+ * and their pairwise identifiers (kernel#26; roadmap
+ * {@code decisions/login-flow-panel-2026-10-29/SYNTHESIS.md}, points 1, 2, 7,
+ * 8 and 12, and Jody's answers A and C).
+ *
+ * <p>The legs arrive as oauth sends them (oauth#15): the company leg through
+ * the tenant's authorized IdP, carrying {@code signin_tenant} and the
+ * transaction; the personal leg through a people provider, carrying
+ * {@code signin_leg: "binding"}, the same transaction and its fresh
+ * {@code auth_time}. Each attack the synthesis's point 12 names that this
+ * part covers has a test of its own below.
+ */
+class CompanySignInBindingTest {
+
+	private static final String TRUST_DOMAIN = "test.schematic.io";
+	private static final String KERNEL_AUDIENCE = "schematic-kernel";
+	private static final String ISSUER = "https://kernel.test/oidc";
+	private static final String BROKER_NAME = "oauth";
+	private static final String OTHER_BROKER_NAME = "rogue-broker";
+	private static final String ACME = "/tenants/acme";
+	private static final String GLOBEX = "/tenants/globex";
+	/** The tenant's authorized IdP: an issuer no people provider owns. */
+	private static final String ACME_IDP = "https://login.acme.example/oidc";
+	private static final String GOOGLE_ISSUER = "https://accounts.google.com";
+	private static final String ACME_SUB = "acme-employee-00042";
+	private static final String GOOGLE_SUB = "110169484474386276334";
+	private static final String TRACE = "trace-binding-0123456789";
+	private static final Caller CALLER = new Caller("", "test-req");
+
+	private final List<JwkOuterClass.Jwk> verifyingKeys = new CopyOnWriteArrayList<>();
+	private final List<Kernel.Delegate> delegates = new ArrayList<>();
+	/** The trace_id of every OPA evaluation, in order. */
+	private final List<String> opaTraces = new CopyOnWriteArrayList<>();
+	private KeyRotator keyRotator;
+	private PrincipalMap principalMap;
+	private ConfigMap configMap;
+	private IdentityServiceImpl svc;
+
+	@BeforeEach
+	void setUp() throws Exception {
+		keyRotator = new KeyRotator(
+				3600, 86_400,
+				verifyingKeys::add,
+				kid -> verifyingKeys.removeIf(j -> j.getKid().equals(kid)),
+				() -> verifyingKeys,
+				null);
+		keyRotator.start();
+		delegates.add(Kernel.Delegate.newBuilder()
+				.setName(BROKER_NAME)
+				.addAuthBrokerKinds(Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP)
+				.build());
+		delegates.add(Kernel.Delegate.newBuilder()
+				.setName(OTHER_BROKER_NAME)
+				.addAuthBrokerKinds(Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP)
+				.build());
+		principalMap = new PrincipalMap(new InMemoryManager());
+		configMap = new ConfigMap(new InMemoryManager());
+		TenantAdminServiceImpl admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { });
+		TestTenants.create(admin, configMap, ACME);
+		TestTenants.create(admin, configMap, GLOBEX);
+		svc = new IdentityServiceImpl(
+				3600, 900, 86_400, 86_400, 86_400,
+				keyRotator,
+				() -> verifyingKeys,
+				() -> delegates,
+				List::of,
+				g -> { },
+				null,            // serviceEntitlements
+				null,            // signingCa
+				name -> null,    // serviceCaReader
+				(name, chain) -> { }, // serviceCaWriter
+				() -> TRUST_DOMAIN,
+				ISSUER,
+				new FakeOpaEvalGrpcClient(),
+				null,            // proxyPolicyOpaClient
+				configMap,
+				new WorkloadMap(new InMemoryManager()),
+				principalMap,
+				null,            // writeIdentitySnapshot
+				null,            // kubernetesTokenVerifier
+				KERNEL_AUDIENCE,
+				null);           // webauthnRelyingParty
+	}
+
+	// ------------------------------------------------------------------
+	// The binding step
+	// ------------------------------------------------------------------
+
+	/** A first company sign-in opens the binding step: nothing minted, nothing written but the binding. */
+	@Test
+	void aFirstCompanySignInOpensTheBindingAndMintsNothing() throws Exception {
+		String txn = transaction();
+
+		Tokenrequest.TokenMintResponse resp = companyLeg(ACME, ACME_SUB, txn, BROKER_NAME);
+
+		assertFalse(resp.hasAccessToken(), "a first company sign-in mints nothing before the binding");
+		assertFalse(resp.hasRefreshToken());
+		assertEquals(0, principalMap.proto().getPeopleCount(), "no person before the binding completes");
+		assertEquals(0, principalMap.proto().getCompanyMappingsCount());
+		assertEquals(ACME, principalMap.getSigninBindings(txn).getTenantNamespace());
+	}
+
+	/**
+	 * The whole ceremony onto an existing personal account: the confirmation
+	 * names both identities and writes nothing; confirming binds the subject
+	 * to that person, and the tenant's token carries its pairwise identifier,
+	 * never the XID, while the credential stays the person's.
+	 */
+	@Test
+	void theBindingStepBindsTheCompanySubjectToTheExistingPersonalAccount() throws Exception {
+		Kernel.Person existing = personalSignIn(GOOGLE_SUB);
+		String txn = transaction();
+		companyLeg(ACME, ACME_SUB, txn, BROKER_NAME);
+		Tokenrequest.TokenMintResponse personalLeg = personalLeg(GOOGLE_SUB, txn, freshAuthTime(), personalClaims());
+		assertFalse(personalLeg.hasAccessToken(), "the personal leg mints nothing either");
+
+		Kernel.CompleteSignInBindingResponse view = complete(txn, false, false, BROKER_NAME);
+		assertEquals(ACME, view.getTenantNamespace());
+		assertEquals("jody@acme.example", view.getCompanyEmail());
+		assertEquals("google", view.getPersonalIdpId());
+		assertEquals("jody@gmail.com", view.getPersonalEmail());
+		assertTrue(view.getPersonalHasAccount());
+		assertFalse(view.hasTokens(), "without confirm the step only names the two");
+		assertEquals(0, principalMap.proto().getCompanyMappingsCount());
+
+		Kernel.CompleteSignInBindingResponse done = complete(txn, true, false, BROKER_NAME);
+
+		Kernel.CompanyMapping mapping = mapping(ACME, ACME_SUB);
+		assertFalse(mapping.getPairwiseId().isEmpty());
+		assertNotEquals(existing.getXid(), mapping.getPairwiseId(), "the tenant never sees the XID");
+		assertEquals(existing.getXid(), principalMap.getPairwiseIds(mapping.getPairwiseId()).getXid());
+		assertTrue(mapping.getFirstSeenMs() > 0);
+		TokenWrapper credential = TokenWrapper.parse(done.getTokens().getRefreshToken().getBase64());
+		TokenWrapper access = TokenWrapper.parse(done.getTokens().getAccessToken().getBase64());
+		assertEquals(SpiffeIds.userSubject(TRUST_DOMAIN, existing.getXid()), credential.getSubject());
+		assertEquals(ACME, access.getNamespace());
+		assertEquals(SpiffeIds.userSubject(TRUST_DOMAIN, mapping.getPairwiseId()), access.getSubject());
+		assertEquals(1, principalMap.proto().getPeopleCount(), "bound to the existing person, no new XID");
+		assertTrue(hasMembership(principalMap.getPeople(existing.getXid()), ACME));
+	}
+
+	/** After the binding, a company sign-in mints at once, as the same pairwise identifier. */
+	@Test
+	void aBoundSubjectSignsInDirectlyAsTheTenantsPairwiseIdentifier() throws Exception {
+		bind(ACME, ACME_SUB, GOOGLE_SUB);
+		String pairwise = mapping(ACME, ACME_SUB).getPairwiseId();
+
+		Tokenrequest.TokenMintResponse resp = companyLeg(ACME, ACME_SUB, transaction(), BROKER_NAME);
+
+		TokenWrapper access = TokenWrapper.parse(resp.getAccessToken().getBase64());
+		assertEquals(ACME, access.getNamespace());
+		assertEquals(SpiffeIds.userSubject(TRUST_DOMAIN, pairwise), access.getSubject());
+		assertEquals(0, principalMap.proto().getSigninBindingsCount(), "a bound subject opens no binding");
+	}
+
+	/** Two tenants holding one person hold two identifiers that correlate nothing (Jody's answer A). */
+	@Test
+	void twoTenantsGetTwoUnrelatedIdentifiersForOnePerson() throws Exception {
+		bind(ACME, ACME_SUB, GOOGLE_SUB);
+		bind(GLOBEX, "globex-7", GOOGLE_SUB);
+
+		String acme = mapping(ACME, ACME_SUB).getPairwiseId();
+		String globex = mapping(GLOBEX, "globex-7").getPairwiseId();
+		assertNotEquals(acme, globex);
+		assertEquals(principalMap.getPairwiseIds(acme).getXid(), principalMap.getPairwiseIds(globex).getXid());
+		assertEquals(1, principalMap.proto().getPeopleCount());
+	}
+
+	/** Skipping the personal account binds the subject to a new person with no personal link. */
+	@Test
+	void skippingThePersonalAccountMakesACompanyBornPersonWithNoLink() throws Exception {
+		String txn = transaction();
+		companyLeg(ACME, ACME_SUB, txn, BROKER_NAME);
+
+		Kernel.CompleteSignInBindingResponse done = complete(txn, true, true, BROKER_NAME);
+
+		Kernel.Person person = principalMap.getPeople(
+				principalMap.getPairwiseIds(mapping(ACME, ACME_SUB).getPairwiseId()).getXid());
+		assertEquals(0, person.getLinksCount(), "a company-born XID has no personal link");
+		assertEquals(0, principalMap.proto().getIdentityLinksCount());
+		assertTrue(done.hasTokens());
+	}
+
+	/** Confirming with neither a personal leg nor a skip binds nothing. */
+	@Test
+	void confirmingWithoutAPersonalLegOrASkipBindsNothing() throws Exception {
+		String txn = transaction();
+		companyLeg(ACME, ACME_SUB, txn, BROKER_NAME);
+
+		assertEquals(ProtoException.FAILED_PRECONDITION,
+				assertThrows(ProtoException.class, () -> complete(txn, true, false, BROKER_NAME)).getCode());
+		assertEquals(0, principalMap.proto().getCompanyMappingsCount());
+	}
+
+	/** A binding is spent by its completion: replaying it binds nothing more. */
+	@Test
+	void aBindingIsUsedOnce() throws Exception {
+		String txn = transaction();
+		companyLeg(ACME, ACME_SUB, txn, BROKER_NAME);
+		complete(txn, true, true, BROKER_NAME);
+
+		assertEquals(ProtoException.NOT_FOUND,
+				assertThrows(ProtoException.class, () -> complete(txn, true, true, BROKER_NAME)).getCode());
+		assertEquals(1, principalMap.proto().getPeopleCount());
+	}
+
+	/**
+	 * Concurrent first sign-ins of one subject are serialized: the second to
+	 * complete is refused, and the subject keeps the one mapping and the one
+	 * person the first made.
+	 */
+	@Test
+	void concurrentFirstSignInsOfOneSubjectBindItOnce() throws Exception {
+		String first = transaction();
+		String second = transaction();
+		companyLeg(ACME, ACME_SUB, first, BROKER_NAME);
+		companyLeg(ACME, ACME_SUB, second, BROKER_NAME);
+
+		complete(first, true, true, BROKER_NAME);
+
+		assertEquals(ProtoException.ALREADY_EXISTS,
+				assertThrows(ProtoException.class, () -> complete(second, true, true, BROKER_NAME)).getCode());
+		assertEquals(1, principalMap.proto().getCompanyMappingsCount());
+		assertEquals(1, principalMap.proto().getPeopleCount());
+	}
+
+	// ------------------------------------------------------------------
+	// Point 12's attacks
+	// ------------------------------------------------------------------
+
+	/**
+	 * Kiosk binding: a personal sign-in made before this binding (a session
+	 * left signed in on a shared browser) is never reused for it. Only a fresh
+	 * one, made after the company leg, is the personal leg.
+	 */
+	@Test
+	void kioskBindingAPersonalProofOlderThanTheBindingIsRefused() throws Exception {
+		String txn = transaction();
+		companyLeg(ACME, ACME_SUB, txn, BROKER_NAME);
+		long stale = Instant.now().getEpochSecond() - 600;
+
+		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+				() -> personalLeg(GOOGLE_SUB, txn, stale, personalClaims())).getCode());
+		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+				() -> personalLeg(GOOGLE_SUB, txn, -1, personalClaims())).getCode(),
+				"a personal leg with no auth_time is not fresh");
+		assertTrue(principalMap.getSigninBindings(txn).getPersonalIdpId().isEmpty());
+	}
+
+	/**
+	 * Login CSRF: a personal leg for a transaction this browser's company leg
+	 * did not open (none at all, or one another broker opened) binds nothing.
+	 */
+	@Test
+	void loginCsrfAPersonalLegForATransactionNotOpenedHereIsRefused() throws Exception {
+		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+				() -> personalLeg(GOOGLE_SUB, transaction(), freshAuthTime(), personalClaims())).getCode());
+
+		String txn = transaction();
+		companyLeg(ACME, ACME_SUB, txn, OTHER_BROKER_NAME);
+		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+				() -> personalLeg(GOOGLE_SUB, txn, freshAuthTime(), personalClaims())).getCode());
+		assertEquals(ProtoException.NOT_FOUND,
+				assertThrows(ProtoException.class, () -> complete(txn, true, true, BROKER_NAME)).getCode(),
+				"only the broker that opened a binding completes it");
+	}
+
+	/** A second personal leg on one binding is refused: the first one recorded stands. */
+	@Test
+	void aBindingTakesOnePersonalLeg() throws Exception {
+		String txn = transaction();
+		companyLeg(ACME, ACME_SUB, txn, BROKER_NAME);
+		personalLeg(GOOGLE_SUB, txn, freshAuthTime(), personalClaims());
+
+		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+				() -> personalLeg("9" + GOOGLE_SUB, txn, freshAuthTime(), personalClaims())).getCode());
+		assertEquals(GOOGLE_SUB, principalMap.getSigninBindings(txn).getPersonalSubject());
+	}
+
+	/**
+	 * A company session linking a personal account: an account its
+	 * organization controls (Google with {@code hd}) is never the personal leg.
+	 */
+	@Test
+	void aCompanyControlledAccountIsNeverThePersonalLeg() throws Exception {
+		String txn = transaction();
+		companyLeg(ACME, ACME_SUB, txn, BROKER_NAME);
+		Struct workspace = personalClaims().toBuilder()
+				.putFields("hd", Value.newBuilder().setStringValue("acme.example").build())
+				.build();
+		Struct unverified = personalClaims().toBuilder().removeFields("email_domain").build();
+
+		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+				() -> personalLeg(GOOGLE_SUB, txn, freshAuthTime(), workspace)).getCode());
+		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+				() -> personalLeg(GOOGLE_SUB, txn, freshAuthTime(), unverified)).getCode(),
+				"an account with no verified email is unknown, never personal");
+	}
+
+	/**
+	 * An admin writing a foreign XID: there is no request field naming a
+	 * person or an identifier. A company leg relaying claims that name one
+	 * binds nothing to it: the subject stays unbound until the binding step.
+	 */
+	@Test
+	void aCompanyLegCannotNameThePersonItBindsTo() throws Exception {
+		Kernel.Person victim = personalSignIn(GOOGLE_SUB);
+		String txn = transaction();
+		Struct claims = companyClaims(ACME, ACME_SUB, txn).toBuilder()
+				.putFields("principal_id", Value.newBuilder().setStringValue(victim.getXid()).build())
+				.putFields("xid", Value.newBuilder().setStringValue(victim.getXid()).build())
+				.build();
+
+		Tokenrequest.TokenMintResponse resp = mint(claims, BROKER_NAME);
+		complete(txn, true, true, BROKER_NAME);
+
+		assertFalse(resp.hasAccessToken());
+		assertNotEquals(victim.getXid(),
+				principalMap.getPairwiseIds(mapping(ACME, ACME_SUB).getPairwiseId()).getXid());
+	}
+
+	/**
+	 * A recycled subject: a mapping the tenant disabled signs nobody in, and
+	 * is never bound again, to anybody.
+	 */
+	@Test
+	void aDisabledMappingSignsNobodyInAndIsNeverReused() throws Exception {
+		bind(ACME, ACME_SUB, GOOGLE_SUB);
+		Kernel.CompanyMapping mapping = mapping(ACME, ACME_SUB);
+		principalMap.putCompanyMappings(mapping.getMappingKey(),
+				mapping.toBuilder().setDisabledAtMs(System.currentTimeMillis()).build());
+
+		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+				() -> companyLeg(ACME, ACME_SUB, transaction(), BROKER_NAME)).getCode());
+		assertEquals(0, principalMap.proto().getSigninBindingsCount(), "a disabled subject opens no binding");
+	}
+
+	/**
+	 * An unknown XID fails closed (Jody's answer C): a mapping whose person
+	 * kernel no longer holds never mints, and never makes a new XID; it opens
+	 * a re-bind, which takes a personal account and refuses a skip.
+	 */
+	@Test
+	void aMappingToAnUnknownXidFailsClosedAndNeverMintsANewXid() throws Exception {
+		bind(ACME, ACME_SUB, GOOGLE_SUB);
+		String pairwise = mapping(ACME, ACME_SUB).getPairwiseId();
+		principalMap.putPairwiseIds(pairwise, principalMap.getPairwiseIds(pairwise).toBuilder()
+				.setXid("00000000000000000000000000000000").build());
+		int people = principalMap.proto().getPeopleCount();
+		String txn = transaction();
+
+		assertEquals(ProtoException.FAILED_PRECONDITION, assertThrows(ProtoException.class,
+				() -> companyLeg(ACME, ACME_SUB, txn, BROKER_NAME)).getCode());
+		assertEquals(people, principalMap.proto().getPeopleCount(), "no new XID");
+		assertTrue(principalMap.getSigninBindings(txn).getRebind());
+		assertEquals(ProtoException.FAILED_PRECONDITION,
+				assertThrows(ProtoException.class, () -> complete(txn, true, true, BROKER_NAME)).getCode(),
+				"a re-bind never makes a new person");
+
+		String again = transaction();
+		assertThrows(ProtoException.class, () -> companyLeg(ACME, ACME_SUB, again, BROKER_NAME));
+		personalLeg(GOOGLE_SUB, again, freshAuthTime(), personalClaims());
+		complete(again, true, false, BROKER_NAME);
+		assertEquals(principalMap.getIdentityLinks(IdentityServiceImpl.identityLinkKey("google", GOOGLE_SUB)).getXid(),
+				principalMap.getPairwiseIds(mapping(ACME, ACME_SUB).getPairwiseId()).getXid(),
+				"re-bound to the personal account's person");
+		assertEquals(people, principalMap.proto().getPeopleCount());
+	}
+
+	/**
+	 * A merged person's redirect is followed for 30 days, and after it the
+	 * mapping fails closed (an expired redirect never resurrects or re-mints).
+	 */
+	@Test
+	void aMergeRedirectIsFollowedForThirtyDaysThenFailsClosed() throws Exception {
+		bind(ACME, ACME_SUB, GOOGLE_SUB);
+		String loser = principalMap.getPairwiseIds(mapping(ACME, ACME_SUB).getPairwiseId()).getXid();
+		Kernel.Person survivor = personalSignIn("9" + GOOGLE_SUB);
+		long now = System.currentTimeMillis();
+		principalMap.putPeople(loser, principalMap.getPeople(loser).toBuilder()
+				.setMergedIntoXid(survivor.getXid())
+				.setMergedAtMs(now - IdentityServiceImpl.MERGE_REDIRECT_MS + 60_000)
+				.build());
+		principalMap.putPeople(survivor.getXid(), survivor.toBuilder()
+				.addMemberships(Kernel.PersonMembership.newBuilder().setTenantNamespace(ACME).setCreatedAtMs(now))
+				.build());
+
+		TokenWrapper credential = TokenWrapper.parse(
+				companyLeg(ACME, ACME_SUB, transaction(), BROKER_NAME).getRefreshToken().getBase64());
+		assertEquals(SpiffeIds.userSubject(TRUST_DOMAIN, survivor.getXid()), credential.getSubject(),
+				"within its 30 days the redirect is followed");
+
+		principalMap.putPeople(loser, principalMap.getPeople(loser).toBuilder()
+				.setMergedAtMs(now - IdentityServiceImpl.MERGE_REDIRECT_MS - 60_000)
+				.build());
+		int people = principalMap.proto().getPeopleCount();
+		assertEquals(ProtoException.FAILED_PRECONDITION, assertThrows(ProtoException.class,
+				() -> companyLeg(ACME, ACME_SUB, transaction(), BROKER_NAME)).getCode());
+		assertEquals(people, principalMap.proto().getPeopleCount(), "no new XID after the redirect");
+	}
+
+	/**
+	 * The admin kick: a session's company proof resolves through the mapping
+	 * at every exchange, so disabling the mapping stops the next tenant token.
+	 */
+	@Test
+	void disablingTheMappingStopsTheSessionsNextTenantToken() throws Exception {
+		TokenWrapper credential = TokenWrapper.parse(
+				bind(ACME, ACME_SUB, GOOGLE_SUB).getTokens().getRefreshToken().getBase64());
+		TokenWrapper access = TokenWrapper.parse(exchange(credential, ACME).getAccessToken().getBase64());
+		assertEquals(SpiffeIds.userSubject(TRUST_DOMAIN, mapping(ACME, ACME_SUB).getPairwiseId()),
+				access.getSubject(), "an exchanged tenant token carries the pairwise identifier too");
+		assertEquals(PeopleTenant.NAMESPACE, TokenWrapper.parse(
+				exchange(credential, PeopleTenant.NAMESPACE).getAccessToken().getBase64()).getNamespace(),
+				"the personal proof vouches people");
+
+		Kernel.CompanyMapping mapping = mapping(ACME, ACME_SUB);
+		principalMap.putCompanyMappings(mapping.getMappingKey(),
+				mapping.toBuilder().setDisabledAtMs(System.currentTimeMillis()).build());
+
+		assertEquals(ProtoException.PERMISSION_DENIED,
+				assertThrows(ProtoException.class, () -> exchange(credential, ACME)).getCode());
+		assertEquals(PeopleTenant.NAMESPACE, TokenWrapper.parse(
+				exchange(credential, PeopleTenant.NAMESPACE).getAccessToken().getBase64()).getNamespace(),
+				"the person's personal side is untouched");
+	}
+
+	/** A company-only session (the personal account skipped) holds no people-tenant token. */
+	@Test
+	void aCompanyOnlySessionHoldsNoPeopleToken() throws Exception {
+		String txn = transaction();
+		companyLeg(ACME, ACME_SUB, txn, BROKER_NAME);
+		TokenWrapper credential = TokenWrapper.parse(
+				complete(txn, true, true, BROKER_NAME).getTokens().getRefreshToken().getBase64());
+
+		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+				() -> exchange(credential, PeopleTenant.NAMESPACE)).getCode());
+	}
+
+	// ------------------------------------------------------------------
+	// Tenants, the snapshot and the trace
+	// ------------------------------------------------------------------
+
+	/** A sign-in naming no company tenant, or the people tenant, is refused. */
+	@Test
+	void aSignInTenantMustBeALiveCompanyTenant() {
+		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+				() -> companyLeg("/tenants/nobody", ACME_SUB, transaction(), BROKER_NAME)).getCode());
+		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+				() -> companyLeg(PeopleTenant.NAMESPACE, ACME_SUB, transaction(), BROKER_NAME)).getCode());
+	}
+
+	/** A deleted tenant's mappings and identifiers go with it. */
+	@Test
+	void aDeletedTenantsMappingsGoWithIt() throws Exception {
+		bind(ACME, ACME_SUB, GOOGLE_SUB);
+		bind(GLOBEX, "globex-7", GOOGLE_SUB);
+
+		svc.identityGraph().removeTenantMemberships(ACME);
+
+		assertTrue(mapping(ACME, ACME_SUB).getMappingKey().isEmpty());
+		assertEquals(1, principalMap.proto().getCompanyMappingsCount());
+		assertEquals(1, principalMap.proto().getPairwiseIdsCount());
+	}
+
+	/** The mappings and identifiers ride the disk snapshot, as people do. */
+	@Test
+	void mappingsAndIdentifiersAreRestoredFromTheSnapshot() throws Exception {
+		bind(ACME, ACME_SUB, GOOGLE_SUB);
+		Kernel.KernelDiskState snapshot = Kernel.KernelDiskState.newBuilder()
+				.addAllPeople(principalMap.proto().getPeopleList())
+				.addAllIdentityLinks(principalMap.proto().getIdentityLinksList())
+				.addAllCompanyMappings(principalMap.proto().getCompanyMappingsList())
+				.addAllPairwiseIds(principalMap.proto().getPairwiseIdsList())
+				.build();
+		PrincipalMap afterRestart = new PrincipalMap(new InMemoryManager());
+
+		ClusterServer.restorePeople(snapshot, afterRestart);
+
+		assertEquals(mapping(ACME, ACME_SUB), afterRestart.getCompanyMappings(
+				KernelIdentityGraph.mappingKey(ACME, ACME_SUB)));
+		assertEquals(principalMap.proto().getPairwiseIdsList(), afterRestart.proto().getPairwiseIdsList());
+	}
+
+	/**
+	 * Trace propagation (tacplus-dev/looper#51): the OPA evaluation a company
+	 * sign-in and a binding's completion cause carries the request's trace_id.
+	 */
+	@Test
+	void theOpaCallOfACompanySignInCarriesItsTraceId() throws Exception {
+		String txn = transaction();
+		companyLeg(ACME, ACME_SUB, txn, BROKER_NAME);
+		complete(txn, true, true, BROKER_NAME);
+		opaTraces.clear();
+
+		companyLeg(ACME, ACME_SUB, transaction(), BROKER_NAME);
+
+		assertEquals(List.of(TRACE), opaTraces, "the company sign-in's OPA call carries its trace_id");
+	}
+
+	/** The binding's completion's OPA call carries its trace_id. */
+	@Test
+	void theOpaCallOfABindingsCompletionCarriesItsTraceId() throws Exception {
+		String txn = transaction();
+		mint(companyClaims(ACME, ACME_SUB, txn), BROKER_NAME);
+		opaTraces.clear();
+
+		withBroker(BROKER_NAME, () -> svc.completeSignInBinding(CALLER,
+				Kernel.CompleteSignInBindingRequest.newBuilder()
+						.setTransactionId(txn).setConfirm(true).setSkipPersonal(true).setTraceId(TRACE).build()));
+
+		assertEquals(List.of(TRACE), opaTraces);
+	}
+
+	// ------------------------------------------------------------------
+	// Harness
+	// ------------------------------------------------------------------
+
+	/** A transaction id as oauth draws one. */
+	private static String transaction() {
+		return UUID.randomUUID().toString().replace("-", "") + "-txn";
+	}
+
+	private static long freshAuthTime() {
+		return Instant.now().getEpochSecond();
+	}
+
+	/** A whole binding of {@code subject} in {@code tenant} onto the Google account {@code googleSub}. */
+	private Kernel.CompleteSignInBindingResponse bind(String tenant, String subject, String googleSub)
+			throws Exception {
+		String txn = transaction();
+		companyLeg(tenant, subject, txn, BROKER_NAME);
+		personalLeg(googleSub, txn, freshAuthTime(), personalClaims());
+		return complete(txn, true, false, BROKER_NAME);
+	}
+
+	private Kernel.CompanyMapping mapping(String tenant, String subject) {
+		return principalMap.getCompanyMappings(KernelIdentityGraph.mappingKey(tenant, subject));
+	}
+
+	private static boolean hasMembership(Kernel.Person person, String tenant) {
+		return person.getMembershipsList().stream().anyMatch(m -> m.getTenantNamespace().equals(tenant));
+	}
+
+	/** An ordinary personal sign-in at Google, which makes (or finds) the person. */
+	private Kernel.Person personalSignIn(String googleSub) throws Exception {
+		mint(googleClaims(googleSub, personalClaims()), BROKER_NAME);
+		return principalMap.getPeople(principalMap.getIdentityLinks(
+				IdentityServiceImpl.identityLinkKey("google", googleSub)).getXid());
+	}
+
+	/** The company leg, as oauth relays a sign-in through the tenant's authorized IdP. */
+	private Tokenrequest.TokenMintResponse companyLeg(String tenant, String subject, String txn, String broker)
+			throws Exception {
+		return mint(companyClaims(tenant, subject, txn), broker, TRACE);
+
+	}
+
+	private static Struct companyClaims(String tenant, String subject, String txn) {
+		return Struct.newBuilder()
+				.putFields("origin_iss", string(ACME_IDP))
+				.putFields("origin_sub", string(subject))
+				.putFields("email", string("jody@acme.example"))
+				.putFields(IdentityServiceImpl.CLAIM_SIGNIN_TENANT, string(tenant))
+				.putFields(IdentityServiceImpl.CLAIM_SIGNIN_TRANSACTION, string(txn))
+				.putFields("azp", string(BROKER_NAME))
+				.build();
+	}
+
+	/** The personal leg: a fresh Google sign-in for the binding; {@code authTime} -1 sends none. */
+	private Tokenrequest.TokenMintResponse personalLeg(String googleSub, String txn, long authTime, Struct extra)
+			throws Exception {
+		Struct.Builder claims = googleClaims(googleSub, extra).toBuilder()
+				.putFields(IdentityServiceImpl.CLAIM_SIGNIN_LEG, string(IdentityServiceImpl.SIGNIN_LEG_BINDING))
+				.putFields(IdentityServiceImpl.CLAIM_SIGNIN_TRANSACTION, string(txn));
+		if (authTime >= 0) {
+			claims.putFields("auth_time", Value.newBuilder().setNumberValue(authTime).build());
+		}
+		return mint(claims.build(), BROKER_NAME);
+	}
+
+	/** A personal Gmail account's claims: a verified email domain and no {@code hd}. */
+	private static Struct personalClaims() {
+		return Struct.newBuilder()
+				.putFields("email", string("jody@gmail.com"))
+				.putFields("email_domain", string("gmail.com"))
+				.build();
+	}
+
+	private static Struct googleClaims(String googleSub, Struct extra) {
+		return extra.toBuilder()
+				.putFields("origin_iss", string(GOOGLE_ISSUER))
+				.putFields("origin_sub", string(googleSub))
+				.putFields("azp", string(BROKER_NAME))
+				.build();
+	}
+
+	private static Value string(String s) {
+		return Value.newBuilder().setStringValue(s).build();
+	}
+
+	private Tokenrequest.TokenMintResponse mint(Struct claims, String broker) throws Exception {
+		return mint(claims, broker, "");
+	}
+
+	private Tokenrequest.TokenMintResponse mint(Struct claims, String broker, String traceId) throws Exception {
+		Tokenrequest.MintUserTokenRequest request = Tokenrequest.MintUserTokenRequest.newBuilder()
+				.setSubject("whatever-the-broker-says")
+				.setBrokerKind(Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP)
+				.setClaims(claims)
+				.setTraceId(traceId)
+				.build();
+		return withBroker(broker, () -> svc.mintUserToken(CALLER, request));
+	}
+
+	private Kernel.CompleteSignInBindingResponse complete(String txn, boolean confirm, boolean skip, String broker)
+			throws Exception {
+		return withBroker(broker, () -> svc.completeSignInBinding(CALLER,
+				Kernel.CompleteSignInBindingRequest.newBuilder()
+						.setTransactionId(txn)
+						.setConfirm(confirm)
+						.setSkipPersonal(skip)
+						.build()));
+	}
+
+	private Tokenrequest.TokenMintResponse exchange(TokenWrapper credential, String tenant) throws Exception {
+		return svc.mintToken(CALLER, Tokenrequest.TokenMintRequest.newBuilder()
+				.setInputToken(credential.getBase64())
+				.setTenantNamespace(tenant)
+				.build());
+	}
+
+	@FunctionalInterface
+	private interface BrokerCall<T> {
+		T call() throws Exception;
+	}
+
+	/** Runs {@code call} as the broker {@code broker}, its S2S token the bearer. */
+	private <T> T withBroker(String broker, BrokerCall<T> call) throws Exception {
+		io.grpc.Context ctx = io.grpc.Context.current()
+				.withValue(ClusterServer.RAW_AUTH_TOKEN_KEY, brokerToken(broker));
+		io.grpc.Context previous = ctx.attach();
+		try {
+			return call.call();
+		} finally {
+			ctx.detach(previous);
+		}
+	}
+
+	private String brokerToken(String broker) {
+		ImmutableKey signingKey = keyRotator.getActiveSigningKey(KeyRotator.SigAlg.ED25519);
+		long now = Instant.now().getEpochSecond();
+		String subject = Spiffe.serviceSpiffeId(TRUST_DOMAIN, "", broker);
+		TokenWrapper t = TokenWrapper.create()
+				.setIssuer(ISSUER)
+				.setSubject(subject)
+				.setAudience("kernel")
+				.setIssuedAt(now)
+				.setExpiration(now + 3600)
+				.setJTI(UUID.randomUUID().toString());
+		t.setNamespace(Spiffe.namespaceFromSpiffe(subject));
+		t.sign(signingKey);
+		return t.getBase64();
+	}
+
+	/** Routes nowhere (the namespace is kernel's to choose) and records each call's trace_id. */
+	private class FakeOpaEvalGrpcClient extends OpaEvalGrpcClient {
+		FakeOpaEvalGrpcClient() {
+			super(UNUSABLE_CHANNEL, () -> "unused-token");
+		}
+
+		@Override
+		public Userentitlements.EntitlementEvalResult evalEntitlement(
+				Userentitlements.EntitlementEvalInput request) {
+			opaTraces.add(request.getTraceId());
+			return Userentitlements.EntitlementEvalResult.newBuilder()
+					.setTokenEntitlements(Entitlements.TokenEntitlements.newBuilder()
+							.addGrants("KERNEL_TENANT_ADMIN_GET_TENANT_CONFIG")
+							.build())
+					.build();
+		}
+	}
+
+	private static final Channel UNUSABLE_CHANNEL = new Channel() {
+		@Override
+		public <ReqT, RespT> ClientCall<ReqT, RespT> newCall(
+				MethodDescriptor<ReqT, RespT> methodDescriptor, CallOptions callOptions) {
+			throw new UnsupportedOperationException("fake channel must never be used");
+		}
+
+		@Override
+		public String authority() {
+			throw new UnsupportedOperationException("fake channel must never be used");
+		}
+	};
+}

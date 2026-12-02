@@ -43,6 +43,7 @@ import com.google.protobuf.Value;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -152,6 +153,32 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 * {@link #relayedClaims}.
 	 */
 	static final String ORIGIN_TID = "origin_" + TID;
+
+	// The sign-in design's legs (kernel#26; oauth#15 sets these claims, and
+	// removes any an id_token sends under the same names).
+	/** The tenant whose authorized IdP proved a company sign-in. */
+	static final String CLAIM_SIGNIN_TENANT = "signin_tenant";
+	/** The transaction a binding step's legs share, bound to the browser by the broker. */
+	static final String CLAIM_SIGNIN_TRANSACTION = "signin_transaction_id";
+	/** Which fresh personal leg this sign-in is: {@code binding} or {@code link}. */
+	static final String CLAIM_SIGNIN_LEG = "signin_leg";
+	static final String SIGNIN_LEG_BINDING = "binding";
+	/**
+	 * The idp_id of a company proof: this prefix and the tenant's namespace. Its
+	 * subject is the tenant's IdP's, resolved through the tenant's company
+	 * mapping, never through the people link index.
+	 */
+	static final String COMPANY_IDP_PREFIX = "company:";
+	/** How long a binding step may take, from its company leg to its completion. */
+	static final long SIGNIN_BINDING_LIFETIME_MS = 10 * 60_000L;
+	/**
+	 * How long a merged person's redirect is followed by a company mapping that
+	 * points at it (Jody's answer C: 30 days, then nothing; the mapping fails
+	 * closed to re-binding).
+	 */
+	static final long MERGE_REDIRECT_MS = 30L * 86_400_000L;
+	/** A transaction id as oauth draws it: 32 to 128 URL-safe characters. */
+	private static final Pattern SIGNIN_TRANSACTION_ID = Pattern.compile("[A-Za-z0-9_-]{32,128}");
 
 	private static final Pattern WORKLOAD_NAME_PATTERN = Pattern.compile("[a-zA-Z0-9_-]+");
 
@@ -901,6 +928,13 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 				// /system, and it brokers every login (identity decision record
 				// 2026-10-25, step 1). Any other issuer is an ordinary tenant login
 				// on the path below, unchanged, until tenant IdPs carry an idp_id.
+				//
+				// A sign-in through a company tenant's authorized IdP names its
+				// tenant (kernel#26), whichever issuer that IdP is: it signs in
+				// through the tenant's company mapping, never a personal link.
+				if (claimString(request.getClaims(), CLAIM_SIGNIN_TENANT) != null) {
+					return mintCompanySignIn(request, callerSub);
+				}
 				if (PeopleTenant.providerForIssuer(claimString(request.getClaims(), "origin_iss")) != null) {
 					return mintPersonToken(request, callerSub);
 				}
@@ -1002,6 +1036,12 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 					"people login carries no verified subject claims for its provider");
 		}
 		String idpId = PeopleTenant.idpId(provider);
+		if (SIGNIN_LEG_BINDING.equals(claimString(claims, CLAIM_SIGNIN_LEG))) {
+			// The binding step's personal leg mints nothing: the session comes
+			// from CompleteSignInBinding, once the person has confirmed.
+			recordPersonalBindingLeg(claims, provider, issuer, idpId, providerSubject, callerSub);
+			return Tokenrequest.TokenMintResponse.getDefaultInstance();
+		}
 
 		Userentitlements.EntitlementEvalResult opaResult =
 				resolveEntitlementsViaOpa(claims, request.getTraceId());
@@ -1072,6 +1112,326 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	}
 
 	// ========================================================================
+	// Company sign-in and the binding step (kernel#26; roadmap
+	// decisions/login-flow-panel-2026-10-29/SYNTHESIS.md, points 1, 2 and 8,
+	// and Jody's answers A and C)
+	// ========================================================================
+
+	/** Serializes this node's binding-step reads and writes of one transaction. */
+	private final Object signInBindingLock = new Object();
+
+	/**
+	 * A sign-in through a company tenant's authorized IdP ({@code signin_tenant},
+	 * set by oauth only for that IdP's proof). The tenant's company mapping of
+	 * the subject names the person, through the tenant's pairwise identifier,
+	 * and the session's first AT is the tenant's, its user that identifier.
+	 *
+	 * <p>A subject the tenant has no mapping for is a first sign-in: it opens
+	 * the binding step under the leg's transaction and mints nothing (an empty
+	 * response). A disabled mapping is refused. A mapping whose person kernel
+	 * no longer knows (merged past its redirect, aged out, deleted, anything)
+	 * fails closed: it never mints a new XID, and opens the binding step for a
+	 * re-bind to a personal account instead.
+	 */
+	private Tokenrequest.TokenMintResponse mintCompanySignIn(
+			Tokenrequest.MintUserTokenRequest request, String callerSub) throws StatusException {
+		Struct claims = relayedClaims(request.getClaims());
+		String tenant = claimString(claims, CLAIM_SIGNIN_TENANT);
+		String subject = claimString(claims, "origin_sub");
+		if (subject == null) {
+			throw new StatusException(Status.UNAUTHENTICATED, "company sign-in carries no verified subject");
+		}
+		requireCompanyTenant(tenant);
+		Kernel.CompanyMapping mapping = identityGraph.companyMapping(tenant, subject);
+		if (mapping.getMappingKey().isEmpty()) {
+			openSignInBinding(claims, tenant, subject, callerSub, false);
+			return Tokenrequest.TokenMintResponse.getDefaultInstance();
+		}
+		if (mapping.getDisabledAtMs() != 0) {
+			throw new StatusException(Status.PERMISSION_DENIED, "this account is disabled in " + tenant);
+		}
+		Kernel.Person person = companyPerson(mapping, System.currentTimeMillis());
+		if (person == null) {
+			openSignInBinding(claims, tenant, subject, callerSub, true);
+			throw new StatusException(Status.FAILED_PRECONDITION,
+					"this account needs re-linking: sign in with your personal account to bind it again");
+		}
+		person = identityGraph.addMembership(person.getXid(), tenant);
+		Struct proofClaims = proofClaims(claims);
+		Userentitlements.EntitlementEvalResult opaResult =
+				resolveEntitlementsViaOpa(proofClaims, request.getTraceId());
+		return mintSessionCredential(person,
+				List.of(new ProofSpec(COMPANY_IDP_PREFIX + tenant, subject, List.of(tenant), proofClaims, false)),
+				tenant, request.getOfflineAccess(), request.getExp(), callerSub, opaResult);
+	}
+
+	/**
+	 * Opens the binding step for a company leg: one transaction, from the
+	 * broker that brokered this leg, for minutes, used once.
+	 */
+	private void openSignInBinding(Struct claims, String tenant, String subject, String callerSub,
+			boolean rebind) throws StatusException {
+		String transaction = claimString(claims, CLAIM_SIGNIN_TRANSACTION);
+		if (transaction == null || !SIGNIN_TRANSACTION_ID.matcher(transaction).matches()) {
+			throw new StatusException(Status.FAILED_PRECONDITION,
+					"a first sign-in to " + tenant + " needs the binding step, and this one carries no "
+							+ CLAIM_SIGNIN_TRANSACTION);
+		}
+		requirePrincipalMap();
+		long nowMs = System.currentTimeMillis();
+		synchronized (signInBindingLock) {
+			List<Kernel.SignInBinding> open;
+			try {
+				open = principalMap.proto().getSigninBindingsList();
+			} catch (ProtoException e) {
+				throw new StatusException(Status.UNAVAILABLE, "sign-in bindings unavailable: " + e.getMessage());
+			}
+			for (Kernel.SignInBinding stale : open) {
+				if (stale.getExpiresAtMs() <= nowMs) {
+					signInBindingWrite(() -> principalMap.deleteSigninBindings(stale.getTransactionId()));
+				}
+			}
+			if (!principalMap.getSigninBindings(transaction).getTransactionId().isEmpty()) {
+				throw new StatusException(Status.PERMISSION_DENIED,
+						"this sign-in transaction is in use already: start again");
+			}
+			Kernel.SignInBinding binding = Kernel.SignInBinding.newBuilder()
+					.setTransactionId(transaction)
+					.setBroker(callerSub)
+					.setTenantNamespace(tenant)
+					.setCompanySubject(subject)
+					.setCompanyClaims(proofClaims(claims))
+					.setCreatedAtMs(nowMs)
+					.setExpiresAtMs(nowMs + SIGNIN_BINDING_LIFETIME_MS)
+					.setRebind(rebind)
+					.build();
+			signInBindingWrite(() -> principalMap.putSigninBindings(transaction, binding));
+
+		}
+		logger.info("Opened a sign-in binding for a subject of {} (re-bind: {})", tenant, rebind);
+	}
+
+	/**
+	 * The binding step's personal leg: a fresh sign-in at a personal account,
+	 * for the transaction its company leg opened, through the same broker. It
+	 * must be fresh for this binding (its {@code auth_time} no older than the
+	 * company leg), so no earlier proof, a session left signed in on a shared
+	 * browser included, is ever reused; and it must be an account the person
+	 * controls, never a company one (point 4). Recorded once; it writes no link.
+	 */
+	private void recordPersonalBindingLeg(Struct claims, Kernel.PeopleIdpProvider provider, String issuer,
+			String idpId, String providerSubject, String callerSub) throws StatusException {
+		String transaction = claimString(claims, CLAIM_SIGNIN_TRANSACTION);
+		requirePrincipalMap();
+		long nowMs = System.currentTimeMillis();
+		synchronized (signInBindingLock) {
+			Kernel.SignInBinding binding = transaction == null
+					? Kernel.SignInBinding.getDefaultInstance() : principalMap.getSigninBindings(transaction);
+			if (binding.getTransactionId().isEmpty() || binding.getExpiresAtMs() <= nowMs
+					|| !binding.getBroker().equals(callerSub)) {
+				throw new StatusException(Status.PERMISSION_DENIED,
+						"no sign-in binding is open for this transaction: start again from the company sign-in");
+			}
+			if (!binding.getPersonalIdpId().isEmpty()) {
+				throw new StatusException(Status.PERMISSION_DENIED,
+						"this binding has its personal sign-in already: start again from the company sign-in");
+			}
+			long authTime = claimLong(claims, "auth_time", claimLong(claims, "origin_auth_time", -1));
+			if (authTime < binding.getCreatedAtMs() / 1000 - PROOF_CLOCK_SKEW_SECONDS) {
+				throw new StatusException(Status.PERMISSION_DENIED,
+						"the personal sign-in must be a fresh one, made for this binding");
+			}
+			if (!AccountClass.classify(provider, issuer, key -> claimString(claims, key)).mayBePersonalLink()) {
+				throw new StatusException(Status.PERMISSION_DENIED,
+						"that account is controlled by an organization, or shows no verified email: "
+								+ "it cannot be your personal account");
+			}
+			signInBindingWrite(() -> principalMap.putSigninBindings(transaction, binding.toBuilder()
+					.setPersonalIdpId(idpId)
+					.setPersonalSubject(providerSubject)
+					.setPersonalClaims(proofClaims(claims))
+					.build()));
+		}
+		logger.info("Recorded the personal leg of a sign-in binding via {}", idpId);
+	}
+
+	@Override
+	public Kernel.CompleteSignInBindingResponse completeSignInBinding(Caller caller,
+			Kernel.CompleteSignInBindingRequest request) throws ProtoException {
+		try {
+			return doCompleteSignInBinding(request);
+		} catch (StatusException e) {
+			throw new ProtoException(e.toGrpcStatus().getCode().value(), e.getMessage());
+		} catch (Exception e) {
+			logger.error("CompleteSignInBinding failed", e);
+			throw new ProtoException(ProtoException.INTERNAL, "sign-in binding failed: " + e.getMessage(), e);
+		}
+	}
+
+	/**
+	 * The binding step's confirmation. Without {@code confirm} it names the two
+	 * identities and writes nothing. With it, the binding is spent (once, before
+	 * any write), the company subject is bound to the person the personal leg
+	 * resolves to (made with that link when it has none), or with
+	 * {@code skip_personal} to a new person with no personal link, and the
+	 * session is minted: the company proof, vouching the tenant only, and the
+	 * personal one, vouching {@code people}. A re-bind never makes a new person.
+	 */
+	private Kernel.CompleteSignInBindingResponse doCompleteSignInBinding(
+			Kernel.CompleteSignInBindingRequest request) throws StatusException {
+		String callerSub = verifiedCallerToken("CompleteSignInBinding").getSubject();
+		requireBrokerDelegate(callerSub, Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP);
+		requirePrincipalMap();
+		long nowMs = System.currentTimeMillis();
+		Kernel.SignInBinding binding;
+		boolean personal;
+		Kernel.CompleteSignInBindingResponse.Builder view;
+		synchronized (signInBindingLock) {
+			binding = principalMap.getSigninBindings(request.getTransactionId());
+			if (binding.getTransactionId().isEmpty() || binding.getExpiresAtMs() <= nowMs
+					|| !binding.getBroker().equals(callerSub)) {
+				throw new StatusException(Status.NOT_FOUND, "no sign-in binding is open for this transaction");
+			}
+			personal = !request.getSkipPersonal() && !binding.getPersonalIdpId().isEmpty();
+			String email = claimString(binding.getCompanyClaims(), "email");
+			view = Kernel.CompleteSignInBindingResponse.newBuilder()
+					.setTenantNamespace(binding.getTenantNamespace())
+					.setCompanyEmail(email == null ? "" : email);
+			if (personal) {
+				String personalEmail = claimString(binding.getPersonalClaims(), "email");
+				view.setPersonalIdpId(binding.getPersonalIdpId())
+						.setPersonalEmail(personalEmail == null ? "" : personalEmail)
+						.setPersonalHasAccount(!identityGraph.xidForLink(
+								binding.getPersonalIdpId(), binding.getPersonalSubject()).isEmpty());
+			}
+			if (!request.getConfirm()) {
+				return view.build();
+			}
+			if (!personal && !request.getSkipPersonal()) {
+				throw new StatusException(Status.FAILED_PRECONDITION,
+						"sign in with your personal account first, or choose to skip it");
+			}
+			if (!personal && binding.getRebind()) {
+				throw new StatusException(Status.FAILED_PRECONDITION,
+						"re-linking needs your personal account: it never makes a new account");
+			}
+			String spent = binding.getTransactionId();
+			signInBindingWrite(() -> principalMap.deleteSigninBindings(spent));
+		}
+		String tenant = binding.getTenantNamespace();
+		requireCompanyTenant(tenant);
+		IdentityGraph.BoundCompany bound = identityGraph.bindCompanySubject(tenant, binding.getCompanySubject(),
+				personal ? binding.getPersonalIdpId() : null, personal ? binding.getPersonalSubject() : null,
+				existing -> existing.getDisabledAtMs() == 0 && companyPerson(existing, nowMs) == null);
+
+		List<ProofSpec> proofs = new ArrayList<>();
+		proofs.add(new ProofSpec(COMPANY_IDP_PREFIX + tenant, binding.getCompanySubject(), List.of(tenant),
+				binding.getCompanyClaims(), false));
+		if (personal) {
+			proofs.add(new ProofSpec(binding.getPersonalIdpId(), binding.getPersonalSubject(),
+					List.of(PeopleTenant.NAMESPACE), binding.getPersonalClaims(), bound.created()));
+		}
+		Userentitlements.EntitlementEvalResult opaResult =
+				resolveEntitlementsViaOpa(binding.getCompanyClaims(), request.getTraceId());
+		Tokenrequest.TokenMintResponse tokens = mintSessionCredential(bound.person(), proofs, tenant,
+				request.getOfflineAccess(), request.getExp(), callerSub, opaResult);
+		return view.setTokens(tokens).build();
+	}
+
+	/** The company tenant a proof is for, or null when it is not a company proof. */
+	@Nullable
+	private static String companyTenantOf(SessionCredential.Proof proof) {
+		return proof.idpId().startsWith(COMPANY_IDP_PREFIX)
+				? proof.idpId().substring(COMPANY_IDP_PREFIX.length()) : null;
+	}
+
+	/**
+	 * The live person a company mapping resolves to, through the tenant's
+	 * pairwise identifier, following a merged person's redirect for
+	 * {@link #MERGE_REDIRECT_MS}; null when it fails closed: no mapping, a
+	 * disabled one, or a person kernel does not know or who may not sign in.
+	 */
+	@Nullable
+	private Kernel.Person companyPerson(Kernel.CompanyMapping mapping, long nowMs) {
+		if (mapping.getMappingKey().isEmpty() || mapping.getDisabledAtMs() != 0) {
+			return null;
+		}
+		Kernel.PairwiseIdRow row = identityGraph.pairwiseId(mapping.getPairwiseId());
+		if (row.getXid().isEmpty() || !row.getTenantNamespace().equals(mapping.getTenantNamespace())) {
+			return null;
+		}
+		Kernel.Person person = identityGraph.person(row.getXid());
+		for (int hops = 0; hops < 8 && !person.getMergedIntoXid().isEmpty(); hops++) {
+			if (nowMs - person.getMergedAtMs() > MERGE_REDIRECT_MS) {
+				return null;
+			}
+			person = identityGraph.person(person.getMergedIntoXid());
+		}
+		return isLive(person) ? person : null;
+	}
+
+	/**
+	 * The user an access token from {@code proof} names: the tenant's pairwise
+	 * identifier for a company proof (Jody's answer A), the person's XID
+	 * otherwise.
+	 */
+	private String accessSubject(TokenWrapper credential, SessionCredential.Proof proof) throws StatusException {
+		String tenant = companyTenantOf(proof);
+		if (tenant == null) {
+			return credential.getSubject();
+		}
+		String pairwiseId = identityGraph.companyMapping(tenant, proof.providerSubject()).getPairwiseId();
+		if (pairwiseId.isEmpty()) {
+			throw new StatusException(Status.PERMISSION_DENIED,
+					"no live proof vouches for " + tenant + ": sign in with that tenant's identity provider");
+		}
+		return SpiffeIds.userSubject(trustDomainReader.get(), pairwiseId);
+	}
+
+	/** A leg's claims as its proof keeps them: without the leg's single-use transaction. */
+	private static Struct proofClaims(Struct claims) {
+		return claims.toBuilder()
+				.removeFields(CLAIM_SIGNIN_TRANSACTION)
+				.removeFields(CLAIM_SIGNIN_LEG)
+				.build();
+	}
+
+	/** PERMISSION_DENIED unless {@code tenant} is a live company tenant: one kernel holds, not people. */
+	private void requireCompanyTenant(@Nullable String tenant) throws StatusException {
+		boolean known;
+		try {
+			known = tenant != null && configMap != null && !PeopleTenant.NAMESPACE.equals(tenant)
+					&& !configMap.getTenants(tenant).getName().isEmpty();
+		} catch (ProtoException e) {
+			throw new StatusException(Status.UNAVAILABLE, "tenant records unavailable: " + e.getMessage());
+		}
+		if (!known) {
+			throw new StatusException(Status.PERMISSION_DENIED, CLAIM_SIGNIN_TENANT + " names no company tenant");
+		}
+		refuseDeletedTenant(tenant);
+	}
+
+	private void requirePrincipalMap() throws StatusException {
+		if (principalMap == null) {
+			throw new StatusException(Status.UNAVAILABLE, "principal registry unavailable");
+		}
+	}
+
+	/** One write to the sign-in bindings; UNAVAILABLE when the registry refuses it. */
+	private static void signInBindingWrite(PrincipalWrite write) throws StatusException {
+		try {
+			write.run();
+		} catch (ProtoException e) {
+			throw new StatusException(Status.UNAVAILABLE, "sign-in bindings unavailable: " + e.getMessage());
+		}
+	}
+
+	@FunctionalInterface
+	private interface PrincipalWrite {
+		void run() throws ProtoException;
+	}
+
+	// ========================================================================
 	// The session credential (identity decision record 2026-10-25, step 2)
 	// ========================================================================
 
@@ -1092,19 +1452,36 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			String providerSubject, List<String> tenants, String firstTenant, Struct claims,
 			boolean first, Tokenrequest.MintUserTokenRequest request, String callerSub,
 			Userentitlements.EntitlementEvalResult opaResult) throws StatusException {
+		return mintSessionCredential(person,
+				List.of(new ProofSpec(idpId, providerSubject, tenants, claims, first)),
+				firstTenant, request.getOfflineAccess(), request.getExp(), callerSub, opaResult);
+	}
+
+	/** One proof a login (or a binding step) adds to the credential it mints. */
+	private record ProofSpec(String idpId, String providerSubject, List<String> tenants, Struct claims,
+			boolean first) {
+	}
+
+	/**
+	 * As above, for one or more proofs made together (the binding step's
+	 * company and personal legs). The first AT is minted from the first proof,
+	 * which vouches {@code firstTenant}.
+	 */
+	private Tokenrequest.TokenMintResponse mintSessionCredential(Kernel.Person person,
+			List<ProofSpec> specs, String firstTenant, boolean offline, long requestedExp, String callerSub,
+			Userentitlements.EntitlementEvalResult opaResult) throws StatusException {
 		Kernel.Delegate delegate = findDelegateBySubject(callerSub);
 		if (delegate == null) {
 			throw new StatusException(Status.INTERNAL, "delegate not found: " + callerSub);
 		}
 		long now = Instant.now().getEpochSecond();
-		boolean offline = request.getOfflineAccess();
 		// The proof lives as long as the login would have: the broker's requested
 		// exp, else the refresh (or offline) lifetime, under the same ceilings the
 		// legacy refresh token had. No tenant configures a max proof age yet.
 		long maxExp = now + (offline ? offlineTokenLifetimeSeconds : maxTokenLifetimeSeconds);
 		long exp;
-		if (request.getExp() > 0) {
-			exp = request.getExp();
+		if (requestedExp > 0) {
+			exp = requestedExp;
 			if (exp <= now) {
 				throw new StatusException(Status.INVALID_ARGUMENT,
 						"exp must be a future Unix timestamp, got " + exp + " (now is " + now + ")");
@@ -1116,9 +1493,14 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		} else {
 			exp = now + (offline ? offlineTokenLifetimeSeconds : refreshTokenLifetimeSeconds);
 		}
-		long authTime = claimLong(claims, "origin_auth_time", claimLong(claims, "origin_iat", now));
-		SessionCredential.Proof proof = new SessionCredential.Proof(
-				idpId, providerSubject, authTime, exp, tenants, claims, first);
+		List<SessionCredential.Proof> proofs = new ArrayList<>();
+		for (ProofSpec spec : specs) {
+			long authTime = claimLong(spec.claims(), "origin_auth_time",
+					claimLong(spec.claims(), "origin_iat", now));
+			proofs.add(new SessionCredential.Proof(spec.idpId(), spec.providerSubject(), authTime, exp,
+					spec.tenants(), spec.claims(), spec.first()));
+		}
+		SessionCredential.Proof proof = proofs.get(0);
 
 		ImmutableKey signingKey = keyRotator.reserve(KeyRotator.SigAlg.ED25519, exp);
 		if (signingKey == null) {
@@ -1126,13 +1508,14 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		}
 		TokenWrapper credential = signCredential(
 				SpiffeIds.userSubject(trustDomainReader.get(), person.getXid()), person.getGeneration(),
-				delegate.getName(), offline, List.of(proof), now, exp, signingKey);
+				delegate.getName(), offline, proofs, now, exp, signingKey);
 		long accessExp = Math.min(exp, now + accessTokenLifetimeSeconds);
 		TokenOuterClass.Token accessToken = accessTokenFromProof(
-				credential, proof, firstTenant, opaResult, now, accessExp, signingKey);
+				credential, proof, accessSubject(credential, proof), firstTenant, opaResult, now, accessExp,
+				signingKey);
 
 		logger.info("Mint: credential for xid={} vouching {} via {}, first AT in {}, exp={}, offline={}",
-				person.getXid(), tenants, idpId, firstTenant, exp, offline);
+				person.getXid(), proof.tenants(), proof.idpId(), firstTenant, exp, offline);
 		return Tokenrequest.TokenMintResponse.newBuilder()
 				.setRefreshToken(credential.getProto())
 				.setAccessToken(accessToken)
@@ -1280,12 +1663,12 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 * refresh token.
 	 */
 	private TokenOuterClass.Token accessTokenFromProof(TokenWrapper credential,
-			SessionCredential.Proof proof, String tenantNamespace,
+			SessionCredential.Proof proof, String subject, String tenantNamespace,
 			Userentitlements.EntitlementEvalResult opaResult, long now, long exp,
 			ImmutableKey signingKey) throws StatusException {
 		TokenWrapper accessToken = TokenWrapper.create()
 				.setIssuer(tokenIssuer)
-				.setSubject(credential.getSubject())
+				.setSubject(subject)
 				.setAudience(Kernel.getDescriptor().getPackage())
 				.setIssuedAt(now)
 				.setExpiration(exp)
@@ -1371,7 +1754,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			throw new StatusException(Status.UNAVAILABLE, "no active signing key");
 		}
 		TokenOuterClass.Token accessToken = accessTokenFromProof(
-				credential, proof, tenantNamespace, opaResult, now, exp, signingKey);
+				credential, proof, accessSubject(credential, proof), tenantNamespace, opaResult, now, exp,
+				signingKey);
 
 		logger.info("MintToken (session credential): xid={}, tenant={}, via={}, exp={}",
 				person.getXid(), tenantNamespace, proof.idpId(), exp);
@@ -1428,8 +1812,18 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		return null;
 	}
 
-	/** The record's first read: the proof's link still resolves to this person. */
+	/**
+	 * The record's first read: the proof's link still resolves to this person.
+	 * A company proof's resolves through its tenant's company mapping, so a
+	 * mapping the tenant disabled reaches the session here (kernel#26).
+	 */
 	private boolean linkStillMapsTo(SessionCredential.Proof proof, String xid) {
+		String tenant = companyTenantOf(proof);
+		if (tenant != null) {
+			Kernel.Person person = companyPerson(
+					identityGraph.companyMapping(tenant, proof.providerSubject()), System.currentTimeMillis());
+			return person != null && xid.equals(person.getXid());
+		}
 		return xid.equals(identityGraph.xidForLink(proof.idpId(), proof.providerSubject()));
 	}
 

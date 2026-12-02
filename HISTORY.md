@@ -64,3 +64,6 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-11-29 looper issue Pinned images behind their lines: relock (tacplus.lock: tacplus 2.6.16 → 2.6.17, and 1 more) (#86)
 - 2026-12-01 looper release v0.2.0 (https://github.com/tacplus-dev/kernel/releases/tag/v0.2.0)
 - 2026-12-01 looper release v0.2.2 (https://github.com/tacplus-dev/kernel/releases/tag/v0.2.2)
+- 2026-12-01 looper issue The release build of release/0.1 is red at fa966c9 (#89)
+- 2026-12-01 looper issue The release build of release/0.1 is red at fa966c9 (#94)
+- 2026-12-01 looper issue Trace propagation: the Kubernetes TokenReview call MintServiceToken causes has no // trace: unrelated marker (#96)

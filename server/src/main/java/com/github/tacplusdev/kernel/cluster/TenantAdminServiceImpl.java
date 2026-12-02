@@ -91,10 +91,23 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         List<String> purge(String tenantNamespace) throws ProtoException;
     }
 
+    /**
+     * Records the tids kernel has tombstoned in the fleet's
+     * {@code tenantdeletion.TenantDeletions} ({@link TenantIds#recordDeletions},
+     * kernel#75), so a product service deletes what it holds for the tenant.
+     * Runs after the tid is tombstoned; it is idempotent, and a failure of it
+     * fails no deletion.
+     */
+    @FunctionalInterface
+    interface DeletionRecord {
+        void record() throws ProtoException;
+    }
+
     private final ConfigMap configMap;
     private final Supplier<String> trustDomainReader;
     private final Runnable writeIdentitySnapshot;
     private final DeletedTenantPurge deletedTenantPurge;
+    private final DeletionRecord deletionRecord;
 
     /**
      * @param configMap              kernel ConfigState accessor (tenants / tenant_configs / project_configs)
@@ -116,10 +129,23 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
             Supplier<String> trustDomainReader,
             Runnable writeIdentitySnapshot,
             DeletedTenantPurge deletedTenantPurge) {
+        this(configMap, trustDomainReader, writeIdentitySnapshot, deletedTenantPurge, () -> { });
+    }
+
+    /**
+     * @param deletionRecord         records a deleted tenant's tid for the fleet; see {@link DeletionRecord}
+     */
+    public TenantAdminServiceImpl(
+            ConfigMap configMap,
+            Supplier<String> trustDomainReader,
+            Runnable writeIdentitySnapshot,
+            DeletedTenantPurge deletedTenantPurge,
+            DeletionRecord deletionRecord) {
         this.configMap = configMap;
         this.trustDomainReader = trustDomainReader;
         this.writeIdentitySnapshot = writeIdentitySnapshot != null ? writeIdentitySnapshot : () -> {};
         this.deletedTenantPurge = deletedTenantPurge;
+        this.deletionRecord = deletionRecord;
         logger.info("TenantAdminServiceImpl initialised");
     }
 
@@ -208,6 +234,14 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         // tid is tombstoned, not freed: it is never issued again.
         if (!tenant.getTid().isEmpty()) {
             TenantIds.tombstone(configMap, tenant.getTid());
+            // The deletion goes on if the record fails: the tombstone is its
+            // source of truth, and the next DeleteTenant or start records it.
+            try {
+                deletionRecord.record();
+            } catch (RuntimeException e) {
+                logger.error("DeleteTenant ns={}: tid {} not yet recorded in tenantdeletion.TenantDeletions: {}",
+                        ns, tenant.getTid(), e.getMessage());
+            }
         }
         configMap.deleteTenants(ns);
         configMap.deleteTenantConfigs(ns);

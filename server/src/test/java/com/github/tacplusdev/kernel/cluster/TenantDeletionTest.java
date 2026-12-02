@@ -13,11 +13,13 @@ import com.github.tacplusdev.kernel.model.types.generated.services.Services;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
+import com.github.tacplusdev.kernel.model.types.sys.tenantdeletion.Tenantdeletion;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.model.types.vservices.userentitlements.Userentitlements;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
+import com.github.tacplusdev.kernel.tacplusbackend.sys.tenantdeletion.TenantDeletionsMap;
 import com.google.protobuf.Struct;
 import com.google.protobuf.Value;
 import io.grpc.CallOptions;
@@ -78,6 +80,8 @@ class TenantDeletionTest {
 	private ConfigMap configMap;
 	private PrincipalMap principalMap;
 	private WorkloadMap workloadMap;
+	/** The fleet's record of deleted tenants, as kernel serves it (kernel#75). */
+	private TenantDeletionsMap deletions;
 	private IdentityServiceImpl svc;
 	private TenantAdminServiceImpl admin;
 	/** Each tenant's tid as created, kept past its deletion: what its service subjects name. */
@@ -135,8 +139,9 @@ class TenantDeletionTest {
 						ACME_K8S_NS, SERVICE_NAME, List.of(KERNEL_AUDIENCE))),
 				KERNEL_AUDIENCE,
 				null);           // webauthnRelyingParty (fail closed)
+		deletions = new TenantDeletionsMap(new InMemoryManager());
 		admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { },
-				svc::purgeDeletedTenant);
+				svc::purgeDeletedTenant, () -> TenantIds.recordDeletions(configMap, deletions));
 		TestTenants.create(admin, configMap, ACME_NS);
 		TestTenants.create(admin, configMap, BETA_NS);
 		tids.put(ACME_NS, configMap.getTenants(ACME_NS).getTid());
@@ -322,6 +327,114 @@ class TenantDeletionTest {
 		assertDeleted(this::tenantIdpLogin);
 	}
 
+	/**
+	 * DeleteTenant records the deleted tid in the fleet's
+	 * tenantdeletion.TenantDeletions (kernel#75): the tid and the tombstone's
+	 * time, nothing of the tenant's name, and nothing for a tenant that lives.
+	 */
+	@Test
+	void deleteTenantRecordsItsTidForTheFleet() throws Exception {
+		assertEquals(List.of(), deletions.proto().getDeletedList(), "no tenant is deleted yet");
+
+		deleteAcme();
+
+		Kernel.TenantIdRow tombstone = configMap.getTenantIds(tids.get(ACME_NS));
+		assertEquals(List.of(Tenantdeletion.TenantDeletion.newBuilder()
+				.setTid(tids.get(ACME_NS))
+				.setDeletedAtMs(tombstone.getTombstonedAtMs())
+				.build()), deletions.proto().getDeletedList());
+		assertNotEquals(0, tombstone.getTombstonedAtMs());
+		assertTrue(deletions.getDeleted(tids.get(BETA_NS)).getTid().isEmpty(), "beta lives");
+	}
+
+	/**
+	 * The record keeps nothing of its own: a kernel that starts with it empty
+	 * writes every tombstoned tid again, the same rows, and a second pass
+	 * writes nothing.
+	 */
+	@Test
+	void aStartRebuildsTheRecordFromTheTombstones() throws Exception {
+		deleteAcme();
+		admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(BETA_NS).build());
+		List<Tenantdeletion.TenantDeletion> recorded = sorted(deletions.proto().getDeletedList());
+		assertEquals(2, recorded.size());
+
+		TenantDeletionsMap restarted = new TenantDeletionsMap(new InMemoryManager());
+
+		assertEquals(2, TenantIds.recordDeletions(configMap, restarted));
+		assertEquals(recorded, sorted(restarted.proto().getDeletedList()));
+		assertEquals(0, TenantIds.recordDeletions(configMap, restarted), "writing them again changes nothing");
+	}
+
+	/**
+	 * A row is never removed: a tid is never reused, so a tenant created again
+	 * under the deleted one's name, and other deletions, leave it as it was.
+	 */
+	@Test
+	void nothingRemovesARow() throws Exception {
+		deleteAcme();
+		Tenantdeletion.TenantDeletion row = deletions.getDeleted(tids.get(ACME_NS));
+
+		Kernel.Tenant again = TestTenants.create(admin, configMap, ACME_NS);
+		admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(BETA_NS).build());
+		TenantIds.recordDeletions(configMap, deletions);
+
+		assertEquals(row, deletions.getDeleted(tids.get(ACME_NS)));
+		assertTrue(deletions.getDeleted(again.getTid()).getTid().isEmpty(), "the new acme lives");
+		assertEquals(2, deletions.proto().getDeletedCount());
+	}
+
+	/**
+	 * Every tombstone is recorded, the loser of a boot backfill race too: no
+	 * token ever carried its tid, so a product finds nothing of it to delete.
+	 */
+	@Test
+	void everyTombstonedTidIsRecorded() throws Exception {
+		String loser = TenantIds.mint(configMap, ACME_NS);
+		TenantIds.tombstone(configMap, loser);
+
+		assertEquals(1, TenantIds.recordDeletions(configMap, deletions));
+
+		assertEquals(loser, deletions.getDeleted(loser).getTid());
+	}
+
+	/**
+	 * The tenant registry dropping a tenant's entry deletes no tenant (its
+	 * record and its data stay), so nothing is recorded.
+	 */
+	@Test
+	void aRegistryRemovalRecordsNothing() throws Exception {
+		TenantRegistry registry = new TenantRegistry(configMap, () -> { });
+		registry.apply(Kernel.TenantRegistryEntry.newBuilder()
+				.setTid(tids.get(ACME_NS))
+				.setName("acme")
+				.setKubernetesNamespace(ACME_K8S_NS)
+				.setVersion(1)
+				.build());
+
+		assertTrue(registry.remove(tids.get(ACME_NS)));
+		TenantIds.recordDeletions(configMap, deletions);
+
+		assertEquals(0, deletions.proto().getDeletedCount());
+	}
+
+	/**
+	 * A record that fails fails no deletion: the tombstone is the source of
+	 * truth, and the next DeleteTenant or start records the tid.
+	 */
+	@Test
+	void aFailedRecordFailsNoDeletion() throws Exception {
+		admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { },
+				svc::purgeDeletedTenant, () -> {
+					throw new ProtoException(ProtoException.INTERNAL, "the record is unreachable");
+				});
+
+		deleteAcme();
+
+		assertNotEquals(0, configMap.getTenantIds(tids.get(ACME_NS)).getTombstonedAtMs());
+		assertEquals(1, TenantIds.recordDeletions(configMap, deletions), "the next pass records it");
+	}
+
 	// ------------------------------------------------------------------
 	// Harness
 	// ------------------------------------------------------------------
@@ -329,6 +442,12 @@ class TenantDeletionTest {
 	private void deleteAcme() throws Exception {
 		admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(ACME_NS).build());
 		assertTrue(configMap.getTenants(ACME_NS).getName().isEmpty());
+	}
+
+	private static List<Tenantdeletion.TenantDeletion> sorted(List<Tenantdeletion.TenantDeletion> rows) {
+		List<Tenantdeletion.TenantDeletion> out = new ArrayList<>(rows);
+		out.sort(java.util.Comparator.comparing(Tenantdeletion.TenantDeletion::getTid));
+		return out;
 	}
 
 	/** Refused because the tenant was deleted, and saying so. */

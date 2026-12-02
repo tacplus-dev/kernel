@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.github.tacplusdev.kernel.codegen.InfraStatePolicies;
 import com.github.tacplusdev.kernel.codegen.model.AccessPolicy;
 import com.github.tacplusdev.kernel.codegen.model.BackendServiceInfo;
 import com.github.tacplusdev.kernel.codegen.model.FieldDescriptor;
@@ -565,13 +566,18 @@ public class BackendServiceServerGenerator {
 	 * root holds state that is the same for every namespace — service discovery
 	 * ({@code kernel.ServiceHealth}) and the shared runtime config
 	 * ({@code grpcconfig.ServiceConfigState}) — so a tenant-owned caller must read
-	 * its system entries, not an empty chroot.
+	 * its system entries, not an empty chroot. So is a root
+	 * {@link InfraStatePolicies#readsSystemEntries} names, for the callers its
+	 * policy grants.
 	 */
 	private static boolean fleetWideRead(BackendServiceInfo svc, GeneratorContext ctx) {
 		if (isServiceConfigRoot(svc)) {
 			return true;
 		}
 		String key = graphKey(svc, ctx);
+		if (InfraStatePolicies.readsSystemEntries(key)) {
+			return true;
+		}
 		for (AccessPolicy policy : ctx.getSecurityPolicies()) {
 			if (key.equals(policy.graphKey())) {
 				return grantsEveryService(policy.rw()) || grantsEveryService(policy.ro());

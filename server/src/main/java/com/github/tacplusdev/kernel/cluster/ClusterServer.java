@@ -680,6 +680,14 @@ public class ClusterServer {
 			} catch (Exception e) {
 				logger.warn("Failed to backfill tenant ids: {}", e.getMessage());
 			}
+			// The fleet's record of deleted tenants keeps nothing of its own:
+			// every start writes each tombstoned tid into it again (kernel#75).
+			try {
+				int recorded = TenantIds.recordDeletions(kernelConfigMap, backendServers.sys().getTenantDeletionsMap());
+				logger.info("Recorded {} deleted tenant tid(s) in tenantdeletion.TenantDeletions", recorded);
+			} catch (Exception e) {
+				logger.error("Failed to record deleted tenants' tids: {}", e.getMessage());
+			}
 			// A backstop for kernel#31: a tenant name with a tid's shape is now
 			// refused, so one found here predates the guard. It is reported,
 			// not changed.
@@ -1007,10 +1015,13 @@ public class ClusterServer {
 			// check (target_namespace_field) declaratively per the generated
 			// wrapper. Mutating writes trigger a fresh disk snapshot.
 			// DeleteTenant removes the rest of what kernel holds for the tenant
-			// (memberships, grants, localities) through the identity service.
+			// (memberships, grants, localities) through the identity service, and
+			// records its tid in the fleet's tenantdeletion.TenantDeletions.
+			var tenantDeletionsMap = backendServers.sys().getTenantDeletionsMap();
 			var tenantAdminImpl = new TenantAdminServiceImpl(
 					kernelConfigMap, () -> spiffeTrustDomain, this::saveIdentitySnapshot,
-					identityService::purgeDeletedTenant);
+					identityService::purgeDeletedTenant,
+					() -> TenantIds.recordDeletions(kernelConfigMap, tenantDeletionsMap));
 			var tenantAdminWrapper = new TenantAdmin(tenantAdminImpl, kernelAuthorizer);
 			serverBuilder.addService(tenantAdminWrapper);
 			logger.info("TenantAdminService registered on gRPC server");

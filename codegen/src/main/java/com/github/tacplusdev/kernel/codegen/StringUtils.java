@@ -33,6 +33,30 @@ public final class StringUtils {
         return sb.toString();
     }
 
+    /**
+     * The name protoc's Java generator gives a field's accessors after
+     * get/set/has: "expires_at_ms" → "ExpiresAtMs", "k8s_token_file" → "K8STokenFile".
+     * Unlike {@link #toPascalCase} it capitalizes a letter that follows a digit,
+     * as protoc does, so generated code calls the accessor that exists.
+     */
+    public static String toProtoAccessorName(String field) {
+        StringBuilder sb = new StringBuilder();
+        boolean upper = true;
+        for (int i = 0; i < field.length(); i++) {
+            char c = field.charAt(i);
+            if (c == '_') {
+                upper = true;
+            } else if (Character.isDigit(c)) {
+                sb.append(c);
+                upper = true;
+            } else {
+                sb.append(upper ? Character.toUpperCase(c) : c);
+                upper = false;
+            }
+        }
+        return sb.toString();
+    }
+
     /** Converts PascalCase to lowerCamelCase, or snake_case/kebab-case to lowerCamelCase */
     public static String toLowerCamelCase(String s) {
         if (s.isEmpty()) return s;

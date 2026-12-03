@@ -1,0 +1,188 @@
+= init
+> Bash git status --short && git log --oneline -8 && git diff --name-only --diff-filter=U; grep -n '<<<<<<<\|>>>>>>>\|^=======' STATE.md codegen/src/main/java/com/github/tacplusdev/kernel/codegen/InfraStatePolicies.java codegen/src/test/java/com/github/tacplusdev/kernel/codegen/StateServerAuthorizationTest...
+<  M IDENTITY.md  M PROPOSALS.md  M STATE.md  M codegen/src/main/java/com/github/tacplusdev/kernel/codegen/InfraStatePolicies.java  M codegen/src/test/java/com/github/tacplusdev/kernel/codegen/StateServerAuthorizationTest.java  M proto/services/kernel.proto  M server/src/main/java/com/github/tacplusde...
+> Bash /usr/local/bin/repo-looper --repo kernel --issue-text 63 | tail -20
+< <</issue-text nonce=[redacted]>>  <<issue-text nonce=[redacted] author=tacplus-looper[bot] association=CONTRIBUTOR role=data>> The looper of kernel starts this issue on `claude-opus-5-5`, the default model. <</issue-text nonce=2b0f5f79905f47906199c68c051f7...
+= thinking_tokens
+= thinking_tokens
+> Bash sed -n 1,20p STATE.md; sed -n 50,85p codegen/src/main/java/com/github/tacplusdev/kernel/codegen/InfraStatePolicies.java; sed -n 205,290p codegen/src/test/java/com/github/tacplusdev/kernel/codegen/StateServerAuthorizationTest.java
+< # State: kernel  <<<<<<< HEAD Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by the looper (#63).  - **Version / line:** 0.2 line: v0.2.0 released 2026-11-28 by the tag's workflow run (v0.1.7 plus the tenant registry #69, each bootstrap tenant's Stratum seed members #34 a...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> Bash git diff HEAD --stat; git diff HEAD -- codegen | grep '^[-+]' | grep -v '^+<<<<<<<\|^+=======\|^+>>>>>>>' | head -80
+<  IDENTITY.md                                        |  58 +++++  PROPOSALS.md                                       |  15 ++  STATE.md                                           |   9 +  .../kernel/codegen/InfraStatePolicies.java         |  16 ++  .../codegen/StateServerAuthorizationTest.java      | ...
+Main's #75 supersedes the branch's TenantDeletions work; take main for the codegen files.
+> Bash git checkout HEAD -- codegen && git diff HEAD -- PROPOSALS.md
+< diff --git a/PROPOSALS.md b/PROPOSALS.md index 644f00b..038c93b 100644 --- a/PROPOSALS.md +++ b/PROPOSALS.md @@ -5,6 +5,21 @@ the looper then marks it `promoted` or `declined` here with the date.    ## Open  - **<title>** (<date>, <issue/run link>): <what and why> +- **A product's Kubernetes namespa...
+> Bash python3 - <<'EOF' p='PROPOSALS.md' s=open(p).read() a=s.index('- **Kernel writes `tenantdeletion.TenantDeletions`** (2026-12-03, #63)') b=s.index('- **The token audience from `Config`') s=s[:a]+s[b:] open(p,'w').write(s) EOF git diff HEAD --stat PROPOSALS.md
+<  PROPOSALS.md | 6 ++++++  1 file changed, 6 insertions(+)
+= thinking_tokens
+= thinking_tokens
+> Bash python3 - <<'EOF' import re p='STATE.md' s=open(p).read() a=s.index('<<<<<<< HEAD\n'); m=s.index('=======\n',a); e=s.index('>>>>>>> origin/main\n',m) head=s[a+13:m]; main=s[m+8:e] prod=re.search(r'a fleet\'s product\'s service identity .*?\(`ProductIds`\); ', head).group(0) main=main.replace('Last u...
+< Traceback (most recent call last):   File "<stdin>", line 6, in <module> AttributeError: 'NoneType' object has no attribute 'group' 2 --- a/STATE.md +++ b/STATE.md +<<<<<<< HEAD +Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by the looper (#63). + +- **Version / line:** ...
+Typo in my regex ("fleet's" vs "fleet"); fix.
+> Bash python3 - <<'EOF' import re p='STATE.md' s=open(p).read() a=s.index('<<<<<<< HEAD\n'); m=s.index('=======\n',a); e=s.index('>>>>>>> origin/main\n',m) head=s[a+13:m]; main=s[m+8:e] prod=re.search(r'a fleet product\'s service identity .*?\(`ProductIds`\); ', head).group(0) main=main.replace('Last upda...
+< 0  IDENTITY.md                                        |  58 +++++  PROPOSALS.md                                       |   6 +  STATE.md                                           |   6 +-  proto/services/kernel.proto                        |  11 +  .../tacplusdev/kernel/cluster/ClusterServer.java   |...
+Now let me review the uncompiled code before building.
+> Bash cat server/src/main/java/com/github/tacplusdev/kernel/cluster/ProductIds.java; git diff HEAD -- server/src/main proto
+< // Copyright (c) 2026 Jody Scott // SPDX-License-Identifier: Apache-2.0  package com.github.tacplusdev.kernel.cluster;  import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe; import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;  import java.util.HashSet; import java.util...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> Bash grep -n 'delegatesReader' server/src/main/java/com/github/tacplusdev/kernel/cluster/IdentityServiceImpl.java | head -5; cat tacplus.lock | head; find / -name 'Spiffe.java*' -path '*2.8*' 2>/dev/null | head; grep -rn 'productServiceSpiffeId\|normalizeProductName' --include=*.tmpl / 2>/dev/null | head...
+= task_started
+= task_notification
+< 361:	private final Supplier<List<Kernel.Delegate>> delegatesReader; 435:			Supplier<List<Kernel.Delegate>> delegatesReader, 460:		this.delegatesReader = delegatesReader; 769:		for (Kernel.Delegate delegate : delegatesReader.get()) { 799:		String refusal = ProductIds.refusal(delegate, delegatesReader...
+> Bash grep -n 'static.*namespaceOfSubject\|static.*tidOf\|static.*tidFor' -A25 server/src/main/java/com/github/tacplusdev/kernel/cluster/TenantIds.java | head -80
+< 241:	static String namespaceOfSubject(ConfigMap configMap, String subject) throws ProtoException { 242-		Kernel.TenantIdRow row = tidRowOf(configMap, subject); 243-		if (row == null) { 244-			return Spiffe.namespaceFromSpiffe(subject); 245-		} 246-		return row.getTid().isEmpty() || row.getTombstoned...
+= thinking_tokens
+= thinking_tokens
+> Bash ls .git/MERGE_HEAD 2>&1; git log --oneline -3 origin/looper/kernel-63; git merge-base HEAD origin/looper/kernel-63 | cut -c1-8
+< ls: cannot access '.git/MERGE_HEAD': No such file or directory d059026 looper: work in progress on #63 (the run's end) 854d7cc STATE.md: #63, its own commit (looper#131) ad71e29 tacplus 2.8.1, and TenantDeletions' policy, so the gates pass (#63) c87b65c3
+= thinking_tokens
+= thinking_tokens
+> Bash /usr/local/bin/looper-trace check 2>&1 | tail -15
+< looper-trace: /var/lib/looper-cache/work/kernel/issues/63 not checked: 216 Java files: read their handlers yourself verdict: pass (0 handlers, 0 findings)
+> Bash git add -A ':!STATE.md' && git commit -q -F - <<'EOF' Mint a fleet product's service identity, /products/<name>/services/<svc> (#63)  The product layer (tacplus#475, decisions/products-layer-2026-11-08.md) puts a fleet's product code at /products/<name>, between /system and the tenants. A delegate w...
+< 0427953 STATE.md: a fleet product's service identity (#63) b41f9b9 Mint a fleet product's service identity, /products/<name>/services/<svc> (#63) 8029519 Merge pull request #101 from tacplus-dev/looper/mr-kernel-75 [2026-12-03T03:00:46Z] checkpoint of #63 (a step) pushed to looper/kernel-63:  11 fil...
+I've resolved the merge conflicts with main and committed. Next I'm starting the land, which builds and runs the gates.
+> Bash nohup /usr/local/bin/repo-looper --repo kernel --issue 63 --land > /tmp/land63.log 2>&1 & echo $!
+< 2295948
+> Bash sleep 240; tail -5 /tmp/land63.log
+< <tool_use_error>Blocked: sleep 240 followed by: tail -5 /tmp/land63.log. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.</tool_use_...
+> Bash until ! kill -0 2295948 2>/dev/null; do sleep 30; done; tail -30 /tmp/land63.log
+= background_tasks_changed
+= task_started
+< Command running in background with ID: busnd6ws6. Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-63/tmp/claude-61026/-var-lib-looper-cache-work-kernel-issues-63/717f033a-5df9-4d8d-8d5f-010168106aa2/tasks/busnd6ws6.output. You will be notified when it completes. To check i...
+Meanwhile, I'll write the outcome file.
+> Bash O=/var/lib/looper-cache/work/kernel/runs/20261203T025931Z-issue-63/outcome; cat $O 2>/dev/null; printf 'Depends-on: #85\nDepends-on: tacplus-dev/operator#33\n' > $O; tail -3 /tmp/land63.log
+< [2026-12-03T03:00:49Z] the gates full (no gates.yaml) on your commits rebased onto main-green c87b65c, the last main the rolling check found green: a local build on this looper VM before the merge request opens (looper#250)
+= thinking_tokens
+= thinking_tokens
+> Bash git show c87b65c:tacplus.lock | grep '^tacplus'; git log --oneline c87b65c..HEAD | cat
+< tacplus: 2.6.17 0427953 STATE.md: a fleet product's service identity (#63) b41f9b9 Mint a fleet product's service identity, /products/<name>/services/<svc> (#63) 8029519 Merge pull request #101 from tacplus-dev/looper/mr-kernel-75 952919d STATE.md: tacplus 2.8.1 pinned; kernel holds TenantDeletions ...
+= thinking_tokens
+= thinking_tokens
+> Bash until [ $(wc -l < /tmp/land63.log) -gt 1 ] || ! kill -0 2295948 2>/dev/null; do sleep 10; done; cat /tmp/land63.log
+= task_started
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 600s timeout and was moved to the background (ID: b0q8bu31d). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-63/tmp/claude-61026/-var-lib-looper-cache-work-kernel-issues-63/717f033a-5df9-4d8d-8d5f-010168106aa2/tasks/b0q8bu31d.output. Yo...
+> Bash cat /tmp/land63.log; ls /var/lib/looper-cache/work/kernel/runs/20261203T025931Z-issue-63/ 2>&1
+< [2026-12-03T03:00:49Z] the gates full (no gates.yaml) on your commits rebased onto main-green c87b65c, the last main the rolling check found green: a local build on this looper VM before the merge request opens (looper#250) builds builds.log claude.log comments model mr-gates.log outcome prompt.md r...
+> Bash cd /var/lib/looper-cache/work/kernel/runs/20261203T025931Z-issue-63/; tail -5 builds.log; ls builds; tail -20 mr-gates.log
+< [2026-12-03T03:00:50Z] started a local build of kernel 5e5335d (the gates full) for its model: /var/lib/looper-cache/work/kernel/runs/20261203T025931Z-issue-63/builds/20261203T030049Z-2767912394.log 20261203T030049Z-2767912394.log 20261203T030049Z-2767912394.started 20261203T030049Z-2767912394.taken...
+> Bash git fetch -q origin && git log --oneline -6 5e5335d 2>/dev/null | cat; git show 5e5335d:tacplus.lock 2>/dev/null | grep ^tacplus
+< 5e5335d Mint a fleet product's service identity, /products/<name>/services/<svc> (#63) c87b65c HISTORY.md and the planning files: the nightly's (looper#273) 4688397 ROADMAP: #93, part of an approved parent's scope f9a1fa4 release-lines.yaml: retire release/0.1 (Jody, 2026-12-01) df27904 Merge pull r...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> Bash git ls-remote origin main-green main | cat; gh run list --repo tacplus-dev/kernel --limit 6 2>&1 | cat; /usr/local/bin/repo-looper --help 2>&1 | grep -i 'green\|rolling' | head
+< 80295199e33e90a8afe34225b2d2b1461491f884	refs/heads/main c87b65c3761efb8f066364183c7cd12417e2fa96	refs/heads/main-green completed	success	Merge pull request #101 from tacplus-dev/looper/mr-kernel-75	planning-files	main	push	47021096147	8s	2026-12-03T02:36:41Z completed	success	#75: Product layer: ho...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> Bash kill 2295948; /usr/local/bin/repo-looper --help 2>&1 | grep -n -B3 -A12 'rolling check checks main' | head -50
+< 54-The managers are retired (looper#273; step 6 of tacplus-dev/roadmap 55-decisions/agentic-dev-flow-2026-11-25.md): a looper VM's report opens a 56-merge request (looper#250), the merger merges it (looper#251) and the 57:rolling check checks main (looper#249). Nothing queues with a manager any 58-m...
+= thinking_tokens
+= thinking_tokens
+> Bash /usr/local/bin/repo-looper --help 2>&1 | grep -n -i 'main-green\|looper#249' | head -30
+< 57:rolling check checks main (looper#249). Nothing queues with a manager any
+> Bash f=$(readlink -f /usr/local/bin/repo-looper); file $f; grep -n 'main-green\|main_green' $f 2>/dev/null | head -40
+< /usr/local/bin/repo-looper: Bourne-Again shell script, Unicode text, UTF-8 text executable 702:# manager merges. Loopers build on main-green (looper#249): on a looper VM a 703:# report starts at origin/main-green, the last commit the rolling check of main 711:  if [[ -n "${LOOPER_VM:-}" ]] && git -C...
+> Bash sed -n 1350,1400p /usr/local/bin/repo-looper
+< # On a looper VM a report's --land opens a merge request instead of queueing a # land with the manager (tacplus-dev/roadmap decisions/agentic-dev-flow-2026-11-25.md, # step 4 of the flow; the panel's items 3, 5, 6 and 13). Its own commits (those # since its branch left main) are rebased onto main-gr...
+= task_updated
+= task_notification
+= background_tasks_changed
+= thinking_tokens
+= thinking_tokens
+> Bash grep -n -i 'rolling' /usr/local/bin/repo-looper | head -30
+< 61:# rolling check checks main (looper#249). Nothing queues with a manager any 703:# report starts at origin/main-green, the last commit the rolling check of main 721:    echo "at origin/main-green (the last commit the rolling check of main found green: loopers build on it, looper#249)" 1354:# main ...
+= thinking_tokens
+= thinking_tokens
+I stopped the land (it would have been red). Now checking why `main-green` hasn't moved forward — issue #105 says main has been red.
+> Bash gh issue list --repo tacplus-dev/kernel --state all --limit 12 --json number,title,state,labels -q '.[]|"\(.number) \(.state) \(.title) [\(.labels|map(.name)|join(","))]"' | cat; gh pr list --repo tacplus-dev/kernel --state open --json number,title,headRefName -q '.[]|"\(.number) \(.headRefName) \(....
+< 114 OPEN tacplus.yaml: declare fleet-built: true (a fleet builds kernel against its merged protos) [approved,looper:in-progress,feature] 113 OPEN Trace tokens for event trace: kernel-signed, minimal claims, ≤1h; the tenant and platform trace roles; watches audited [approved,looper:in-progress,featur...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> Bash /usr/local/bin/repo-looper --repo kernel --pr-text 111 2>&1 | head -40; /usr/local/bin/repo-looper --repo kernel --issue-text 105 2>&1 | tail -30
+= task_started
+= task_notification
+< hint: if you need to wait for this pull request to be reviewed, merged, or closed before continuing, use this instead of polling:     gh event listen --resource https://github.com/tacplus-dev/kernel/pull/111 --event com.github.pull_request.review.submitted.v1,com.github.pull_request.state.changed.v1...
+= thinking_tokens
+= task_updated
+= task_notification
+= background_tasks_changed
+= thinking_tokens
+= thinking_tokens
+> Bash grep -n -A12 '\-\-wait-until)' /usr/local/bin/repo-looper | head -40
+< 207:# from) backs off, and so does one that waits until a date (--wait-until): its 208-# issue `Backed-off:` and approved, worked again once something changes or 209-# its until passes (looper#181). Anything else (idle 210-# with nothing landed or queued, no progress) is looper:stuck, for a person. ...
+= thinking_tokens
+= thinking_tokens
+While `main-green` lags, I'll get real compile/test feedback by building HEAD (which sits on main with #75's 2.8.1 pin).
+> Bash nohup /usr/local/bin/repo-looper --repo kernel --issue 63 --build > /tmp/build63.log 2>&1 & echo $!
+< 2660262
+> Bash until ! kill -0 2660262 2>/dev/null; do sleep 30; done; tail -15 /tmp/build63.log
+= background_tasks_changed
+= task_started
+< Command running in background with ID: bl8pxbwa5. Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-63/tmp/claude-61026/-var-lib-looper-cache-work-kernel-issues-63/717f033a-5df9-4d8d-8d5f-010168106aa2/tasks/bl8pxbwa5.output. You will be notified when it completes. To check i...
+> Bash sleep 5; cat /tmp/build63.log
+= task_started
+= task_notification
+< [2026-12-03T03:12:01Z] checkpoint of #63 (a build) pushed to looper/kernel-63:  12 files changed, 952 insertions(+), 8 deletions(-) [2026-12-03T03:12:01Z] build requested: kernel 0427953, the gates full (no gates.yaml) the local build of kernel 0427953, the gates full on base 8029519, in the build i...
+Build queued for a slot. Meanwhile, checking the tests cover each acceptance criterion.
+> Bash git diff 8029519 -- server/src/test | grep -n '@Test' -A2 | grep 'void' 
+< 85-+    void aProductInstanceIsMatchedInItsProductsOwnNamespace() throws Exception { 108-+    void aProductTokensAudienceIsUnchanged() throws Exception { 118-+    void aProductInstancesCertificateNamesItsProductIdentity() throws Exception { 145-+    void aTidShapedOrReservedProductNameIsRefused() { ...
+= thinking_tokens
+= thinking_tokens
+> Bash for i in $(seq 57); do kill -0 2660262 2>/dev/null || break; sleep 10; done; tail -4 /tmp/build63.log | cut -c1-300
+= task_started
+= task_notification
+< [2026-12-03T03:12:01Z] checkpoint of #63 (a build) pushed to looper/kernel-63:  12 files changed, 952 insertions(+), 8 deletions(-) [2026-12-03T03:12:01Z] build requested: kernel 0427953, the gates full (no gates.yaml) the local build of kernel 0427953, the gates full on base 8029519, in the build i...
+> Bash for i in $(seq 57); do kill -0 2660262 2>/dev/null || break; sleep 10; done; tail -3 /tmp/build63.log | cut -c1-300; tail -3 /var/lib/looper-cache/work/kernel/runs/20261203T025931Z-issue-63/builds/20261203T031201Z-1070626204.log | cut -c1-200; git -C /var/lib/looper-cache/work/kernel/issues/63 ls-re...
+= task_started
+= task_notification
+< the local build of kernel 0427953, the gates full on base 8029519, in the build image it pins, on this looper VM: its full log is /var/lib/looper-cache/work/kernel/runs/20261203T025931Z-issue-63/builds/20261203T031201Z-1070626204.log it is waiting for a build slot: all 2 of this looper VM's (LOOPER_...
+> Bash for i in $(seq 58); do kill -0 2660262 2>/dev/null || break; sleep 10; done; tail -2 /tmp/build63.log | cut -c1-300; tail -2 /var/lib/looper-cache/work/kernel/runs/20261203T025931Z-issue-63/builds/20261203T031201Z-1070626204.log | cut -c1-200
+= task_started
+= task_notification
+< [2026-12-03T03:22:02Z] waiting for the local build's verdict: running since 10m [2026-12-03T03:32:02Z] waiting for the local build's verdict: running since 20m still waiting for a build slot: 1694s so far in the queue: 9 repositories ahead of it (redo, cloud, messaging, fleet-seatrials, eventbus, ll...
+Still 9 repositories ahead in the build queue; continuing to poll.
+> Bash for i in $(seq 58); do kill -0 2660262 2>/dev/null || break; sleep 10; done; tail -2 /var/lib/looper-cache/work/kernel/runs/20261203T025931Z-issue-63/builds/20261203T031201Z-1070626204.log | cut -c1-200
+= task_started
+= task_notification
+< in the queue: 6 repositories ahead of it (fleet-seatrials, eventbus, llmproxy, onscreen, stratum, gateway) still waiting for a build slot: 2302s so far
+> Bash for i in $(seq 58); do kill -0 2660262 2>/dev/null || break; sleep 10; done; tail -2 /var/lib/looper-cache/work/kernel/runs/20261203T025931Z-issue-63/builds/20261203T031201Z-1070626204.log | cut -c1-200
+= task_started
+= task_notification
+< still waiting for a build slot: 2846s so far still waiting for a build slot: 2906s so far
+You've hit your weekly limit · resets Dec 6, 3am (UTC)
+= success: You've hit your weekly limit · resets Dec 6, 3am (UTC)
+= usage: {"claude-opus-5-5":{"inputTokens":80,"outputTokens":10650,"cacheReadInputTokens":2435179,"cacheCreationInputTokens":65234,"webSearchRequests":0,"costUSD":1.2222278000000004,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":3282,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}
+= task_updated
+= task_notification
+= background_tasks_changed
+= init
+You've hit your weekly limit · resets Dec 6, 3am (UTC)
+= success: You've hit your weekly limit · resets Dec 6, 3am (UTC)
+= usage: {"claude-opus-5-5":{"inputTokens":80,"outputTokens":10650,"cacheReadInputTokens":2435179,"cacheCreationInputTokens":65234,"webSearchRequests":0,"costUSD":1.2222278000000004,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":3282,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}

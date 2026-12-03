@@ -1,0 +1,3 @@
+the local build of kernel 5e5335d, the gates full on base c87b65c, in the build image it pins, on this looper VM: its full log is /var/lib/looper-cache/work/kernel/runs/20261203T025931Z-issue-63/builds/20261203T030049Z-2767912394.log
+it is waiting for a build slot: all 2 of this looper VM's (LOOPER_VM_BUILDS) are taken: stratum#29 7bd9d64, eventbus#58 65496c4
+[2026-12-03T03:10:50Z] waiting for the local build's verdict: running since 10m

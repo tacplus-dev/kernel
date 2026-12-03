@@ -7,9 +7,11 @@ import com.github.tacplusdev.kernel.model.chassis.key.ImmutableKey;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
 import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
 import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
+import com.github.tacplusdev.kernel.model.types.services.kernel.FlockHelpers;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import com.google.protobuf.Struct;
@@ -61,6 +63,7 @@ class OpaTracePropagationTest {
 	private final List<Kernel.Grant> grants = new CopyOnWriteArrayList<>();
 	private RecordingOpaServer opa;
 	private PrincipalMap principalMap;
+	private PeopleMap peopleMap;
 	private KeyRotator keyRotator;
 	private IdentityServiceImpl identityService;
 	private HazelcastInstance hazelcast;
@@ -81,6 +84,7 @@ class OpaTracePropagationTest {
 				.addAuthBrokerKinds(Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE)
 				.build());
 		principalMap = new PrincipalMap(new InMemoryManager());
+		peopleMap = new PeopleMap(new InMemoryManager());
 		identityService = new IdentityServiceImpl(
 				3600, 900, 86_400, 30L * 86_400, 90L * 86_400,
 				keyRotator,
@@ -99,6 +103,7 @@ class OpaTracePropagationTest {
 				null,            // configMap
 				new WorkloadMap(new InMemoryManager()),
 				principalMap,
+				peopleMap,
 				null,            // writeIdentitySnapshot
 				null,            // kubernetesTokenVerifier
 				null,            // kubernetesTokenAudience
@@ -258,7 +263,7 @@ class OpaTracePropagationTest {
 	@Test
 	void deviceLoginCarriesTheRequestTraceToOpa() throws Exception {
 		DevicePrincipalTest.DeviceKey key = DevicePrincipalTest.DeviceKey.generate("cred-iphone");
-		KernelIdentityGraph graph = new KernelIdentityGraph(principalMap, () -> { }, () -> false);
+		KernelIdentityGraph graph = new KernelIdentityGraph(peopleMap, () -> { }, () -> false);
 		String xid = graph.resolveOrCreate("google", "alice-google-sub").person().getXid();
 		graph.addDevice(xid, Kernel.PersonalCredential.newBuilder()
 				.setCredentialId(key.credentialId)
@@ -430,12 +435,8 @@ class OpaTracePropagationTest {
 	private void linkToTheSamePerson(TokenWrapper credential, String issuer, String sub) throws Exception {
 		String xid = SessionCredential.xidOf(credential);
 		String idpId = PeopleTenant.idpId(PeopleTenant.providerForIssuer(issuer));
-		String key = IdentityServiceImpl.identityLinkKey(idpId, sub);
-		principalMap.putIdentityLinks(key, Kernel.IdentityLinkRow.newBuilder()
-				.setLinkKey(key).setXid(xid).build());
-		principalMap.putPeople(xid, principalMap.getPeople(xid).toBuilder()
-				.addLinks(Kernel.IdentityLink.newBuilder().setIdpId(idpId).setProviderSubject(sub))
-				.build());
+		PeopleTables.write(peopleMap, xid, (b, at) ->
+				FlockHelpers.flockAddPersonEntryLinks(b, PeopleTables.link(idpId, sub), at));
 	}
 
 	/** MintUserToken as the oauth broker. */

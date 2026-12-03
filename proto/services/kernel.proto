@@ -17,6 +17,7 @@ import "sys/x509.proto";
 import "sys/cloudvendor.proto";
 import "sys/tokenrequest.proto";
 import "sys/token.proto";
+import "sys/flock.proto";
 import "common/hazelcast.proto";
 import "common/credentials.proto";
 import "google/protobuf/struct.proto";
@@ -1703,8 +1704,11 @@ message PersonMembership {
 }
 
 // Person is one human, keyed by XID. Created at first login with its first link
-// and its `people` membership; found through the link index on every login
-// after that, from any device or browser.
+// and its `people` membership; found through its links on every login after
+// that, from any device or browser. Kernel keeps people in the people table
+// (PeopleState, kernel#2) and reads each PersonEntry as a Person; the Person
+// rows of kernels before it are read once from the disk snapshot
+// (KernelDiskState.people) and copied there.
 message Person {
   // xid is minted by kernel: random, immutable, never reused. It is the leaf of
   // the person's SPIFFE id, spiffe://<td>/users/<xid>, so it is a legal path
@@ -1720,8 +1724,7 @@ message Person {
   // disabled_at_ms marks, never deletes — the same audit rule
   // Grant.revoked_at_ms states.
   int64 disabled_at_ms = 5 [(spec.assert_ge) = 0];
-  // links are the provider identities that resolve to this XID. The index
-  // (PrincipalState.identity_links) is written with them and is the lookup.
+  // links are the provider identities that resolve to this XID.
   repeated IdentityLink links = 6 [(spec.assert_max_size) = 64];
   // memberships are the tenants this person belongs to; `people` is always one.
   repeated PersonMembership memberships = 7 [(spec.assert_max_size) = 64];
@@ -1835,20 +1838,12 @@ message PrincipalState {
   reserved 1;
   reserved "personal_principals";
 
-  // people is every human kernel knows, keyed by Person.xid, devices included.
-  // Kernel-only and unexported: kernel's record of which humans exist.
-  repeated Person people = 2 [
-    (spec.persistence) = true,
-    (spec.assert_max_size) = 65536
-  ];
-
-  // identity_links is the (idp_id, provider_subject) → xid index, keyed by
-  // IdentityLinkRow.link_key. Written together with the Person it points at;
-  // read on every login and every access-token mint.
-  repeated IdentityLinkRow identity_links = 5 [
-    (spec.persistence) = true,
-    (spec.assert_max_size) = 65536
-  ];
+  // 2026-12-02 (kernel#2): people (2) and identity_links (5), the people
+  // registry and its link index, moved to the fleet-scoped PeopleState root
+  // (PeopleState.people). A snapshot that still carries them is copied there
+  // once at boot (ClusterServer.restorePeople).
+  reserved 2, 5;
+  reserved "people", "identity_links";
 
   // 2026-10-27 (kernel#4): tenant_user_links (3), the link registry that fed
   // the `linked` claim, is retired with that claim.
@@ -1867,6 +1862,89 @@ message PrincipalState {
   // message's own comment for why losing one is harmless and losing a link is
   // not.
   repeated PendingApproval pending_approvals = 4 [
+    (spec.assert_max_size) = 65536
+  ];
+}
+
+// ============================================================================
+// People State (the identity graph: XIDs, personal links, tenant mappings)
+// ============================================================================
+
+// XidLink is one provider identity bound to a person (PersonEntry.links): the
+// fleet-scoped form of IdentityLink. (idp_id, provider_subject) is its
+// identity, and no two live people share one ((spec.unique) on the set).
+message XidLink {
+  string idp_id = 1 [(spec.identity) = true, (spec.assert_max_size) = 128];
+  string provider_subject = 2 [(spec.identity) = true, (spec.assert_max_size) = 128];
+  int64 created_at_ms = 3 [(spec.merge) = MERGE_RULE_MIN, (spec.assert_ge) = 0];
+}
+
+// XidMembership is one person's membership of one tenant (PersonEntry.memberships):
+// the company tenants' mappings, the fleet-scoped form of PersonMembership.
+// A revocation is a mark that only ever grows, so no copy revives one.
+message XidMembership {
+  // tenant_namespace is the canonical /tenants/<name> form, never a bare name.
+  string tenant_namespace = 1 [(spec.identity) = true, (spec.assert_max_size) = 512];
+  int64 created_at_ms = 2 [(spec.merge) = MERGE_RULE_MIN, (spec.assert_ge) = 0];
+  int64 revoked_at_ms = 3 [(spec.merge) = MERGE_RULE_MAX, (spec.assert_ge) = 0];
+}
+
+// XidDevice is one of a person's device credentials (PersonEntry.devices): the
+// fleet-scoped form of PersonalCredential. A set element holds scalars only,
+// so the public key is the jwk.Jwk's encoding.
+message XidDevice {
+  string credential_id = 1 [(spec.identity) = true, (spec.assert_max_size) = 128];
+  // public_key is the encoded jwk.Jwk of PersonalCredential.public_key.
+  bytes public_key = 2 [(spec.merge) = MERGE_RULE_LAST_WRITE];
+  string label = 3 [(spec.merge) = MERGE_RULE_LAST_WRITE, (spec.assert_max_size) = 128];
+  bool platform_synced = 4 [(spec.merge) = MERGE_RULE_LAST_WRITE];
+  int64 created_at_ms = 5 [(spec.merge) = MERGE_RULE_MIN, (spec.assert_ge) = 0];
+  int64 revoked_at_ms = 6 [(spec.merge) = MERGE_RULE_MAX, (spec.assert_ge) = 0];
+}
+
+// PersonEntry is one human, keyed by XID: the people table's entry. Every
+// field merges by the rule it names, so copies that took writes on their own
+// converge (sys/flock.proto); kernel writes it only through the generated
+// FlockHelpers writers, never by setting a field. Kernel reads it as a
+// Kernel.Person (KernelIdentityGraph).
+//
+// Account deletion and XID ageing are the deletion mark (USER, EXPIRED);
+// Link's tombstone is the MERGED mark flockMergeEntriesPersonEntry makes,
+// whose redirect only ever points to the older person.
+message PersonEntry {
+  // xid is minted by kernel: random, immutable, never reused, the leaf of the
+  // person's SPIFFE id spiffe://<td>/users/<xid>.
+  string xid = 1 [
+    (spec.store_key) = true, (spec.indexed) = true,
+    (spec.assert_required) = true, (spec.assert_min_size) = 1, (spec.assert_max_size) = 128];
+  flock.Hlc created = 2 [(spec.merge) = MERGE_RULE_IMMUTABLE];
+  flock.Hlc written = 3 [(spec.store_epoch) = true];
+  flock.DeletionMark deleted = 4 [(spec.deleted_flag) = true];
+  int64 created_at_ms = 5 [(spec.merge) = MERGE_RULE_MIN, (spec.assert_ge) = 0];
+  int64 disabled_at_ms = 6 [(spec.merge) = MERGE_RULE_MAX, (spec.assert_ge) = 0];
+  repeated XidLink links = 7 [
+    (spec.merge) = MERGE_RULE_SET_REMOVE_WINS, (spec.unique) = true, (spec.assert_max_size) = 64];
+  repeated XidMembership memberships = 8 [
+    (spec.merge) = MERGE_RULE_SET_REMOVE_WINS, (spec.assert_max_size) = 64];
+  // generation is bumped by sign-out-everywhere; it only ever grows.
+  int64 generation = 9 [(spec.merge) = MERGE_RULE_MAX, (spec.assert_ge) = 0];
+  repeated XidDevice devices = 10 [
+    (spec.merge) = MERGE_RULE_SET_REMOVE_WINS, (spec.unique) = true, (spec.assert_max_size) = 16];
+  int64 last_signed_in_at_ms = 11 [(spec.merge) = MERGE_RULE_MAX, (spec.assert_ge) = 0];
+}
+
+// PeopleState is the people table (kernel#2; roadmap
+// items/flock-design-2026-10-28.md, "Decided: the identity graph stays in
+// kernel"): XIDs, their personal links and their tenant mappings, a flock root
+// hosted by kernel. Labelled kernel (kernel hosts it, unexported, as it hosted
+// PrincipalState.people) and flock (tacplus generates its merge, unique check,
+// marks and clock). Replication between clusters is the generated capability's,
+// not kernel's; until it runs, the one copy is this cluster's.
+message PeopleState {
+  option (spec.service_state) = {label: ["kernel", "flock"], identity_snapshot: true};
+
+  repeated PersonEntry people = 1 [
+    (spec.persistence) = true,
     (spec.assert_max_size) = 65536
   ];
 }
@@ -2570,16 +2648,24 @@ message KernelDiskState {
   // carries none.
   repeated PersonalPrincipal personal_principals = 10 [(spec.assert_max_size) = 65536];
 
-  // people are the XID-keyed Person rows (PrincipalState.people), their device
-  // credentials included. Carried because a person is created on their first
-  // IdP login and found through identity_links thereafter, so a snapshot that
-  // drops them would silently mint every person a NEW XID on the first cluster
-  // restart — and an XID is the one thing about a person that must never change.
+  // people are the RETIRED XID-keyed Person rows (PrincipalState.people),
+  // written by kernels before kernel#2 and never since. Read once at boot:
+  // ClusterServer.restorePeople copies each one, with the links identity_links
+  // binds to it, into PeopleState.people (person_entries). The next snapshot
+  // carries none.
   repeated Person people = 11 [(spec.assert_max_size) = 65536];
 
-  // identity_links is the link index (PrincipalState.identity_links). Carried
-  // with people, and for the same reason: without it no login finds its person.
+  // identity_links is the RETIRED link index (PrincipalState.identity_links),
+  // read with people and for the same copy.
   repeated IdentityLinkRow identity_links = 13 [(spec.assert_max_size) = 65536];
+
+  // person_entries are the people table (PeopleState.people), their links,
+  // memberships and devices included. Carried because a person is created on
+  // their first IdP login and found through their links thereafter, so a
+  // snapshot that drops them would silently mint every person a NEW XID on the
+  // first cluster restart — and an XID is the one thing about a person that
+  // must never change.
+  repeated PersonEntry person_entries = 16 [(spec.assert_max_size) = 65536];
 
   // tenant_ids mirrors ConfigState.tenant_ids. Carried with the tenants: a
   // snapshot that dropped it would free every tombstoned tid for reuse.

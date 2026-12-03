@@ -17,6 +17,7 @@ import com.github.tacplusdev.kernel.model.types.sys.tenantdeletion.Tenantdeletio
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.model.types.vservices.userentitlements.Userentitlements;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import com.github.tacplusdev.kernel.tacplusbackend.sys.tenantdeletion.TenantDeletionsMap;
@@ -79,6 +80,7 @@ class TenantDeletionTest {
 	private KeyRotator keyRotator;
 	private ConfigMap configMap;
 	private PrincipalMap principalMap;
+	private PeopleMap peopleMap;
 	private WorkloadMap workloadMap;
 	/** The fleet's record of deleted tenants, as kernel serves it (kernel#75). */
 	private TenantDeletionsMap deletions;
@@ -114,6 +116,7 @@ class TenantDeletionTest {
 
 		configMap = new ConfigMap(new InMemoryManager());
 		principalMap = new PrincipalMap(new InMemoryManager());
+		peopleMap = new PeopleMap(new InMemoryManager());
 		workloadMap = new WorkloadMap(new InMemoryManager());
 		PeopleTenant.seed(configMap, List.of());
 		svc = new IdentityServiceImpl(
@@ -134,6 +137,7 @@ class TenantDeletionTest {
 				configMap,
 				workloadMap,
 				principalMap,
+				peopleMap,
 				null,            // writeIdentitySnapshot
 				FakeKubernetesTokenVerifier.returning(FakeKubernetesTokenVerifier.identity(
 						ACME_K8S_NS, SERVICE_NAME, List.of(KERNEL_AUDIENCE))),
@@ -225,11 +229,11 @@ class TenantDeletionTest {
 		assertDeleted(this::personLogin);
 		assertEquals(List.of(PeopleTenant.NAMESPACE, BETA_NS), membershipsOf(googlePerson()),
 				"a login routed into the deleted tenant writes nothing");
-		assertEquals(1, principalMap.proto().getPeopleCount());
+		assertEquals(1, peopleMap.proto().getPeopleCount());
 	}
 
 	/**
-	 * Nothing tenant-scoped is left: a walk of PrincipalState and ConfigState
+	 * Nothing tenant-scoped is left: a walk of PrincipalState, the people and ConfigState
 	 * finds acme nowhere but in its tombstoned tid, the one row kept so the tid
 	 * is never reused. Beta's records are untouched.
 	 */
@@ -264,6 +268,8 @@ class TenantDeletionTest {
 				"ConfigState still names the deleted tenant: " + withoutTombstone.build());
 		assertFalse(principalMap.proto().toString().contains(ACME_NS),
 				"PrincipalState still names the deleted tenant: " + principalMap.proto());
+		assertFalse(PeopleTables.people(peopleMap).toString().contains(ACME_NS),
+				"a person still names the deleted tenant: " + PeopleTables.people(peopleMap));
 		assertEquals(betaBefore, only(configMap.proto(), BETA_NS));
 
 		assertEquals(0, workloadMap.proto().getLocalitiesCount(), "the tenant's localities are deleted");
@@ -512,8 +518,7 @@ class TenantDeletionTest {
 	}
 
 	private Kernel.Person googlePerson() {
-		return principalMap.getPeople(principalMap.getIdentityLinks(
-				IdentityServiceImpl.identityLinkKey("google", GOOGLE_SUB)).getXid());
+		return PeopleTables.byLink(peopleMap, "google", GOOGLE_SUB);
 	}
 
 	private Kernel.Grant grant(String id) {

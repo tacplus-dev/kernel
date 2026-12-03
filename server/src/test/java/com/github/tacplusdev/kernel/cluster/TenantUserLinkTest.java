@@ -16,6 +16,7 @@ import com.github.tacplusdev.kernel.model.types.sys.key.KeyOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.model.types.vservices.userentitlements.Userentitlements;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import com.google.protobuf.Struct;
@@ -76,6 +77,7 @@ class TenantUserLinkTest {
 	private final List<Struct> opaClaims = new CopyOnWriteArrayList<>();
 	private KeyRotator keyRotator;
 	private PrincipalMap principalMap;
+	private PeopleMap peopleMap;
 	private final ConfigMap configMap = new ConfigMap(new InMemoryManager());
 	private IdentityServiceImpl svc;
 
@@ -100,6 +102,7 @@ class TenantUserLinkTest {
 				.addAuthBrokerKinds(Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP)
 				.build());
 		principalMap = new PrincipalMap(new InMemoryManager());
+		peopleMap = new PeopleMap(new InMemoryManager());
 		svc = new IdentityServiceImpl(
 				3600, 900, 86_400, 86_400, 86_400,
 				keyRotator,
@@ -118,6 +121,7 @@ class TenantUserLinkTest {
 				configMap,
 				new WorkloadMap(new InMemoryManager()),
 				principalMap,
+				peopleMap,
 				null,            // writeIdentitySnapshot
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
@@ -164,7 +168,7 @@ class TenantUserLinkTest {
 		String tenantKey = TENANT_NAMESPACE + "|" + TENANT_SUBJECT;
 		Kernel.KernelDiskState old = Kernel.KernelDiskState.newBuilder()
 				.addPeople(person().toBuilder().addDevices(device("cred-1")))
-				.addAllIdentityLinks(principalMap.proto().getIdentityLinksList())
+				.addAllIdentityLinks(linkRows(person()))
 				.addTenantUserLinks(linkRow(personKey, TENANT_NAMESPACE, TENANT_SUBJECT))
 				.addTenantUserLinks(linkRow(tenantKey, PeopleTenant.NAMESPACE, personSubject()))
 				.build();
@@ -213,7 +217,7 @@ class TenantUserLinkTest {
 		peopleMint();
 		Kernel.KernelDiskState old = Kernel.KernelDiskState.newBuilder()
 				.addPeople(person().toBuilder().addDevices(device("cred-1")))
-				.addAllIdentityLinks(principalMap.proto().getIdentityLinksList())
+				.addAllIdentityLinks(linkRows(person()))
 				.addTenantUserLinks(linkRow(PeopleTenant.NAMESPACE + "|" + personSubject(),
 						TENANT_NAMESPACE, TENANT_SUBJECT))
 				.build();
@@ -223,7 +227,7 @@ class TenantUserLinkTest {
 				dir.toString(), null, null, null, null, null, null,
 				() -> {
 					try {
-						return principalMap.proto();
+						return peopleMap.proto();
 					} catch (Exception e) {
 						throw new RuntimeException(e);
 					}
@@ -232,7 +236,9 @@ class TenantUserLinkTest {
 		Kernel.KernelDiskState written = persistence.load();
 
 		assertEquals(0, written.getTenantUserLinksCount());
-		assertEquals(List.of(person()), written.getPeopleList());
+		assertEquals(0, written.getPeopleCount(), "the old rows are not written again");
+		assertEquals(List.of(person()), written.getPersonEntriesList().stream()
+				.map(KernelIdentityGraph::view).toList());
 	}
 
 	// ------------------------------------------------------------------
@@ -241,8 +247,7 @@ class TenantUserLinkTest {
 
 	/** The person the Apple login above resolved to, found through the link index. */
 	private Kernel.Person person() {
-		return principalMap.getPeople(principalMap.getIdentityLinks(
-				IdentityServiceImpl.identityLinkKey("apple", APPLE_SUB)).getXid());
+		return PeopleTables.byLink(peopleMap, "apple", APPLE_SUB);
 	}
 
 	private String personSubject() {
@@ -251,7 +256,7 @@ class TenantUserLinkTest {
 
 	private int peopleCount() {
 		try {
-			return principalMap.proto().getPeopleCount();
+			return peopleMap.proto().getPeopleCount();
 		} catch (ProtoException e) {
 			throw new RuntimeException(e);
 		}
@@ -263,8 +268,20 @@ class TenantUserLinkTest {
 	 * calls them.
 	 */
 	private void boot(Kernel.KernelDiskState snapshot) {
-		ClusterServer.restorePeople(snapshot, principalMap);
-		ClusterServer.migratePersonalPrincipals(snapshot, principalMap);
+		// A kernel restarting on that snapshot: the people table starts empty.
+		for (Kernel.Person person : snapshot.getPeopleList()) {
+			peopleMap.deletePeople(person.getXid());
+		}
+		ClusterServer.restorePeople(snapshot, peopleMap);
+		ClusterServer.migratePersonalPrincipals(snapshot, peopleMap);
+	}
+
+	/** The person's rows of the link index a kernel before kernel#2 kept. */
+	private static List<Kernel.IdentityLinkRow> linkRows(Kernel.Person person) {
+		return person.getLinksList().stream()
+				.map(link -> IdentityServiceImpl.identityLinkKey(link.getIdpId(), link.getProviderSubject()))
+				.map(key -> Kernel.IdentityLinkRow.newBuilder().setLinkKey(key).setXid(person.getXid()).build())
+				.toList();
 	}
 
 	/** One direction of a pre-kernel#4 link, as CreateTenantUserLink wrote it. */

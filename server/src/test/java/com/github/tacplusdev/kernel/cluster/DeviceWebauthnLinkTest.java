@@ -16,6 +16,7 @@ import com.github.tacplusdev.kernel.model.types.sys.key.KeyOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.model.types.vservices.userentitlements.Userentitlements;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import com.google.protobuf.ByteString;
@@ -98,6 +99,7 @@ class DeviceWebauthnLinkTest {
 	private final List<Kernel.Delegate> delegates = new ArrayList<>();
 	private KeyRotator keyRotator;
 	private PrincipalMap principalMap;
+	private PeopleMap peopleMap;
 	private final ConfigMap configMap = new ConfigMap(new InMemoryManager());
 	private IdentityServiceImpl svc;
 	private Passkey passkey;
@@ -121,6 +123,7 @@ class DeviceWebauthnLinkTest {
 		delegates.add(delegate(TENANT_NAMESPACE,
 				Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP));
 		principalMap = new PrincipalMap(new InMemoryManager());
+		peopleMap = new PeopleMap(new InMemoryManager());
 		svc = new IdentityServiceImpl(
 				3600, 900, 86_400, 86_400, 86_400,
 				keyRotator,
@@ -139,6 +142,7 @@ class DeviceWebauthnLinkTest {
 				configMap,
 				new WorkloadMap(new InMemoryManager()),
 				principalMap,
+				peopleMap,
 				null,            // writeIdentitySnapshot
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
@@ -168,7 +172,7 @@ class DeviceWebauthnLinkTest {
 
 		// The people side created the person, the same way an ordinary IdP login
 		// would: this IS an IdP login, and only an IdP creates a person.
-		assertEquals(1, principalMap.proto().getPeopleCount());
+		assertEquals(1, peopleMap.proto().getPeopleCount());
 		Kernel.Person person = person();
 		assertEquals(APPLE_SUB, person.getLinks(0).getProviderSubject());
 
@@ -390,7 +394,7 @@ class DeviceWebauthnLinkTest {
 						Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE));
 
 		assertEquals(ProtoException.PERMISSION_DENIED, ex.getCode());
-		assertEquals(1, principalMap.proto().getPeopleCount());
+		assertEquals(1, peopleMap.proto().getPeopleCount());
 		assertEquals(1, person().getDevicesCount());
 	}
 
@@ -431,7 +435,7 @@ class DeviceWebauthnLinkTest {
 
 		// A device broker in /system passes: the kind is the gate, not the root.
 		linkCall(request, "", Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE);
-		assertEquals(1, principalMap.proto().getPeopleCount());
+		assertEquals(1, peopleMap.proto().getPeopleCount());
 	}
 
 	/** A link joins a device to a person. Two assertions prove no login at all. */
@@ -485,7 +489,7 @@ class DeviceWebauthnLinkTest {
 
 		assertEquals(first.getAUserKey(), again.getAUserKey());
 		assertEquals(first.getCreatedAtMs(), again.getCreatedAtMs());
-		assertEquals(1, principalMap.proto().getPeopleCount());
+		assertEquals(1, peopleMap.proto().getPeopleCount());
 		assertEquals(1, person().getDevicesCount());
 	}
 
@@ -612,8 +616,7 @@ class DeviceWebauthnLinkTest {
 
 	/** The person the Apple login resolved to, found through the link index. */
 	private Kernel.Person person() {
-		return principalMap.getPeople(principalMap.getIdentityLinks(
-				IdentityServiceImpl.identityLinkKey("apple", APPLE_SUB)).getXid());
+		return PeopleTables.byLink(peopleMap, "apple", APPLE_SUB);
 	}
 
 	private String personSubject() {
@@ -641,7 +644,7 @@ class DeviceWebauthnLinkTest {
 
 	private void assertNothingWritten() {
 		try {
-			assertEquals(0, principalMap.proto().getPeopleCount(),
+			assertEquals(0, peopleMap.proto().getPeopleCount(),
 					"an unbound proof must create nobody");
 		} catch (ProtoException e) {
 			throw new RuntimeException(e);

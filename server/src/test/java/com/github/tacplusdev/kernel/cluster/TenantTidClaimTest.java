@@ -15,6 +15,7 @@ import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.model.types.vservices.userentitlements.Userentitlements;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import com.google.protobuf.Struct;
@@ -148,6 +149,7 @@ class TenantTidClaimTest {
 				configMap,
 				new WorkloadMap(new InMemoryManager()),
 				new PrincipalMap(new InMemoryManager()),
+				new PeopleMap(new InMemoryManager()),
 				null,            // writeIdentitySnapshot
 				FakeKubernetesTokenVerifier.returning(FakeKubernetesTokenVerifier.identity(
 						ACME_K8S_NS, SERVICE_NAME, List.of(KERNEL_AUDIENCE))),

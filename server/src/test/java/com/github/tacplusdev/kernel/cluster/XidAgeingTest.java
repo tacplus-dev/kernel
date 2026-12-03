@@ -3,7 +3,9 @@
 package com.github.tacplusdev.kernel.cluster;
 
 import com.github.tacplusdev.kernel.authz.InMemoryManager;
+import com.github.tacplusdev.kernel.model.types.services.kernel.FlockHelpers;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,13 +35,15 @@ class XidAgeingTest {
 
 	private final AtomicLong now = new AtomicLong(T0);
 	private PrincipalMap principalMap;
+	private PeopleMap peopleMap;
 	private KernelIdentityGraph graph;
 	private XidAgeing ageing;
 
 	@BeforeEach
 	void setUp() {
 		principalMap = new PrincipalMap(new InMemoryManager());
-		graph = new KernelIdentityGraph(principalMap, () -> { }, () -> false, now::get);
+		peopleMap = new PeopleMap(new InMemoryManager());
+		graph = new KernelIdentityGraph(peopleMap, () -> { }, () -> false, now::get);
 		ageing = new XidAgeing(graph, 0, now::get);
 	}
 
@@ -147,7 +151,8 @@ class XidAgeingTest {
 	void aPersonWithNoRecordedSignInIsLeftAndTheirClockStarts() throws Exception {
 		// A person from before kernel#20: no last_signed_in_at_ms.
 		String xid = signIn(GOOGLE, SUBJECT).getXid();
-		principalMap.putPeople(xid, graph.person(xid).toBuilder().clearLastSignedInAtMs().build());
+		// A raw edit, as a kernel before kernel#20 left the row: no write lowers it.
+		PeopleTables.edit(peopleMap, xid, b -> b.clearLastSignedInAtMs());
 
 		long firstSweep = T0 + 5 * YEAR_MS;
 		now.set(firstSweep);
@@ -161,7 +166,7 @@ class XidAgeingTest {
 	@Test
 	void disabledDeletedAndMergedPeopleAreLeftAsTheyAre() throws Exception {
 		String disabled = signIn(GOOGLE, "disabled").getXid();
-		principalMap.putPeople(disabled, graph.person(disabled).toBuilder().setDisabledAtMs(T0).build());
+		PeopleTables.write(peopleMap, disabled, (b, at) -> FlockHelpers.flockSetPersonEntryDisabledAtMs(b, T0, at));
 		String deleted = signIn(GOOGLE, "deleted").getXid();
 		graph.deleteAccount(deleted);
 		String survivor = signIn(GOOGLE, "survivor").getXid();

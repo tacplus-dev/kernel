@@ -340,6 +340,7 @@ public class ClusterServer {
 		final var workloadState = backendServers.services().getWorkloadMap();
 		final var kernelConfigMap = backendServers.services().getConfigMap();
 		final var principalState = backendServers.services().getPrincipalMap();
+		final var peopleState = backendServers.services().getPeopleMap();
 
 		// KeyRotator: kernel's dual-key (EdDSA + ES256) signing authority. The
 		// publisher/remover/reader operate on the IdentityState verifying_keys
@@ -431,10 +432,10 @@ public class ClusterServer {
 				() -> java.util.List.copyOf(liveGrants),
 				() -> {
 					try {
-						return principalState.proto();
+						return peopleState.proto();
 					} catch (Exception e) {
-						logger.warn("Failed to read the principal registry for snapshot: {}", e.getMessage());
-						return Kernel.PrincipalState.getDefaultInstance();
+						logger.warn("Failed to read the people table for snapshot: {}", e.getMessage());
+						return Kernel.PeopleState.getDefaultInstance();
 					}
 				},
 				tenantRegistry::entries);
@@ -452,8 +453,8 @@ public class ClusterServer {
 		// un-revoke or roll back what the cluster did while it was down.
 		Kernel.KernelDiskState snapshot = identitySnapshot.load();
 		rehydrateFromSnapshot(snapshot, identityState, caState, workloadState, kernelConfigMap);
-		restorePeople(snapshot, principalState);
-		migratePersonalPrincipals(snapshot, principalState);
+		restorePeople(snapshot, peopleState);
+		migratePersonalPrincipals(snapshot, peopleState);
 		restoreGrantRevocations(snapshot, liveGrants);
 		// Kernel serves the registry's tenants of its snapshot at once; the
 		// registry's Watch, started below once kernel serves, brings it current.
@@ -920,6 +921,7 @@ public class ClusterServer {
 					kernelConfigMap,
 					workloadState,
 					principalState,
+					peopleState,
 					this::saveIdentitySnapshot,
 					kubernetesTokenVerifier,
 					kubernetesTokenAudience,
@@ -1467,32 +1469,31 @@ public class ClusterServer {
 	 */
 	static PersonalPrincipalMigration migratePersonalPrincipals(
 			Kernel.KernelDiskState snapshot,
-			com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap principalState) {
+			com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap peopleState) {
 		String peoplePrefix = "/" + PEOPLE_ROOT_SEGMENT + "/";
 		int migrated = 0;
 		int credentials = 0;
 		int dropped = 0;
 		List<Kernel.TenantUserLinks> rows =
 				snapshot == null ? List.of() : snapshot.getTenantUserLinksList();
+		// Writes nothing to disk: the snapshot is not whole until the boot is.
+		KernelIdentityGraph graph = new KernelIdentityGraph(peopleState, () -> { }, () -> false);
 		try {
 			for (Kernel.PersonalPrincipal principal
 					: snapshot == null ? List.<Kernel.PersonalPrincipal>of() : snapshot.getPersonalPrincipalsList()) {
 				String xid = principal.getDisabledAtMs() != 0 ? null
-						: linkedPerson(rows, peoplePrefix + principal.getPrincipalId() + "|", principalState);
+						: linkedPerson(rows, peoplePrefix + principal.getPrincipalId() + "|", graph);
 				if (xid == null) {
 					dropped++;
 					continue;
 				}
-				Kernel.Person person = principalState.getPeople(xid);
-				Kernel.Person.Builder updated = person.toBuilder();
 				for (Kernel.PersonalCredential credential : principal.getCredentialsList()) {
-					if (updated.getDevicesCount() < MAX_DEVICES_PER_PERSON
-							&& !deviceHeld(principalState, credential.getCredentialId())) {
-						updated.addDevices(credential);
+					if (graph.person(xid).getDevicesCount() < MAX_DEVICES_PER_PERSON
+							&& graph.deviceOwner(credential.getCredentialId()).getXid().isEmpty()) {
+						graph.addDevice(xid, credential);
 						credentials++;
 					}
 				}
-				principalState.putPeople(xid, updated.build());
 				migrated++;
 			}
 		} catch (Exception e) {
@@ -1524,7 +1525,7 @@ public class ClusterServer {
 	 * following merge redirects, when they name exactly one live person; else null.
 	 */
 	private static String linkedPerson(List<Kernel.TenantUserLinks> rows, String deviceKeyPrefix,
-			com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap principalState) {
+			IdentityGraph graph) {
 		String found = null;
 		for (Kernel.TenantUserLinks row : rows) {
 			if (!row.getUserKey().startsWith(deviceKeyPrefix)) {
@@ -1535,9 +1536,9 @@ public class ClusterServer {
 					continue;
 				}
 				String xid = SpiffeIds.xidOf(link.getPeerSubject());
-				Kernel.Person person = xid == null ? Kernel.Person.getDefaultInstance() : principalState.getPeople(xid);
+				Kernel.Person person = xid == null ? Kernel.Person.getDefaultInstance() : graph.person(xid);
 				for (int hops = 0; hops < 16 && !person.getMergedIntoXid().isEmpty(); hops++) {
-					person = principalState.getPeople(person.getMergedIntoXid());
+					person = graph.person(person.getMergedIntoXid());
 				}
 				if (person.getXid().isEmpty() || person.getDisabledAtMs() != 0 || person.getDeletedAtMs() != 0
 						|| !person.getMergedIntoXid().isEmpty()) {
@@ -1552,46 +1553,63 @@ public class ClusterServer {
 		return found;
 	}
 
-	/** Whether any person already holds the device credential {@code credentialId}. */
-	private static boolean deviceHeld(
-			com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap principalState,
-			String credentialId) throws ProtoException {
-		for (Kernel.Person person : principalState.proto().getPeopleList()) {
-			for (Kernel.PersonalCredential device : person.getDevicesList()) {
-				if (credentialId.equals(device.getCredentialId())) {
-					return true;
-				}
-			}
-		}
-		return false;
-	}
-
 	/**
-	 * Restores the XID-keyed people and their link index from the disk snapshot
-	 * into the live {@code PrincipalState} boundary.
+	 * Restores the people table (kernel#2) from the disk snapshot into the live
+	 * {@code PeopleState} boundary, and copies once into it the people a kernel
+	 * before kernel#2 kept ({@code KernelDiskState.people}, with the links its
+	 * {@code identity_links} index binds to each): each through the generated
+	 * writers, a tombstone by its mark, a merged person by the generated
+	 * two-entry merge into its survivor. A person the table already holds is
+	 * not copied again, so the copy replays on every boot until the next
+	 * snapshot, which carries the table and none of the old rows.
 	 *
-	 * <p>Fails closed: a person whose row
-	 * or link does not come back is not merely absent, they are minted a NEW XID
-	 * on their next login — and the XID is the one thing about a person that
-	 * must never change.
+	 * <p>Fails closed: a person whose row or link does not come back is not
+	 * merely absent, they are minted a NEW XID on their next login — and the
+	 * XID is the one thing about a person that must never change.
 	 */
 	static void restorePeople(
 			Kernel.KernelDiskState snapshot,
-			com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap principalState) {
-		if (snapshot == null || (snapshot.getPeopleCount() == 0 && snapshot.getIdentityLinksCount() == 0)) {
+			com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap peopleState) {
+		if (snapshot == null || (snapshot.getPersonEntriesCount() == 0 && snapshot.getPeopleCount() == 0)) {
 			return;
 		}
 		try {
-			for (Kernel.Person person : snapshot.getPeopleList()) {
-				principalState.putPeople(
-						Objects.requireNonNull(person.getXid(), "person.xid"), person);
+			for (Kernel.PersonEntry person : snapshot.getPersonEntriesList()) {
+				peopleState.putPeople(Objects.requireNonNull(person.getXid(), "person_entries.xid"), person);
 			}
-			for (Kernel.IdentityLinkRow link : snapshot.getIdentityLinksList()) {
-				principalState.putIdentityLinks(
-						Objects.requireNonNull(link.getLinkKey(), "identity_links.link_key"), link);
+			int copied = 0;
+			int merges = 0;
+			if (snapshot.getPeopleCount() > 0) {
+				// Writes nothing to disk: the snapshot is not whole until the boot is.
+				KernelIdentityGraph graph = new KernelIdentityGraph(peopleState, () -> { }, () -> false);
+				java.util.Map<String, String> index = new java.util.HashMap<>();
+				for (Kernel.IdentityLinkRow link : snapshot.getIdentityLinksList()) {
+					index.put(link.getLinkKey(), link.getXid());
+				}
+				for (Kernel.Person person : snapshot.getPeopleList()) {
+					List<Kernel.IdentityLink> links = new java.util.ArrayList<>();
+					for (Kernel.IdentityLink link : person.getLinksList()) {
+						// The index is the old lookup: a link is the person's it binds it to
+						// (a merged person's links moved to its survivor).
+						String key = KernelIdentityGraph.linkKey(link.getIdpId(), link.getProviderSubject());
+						if (person.getXid().equals(index.get(key))) {
+							links.add(link);
+						}
+					}
+					if (graph.copyLegacyPerson(person, links)) {
+						copied++;
+					}
+				}
+				for (Kernel.Person person : snapshot.getPeopleList()) {
+					if (!person.getMergedIntoXid().isEmpty()
+							&& graph.copyLegacyMerge(person.getXid(), person.getMergedIntoXid())) {
+						merges++;
+					}
+				}
 			}
-			logger.info("Restored {} person row(s) and {} identity link(s) from the disk snapshot",
-					snapshot.getPeopleCount(), snapshot.getIdentityLinksCount());
+			logger.info("Restored {} person(s) from the disk snapshot; copied {} of {} person row(s) "
+					+ "({} merge(s)) kept before kernel#2 into the people table",
+					snapshot.getPersonEntriesCount(), copied, snapshot.getPeopleCount(), merges);
 		} catch (Exception e) {
 			logger.error("Failed to restore people from the disk snapshot — refusing to start with "
 					+ "a partial restore: {}", e.getMessage(), e);

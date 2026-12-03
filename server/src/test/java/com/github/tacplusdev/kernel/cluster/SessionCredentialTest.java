@@ -9,12 +9,14 @@ import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
 import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.clients.vservices.userentitlements.OpaEvalGrpcClient;
 import com.github.tacplusdev.kernel.model.types.generated.entitlements.Entitlements;
+import com.github.tacplusdev.kernel.model.types.services.kernel.FlockHelpers;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.model.types.vservices.userentitlements.Userentitlements;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import com.google.protobuf.Struct;
@@ -79,6 +81,7 @@ class SessionCredentialTest {
 	private final List<Struct> opaClaims = new CopyOnWriteArrayList<>();
 	private KeyRotator keyRotator;
 	private PrincipalMap principalMap;
+	private PeopleMap peopleMap;
 	private IdentityServiceImpl svc;
 
 	@BeforeEach
@@ -95,6 +98,7 @@ class SessionCredentialTest {
 				.addAuthBrokerKinds(Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP)
 				.build());
 		principalMap = new PrincipalMap(new InMemoryManager());
+		peopleMap = new PeopleMap(new InMemoryManager());
 		svc = new IdentityServiceImpl(
 				3600, 900, 86_400, 86_400, 86_400,
 				keyRotator,
@@ -110,6 +114,7 @@ class SessionCredentialTest {
 				new ConfigMap(new InMemoryManager()),
 				new WorkloadMap(new InMemoryManager()),
 				principalMap,
+				peopleMap,
 				null, null,
 				KERNEL_AUDIENCE,
 				null);
@@ -260,7 +265,7 @@ class SessionCredentialTest {
 		assertEquals(PeopleTenant.NAMESPACE,
 				accessToken(exchange(remaining, PeopleTenant.NAMESPACE)).getNamespace());
 		// Unmerge changes only what the credential can mint: the link remains.
-		assertEquals(2, principalMap.proto().getIdentityLinksCount());
+		assertEquals(2, PeopleTables.linkCount(peopleMap));
 
 		Kernel.RevokeCredentialProofResponse last = svc.revokeCredentialProof(callerOf(personal),
 				Kernel.RevokeCredentialProofRequest.newBuilder()
@@ -409,7 +414,8 @@ class SessionCredentialTest {
 	@Test
 	void aProofWhoseLinkIsGoneNoLongerMints() throws Exception {
 		TokenWrapper credential = credential(login(GOOGLE_ISSUER, GOOGLE_SUB));
-		principalMap.deleteIdentityLinks(IdentityServiceImpl.identityLinkKey("google", GOOGLE_SUB));
+		PeopleTables.write(peopleMap, person().getXid(), (b, at) ->
+				FlockHelpers.flockRemovePersonEntryLinks(b, PeopleTables.link("google", GOOGLE_SUB), at));
 
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
 				() -> exchange(credential, PeopleTenant.NAMESPACE)).getCode());
@@ -421,10 +427,9 @@ class SessionCredentialTest {
 		opaNamespace = ACME;
 		TokenWrapper credential = credential(login(GOOGLE_ISSUER, GOOGLE_SUB));
 		Kernel.Person person = person();
-		principalMap.putPeople(person.getXid(), person.toBuilder()
-				.setMemberships(1, person.getMemberships(1).toBuilder()
-						.setRevokedAtMs(System.currentTimeMillis()))
-				.build());
+		PeopleTables.write(peopleMap, person.getXid(), (b, at) ->
+				FlockHelpers.flockAddPersonEntryMemberships(b, Kernel.XidMembership.newBuilder()
+						.setTenantNamespace(ACME).setRevokedAtMs(System.currentTimeMillis()).build(), at));
 
 		assertEquals(ProtoException.PERMISSION_DENIED,
 				assertThrows(ProtoException.class, () -> exchange(credential, ACME)).getCode());
@@ -438,7 +443,8 @@ class SessionCredentialTest {
 	void aGenerationBumpFailsEveryOutstandingCredential() throws Exception {
 		TokenWrapper credential = credential(login(GOOGLE_ISSUER, GOOGLE_SUB));
 		Kernel.Person person = person();
-		principalMap.putPeople(person.getXid(), person.toBuilder().setGeneration(1).build());
+		PeopleTables.write(peopleMap, person.getXid(), (b, at) ->
+				FlockHelpers.flockSetPersonEntryGeneration(b, 1, at));
 
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
 				() -> exchange(credential, PeopleTenant.NAMESPACE)).getCode());
@@ -457,8 +463,8 @@ class SessionCredentialTest {
 	void aDisabledPersonsCredentialMintsNothing() throws Exception {
 		TokenWrapper credential = credential(login(GOOGLE_ISSUER, GOOGLE_SUB));
 		Kernel.Person person = person();
-		principalMap.putPeople(person.getXid(), person.toBuilder()
-				.setDisabledAtMs(System.currentTimeMillis()).build());
+		PeopleTables.write(peopleMap, person.getXid(), (b, at) ->
+				FlockHelpers.flockSetPersonEntryDisabledAtMs(b, System.currentTimeMillis(), at));
 
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
 				() -> exchange(credential, PeopleTenant.NAMESPACE)).getCode());
@@ -543,14 +549,14 @@ class SessionCredentialTest {
 		assertEquals("microsoft", proof.idpId());
 		assertEquals(MSA_TID + ":" + OID, proof.providerSubject());
 		assertEquals(List.of(PeopleTenant.NAMESPACE), proof.tenants());
-		assertEquals(SessionCredential.xidOf(credential), principalMap.getIdentityLinks(
-				IdentityServiceImpl.identityLinkKey("microsoft", MSA_TID + ":" + OID)).getXid());
+		assertEquals(SessionCredential.xidOf(credential),
+				PeopleTables.xidForLink(peopleMap, "microsoft", MSA_TID + ":" + OID));
 
 		// The pairwise `sub` is not the key: the same account through another
 		// app registration (another sub) is the same person.
 		TokenWrapper again = credential(microsoftLogin(MSA_TID, MSA_TID, OID, "pairwise-sub-2"));
 		assertEquals(credential.getSubject(), again.getSubject());
-		assertEquals(1, principalMap.proto().getPeopleCount());
+		assertEquals(1, peopleMap.proto().getPeopleCount());
 	}
 
 	/** The same oid in another directory is another account, so another person. */
@@ -570,7 +576,7 @@ class SessionCredentialTest {
 		assertEquals(ProtoException.UNAUTHENTICATED, assertThrows(ProtoException.class,
 				() -> microsoftLogin(MSA_TID, MSA_TID, null, "s")).getCode());
 		try {
-			assertEquals(0, principalMap.proto().getPeopleCount());
+			assertEquals(0, peopleMap.proto().getPeopleCount());
 		} catch (ProtoException e) {
 			throw new RuntimeException(e);
 		}
@@ -601,7 +607,7 @@ class SessionCredentialTest {
 				accessToken(exchange(merged, PeopleTenant.NAMESPACE)).getNamespace());
 		Kernel.Person survivor = person();
 		assertEquals(2, survivor.getLinksCount());
-		assertEquals(survivor.getXid(), principalMap.getPeople(loserXid).getMergedIntoXid(),
+		assertEquals(survivor.getXid(), PeopleTables.person(peopleMap, loserXid).getMergedIntoXid(),
 				"the absorbed XID is tombstoned with a redirect");
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
 				() -> exchange(microsoft, PeopleTenant.NAMESPACE)).getCode(),
@@ -635,7 +641,7 @@ class SessionCredentialTest {
 		ProtoException ex = assertThrows(ProtoException.class,
 				() -> mergePeople(google, google, returning, false));
 		assertEquals(ProtoException.FAILED_PRECONDITION, ex.getCode());
-		assertEquals(2, principalMap.proto().getPeopleList().stream()
+		assertEquals(2, PeopleTables.people(peopleMap).stream()
 				.filter(p -> p.getMergedIntoXid().isEmpty()).count(), "nothing moved");
 
 		TokenWrapper merged = mergePeople(google, google, returning, true);
@@ -665,7 +671,7 @@ class SessionCredentialTest {
 
 		assertEquals(one.getSubject(), merged.getSubject());
 		assertEquals(1, SessionCredential.proofsOf(merged).size());
-		assertEquals(1, principalMap.proto().getPeopleCount());
+		assertEquals(1, peopleMap.proto().getPeopleCount());
 	}
 
 	/** A third person's bearer cannot join two others. */
@@ -734,8 +740,8 @@ class SessionCredentialTest {
 
 		deleteAccount(credential, true);
 
-		assertTrue(principalMap.getPeople(xid).getDeletedAtMs() > 0, "the person is tombstoned, not removed");
-		assertEquals(0, principalMap.getPeople(xid).getLinksCount());
+		assertTrue(PeopleTables.person(peopleMap, xid).getDeletedAtMs() > 0, "the person is tombstoned, not removed");
+		assertEquals(0, PeopleTables.person(peopleMap, xid).getLinksCount());
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
 				() -> exchange(credential, "")).getCode(), "every credential is dead");
 		TokenWrapper fresh = credential(login(GOOGLE_ISSUER, GOOGLE_SUB));
@@ -960,13 +966,8 @@ class SessionCredentialTest {
 		if (sameAs != null) {
 			String xid = SessionCredential.xidOf(sameAs);
 			String idpId = PeopleTenant.idpId(PeopleTenant.providerForIssuer(issuer));
-			String key = IdentityServiceImpl.identityLinkKey(idpId, sub);
-			principalMap.putIdentityLinks(key, Kernel.IdentityLinkRow.newBuilder()
-					.setLinkKey(key).setXid(xid).build());
-			Kernel.Person person = principalMap.getPeople(xid);
-			principalMap.putPeople(xid, person.toBuilder()
-					.addLinks(Kernel.IdentityLink.newBuilder().setIdpId(idpId).setProviderSubject(sub))
-					.build());
+			PeopleTables.write(peopleMap, xid, (b, at) ->
+					FlockHelpers.flockAddPersonEntryLinks(b, PeopleTables.link(idpId, sub), at));
 		}
 		return mint(Tokenrequest.MintUserTokenRequest.newBuilder()
 				.setSubject("whatever-the-broker-says")
@@ -995,8 +996,7 @@ class SessionCredentialTest {
 
 	/** The one person these tests create through Google. */
 	private Kernel.Person person() {
-		return principalMap.getPeople(principalMap.getIdentityLinks(
-				IdentityServiceImpl.identityLinkKey("google", GOOGLE_SUB)).getXid());
+		return PeopleTables.byLink(peopleMap, "google", GOOGLE_SUB);
 	}
 
 	/** The C2S caller: a verified bearer of the person a credential names. */

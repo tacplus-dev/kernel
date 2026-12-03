@@ -9,12 +9,14 @@ import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
 import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.clients.vservices.userentitlements.OpaEvalGrpcClient;
 import com.github.tacplusdev.kernel.model.types.generated.entitlements.Entitlements;
+import com.github.tacplusdev.kernel.model.types.services.kernel.FlockHelpers;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.model.types.vservices.userentitlements.Userentitlements;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import com.google.protobuf.Struct;
@@ -76,6 +78,7 @@ class PeopleTenantMintTest {
 	private String opaNamespace = "";
 	private KeyRotator keyRotator;
 	private PrincipalMap principalMap;
+	private PeopleMap peopleMap;
 	private ConfigMap configMap;
 	private IdentityServiceImpl svc;
 
@@ -100,6 +103,7 @@ class PeopleTenantMintTest {
 				.addAuthBrokerKinds(Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP)
 				.build());
 		principalMap = new PrincipalMap(new InMemoryManager());
+		peopleMap = new PeopleMap(new InMemoryManager());
 		configMap = new ConfigMap(new InMemoryManager());
 		svc = new IdentityServiceImpl(
 				3600, 900, 86_400, 86_400, 86_400,
@@ -119,6 +123,7 @@ class PeopleTenantMintTest {
 				configMap,
 				new WorkloadMap(new InMemoryManager()),
 				principalMap,
+				peopleMap,
 				null,            // writeIdentitySnapshot
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
@@ -140,14 +145,13 @@ class PeopleTenantMintTest {
 	void aFirstGoogleLoginCreatesExactlyOnePerson() throws Exception {
 		Kernel.Person person = resolve("google", GOOGLE_SUB);
 
-		assertEquals(1, principalMap.proto().getPeopleCount());
-		assertEquals(1, principalMap.proto().getIdentityLinksCount());
+		assertEquals(1, peopleMap.proto().getPeopleCount());
+		assertEquals(1, PeopleTables.linkCount(peopleMap));
 		assertFalse(person.getXid().isEmpty(), "the XID is minted");
 		assertEquals(person.getXid(), Spiffe.normalizeSegment(person.getXid()),
 				"the XID is a legal SPIFFE path segment as minted");
-		assertEquals(person, principalMap.getPeople(person.getXid()));
-		assertEquals(person.getXid(), principalMap.getIdentityLinks(
-				IdentityServiceImpl.identityLinkKey("google", GOOGLE_SUB)).getXid());
+		assertEquals(person, PeopleTables.person(peopleMap, person.getXid()));
+		assertEquals(person.getXid(), PeopleTables.xidForLink(peopleMap, "google", GOOGLE_SUB));
 		assertEquals(1, person.getLinksCount());
 		assertEquals("google", person.getLinks(0).getIdpId());
 		assertEquals(GOOGLE_SUB, person.getLinks(0).getProviderSubject());
@@ -167,9 +171,9 @@ class PeopleTenantMintTest {
 
 		assertEquals(first, resolve("google", GOOGLE_SUB));
 		assertEquals(first, resolve("google", GOOGLE_SUB));
-		assertEquals(1, principalMap.proto().getPeopleCount(),
+		assertEquals(1, peopleMap.proto().getPeopleCount(),
 				"a repeat login must find the existing person, not create another");
-		assertEquals(1, principalMap.proto().getIdentityLinksCount());
+		assertEquals(1, PeopleTables.linkCount(peopleMap));
 	}
 
 	/**
@@ -184,7 +188,7 @@ class PeopleTenantMintTest {
 		Kernel.Person google = resolve("google", GOOGLE_SUB);
 		Kernel.Person other = resolve("google", "9" + GOOGLE_SUB);
 
-		assertEquals(3, principalMap.proto().getPeopleCount());
+		assertEquals(3, peopleMap.proto().getPeopleCount());
 		assertNotEquals(apple.getXid(), google.getXid());
 		assertNotEquals(google.getXid(), other.getXid());
 	}
@@ -204,7 +208,7 @@ class PeopleTenantMintTest {
 
 		svc.setPeopleSignupsPaused(() -> false);
 		resolve("apple", APPLE_SUB);
-		assertEquals(1, principalMap.proto().getPeopleCount());
+		assertEquals(1, peopleMap.proto().getPeopleCount());
 	}
 
 	/** ...and only the create half: someone who already has a person signs in as before. */
@@ -214,19 +218,18 @@ class PeopleTenantMintTest {
 		svc.setPeopleSignupsPaused(() -> true);
 
 		assertEquals(before, resolve("google", GOOGLE_SUB));
-		assertEquals(1, principalMap.proto().getPeopleCount());
+		assertEquals(1, peopleMap.proto().getPeopleCount());
 	}
 
 	/** A disabled person cannot simply sign back in; the mark is what stops them. */
 	@Test
 	void aDisabledPersonIsRefused() throws Exception {
 		Kernel.Person person = resolve("apple", APPLE_SUB);
-		principalMap.putPeople(person.getXid(), person.toBuilder()
-				.setDisabledAtMs(System.currentTimeMillis())
-				.build());
+		PeopleTables.write(peopleMap, person.getXid(), (b, at) ->
+				FlockHelpers.flockSetPersonEntryDisabledAtMs(b, System.currentTimeMillis(), at));
 
 		assertThrows(IdentityServiceImpl.StatusException.class, () -> resolve("apple", APPLE_SUB));
-		assertEquals(1, principalMap.proto().getPeopleCount());
+		assertEquals(1, peopleMap.proto().getPeopleCount());
 	}
 
 	/**
@@ -242,19 +245,19 @@ class PeopleTenantMintTest {
 				dir.toString(), null, null, null, null, null, null,
 				() -> {
 					try {
-						return principalMap.proto();
+						return peopleMap.proto();
 					} catch (Exception e) {
 						throw new RuntimeException(e);
 					}
 				});
 		persistence.save();
-		PrincipalMap afterRestart = new PrincipalMap(new InMemoryManager());
+		PeopleMap afterRestart = new PeopleMap(new InMemoryManager());
 		ClusterServer.restorePeople(persistence.load(), afterRestart);
 
-		assertEquals(live, afterRestart.getPeople(live.getXid()),
+		assertEquals(peopleMap.getPeople(live.getXid()), afterRestart.getPeople(live.getXid()),
 				"the person must come back field-identical after a restart");
-		assertEquals(live.getXid(), afterRestart.getIdentityLinks(
-				IdentityServiceImpl.identityLinkKey("apple", APPLE_SUB)).getXid(),
+		assertEquals(live, PeopleTables.person(afterRestart, live.getXid()));
+		assertEquals(live.getXid(), PeopleTables.xidForLink(afterRestart, "apple", APPLE_SUB),
 				"the link must come back, or the next login mints a second XID");
 	}
 
@@ -273,7 +276,7 @@ class PeopleTenantMintTest {
 	void aGoogleLoginNoTenantRoutesMintsThatPersonsPeopleToken() throws Exception {
 		Tokenrequest.TokenMintResponse resp = login(GOOGLE_ISSUER, GOOGLE_SUB, "");
 
-		assertEquals(1, principalMap.proto().getPeopleCount());
+		assertEquals(1, peopleMap.proto().getPeopleCount());
 		Kernel.Person person = person("google", GOOGLE_SUB);
 		TokenWrapper refresh = TokenWrapper.parse(resp.getRefreshToken().getBase64());
 		assertEquals(SpiffeIds.userSubject(TRUST_DOMAIN, person.getXid()), refresh.getSubject());
@@ -288,7 +291,7 @@ class PeopleTenantMintTest {
 
 		// And again: the repeat login finds the same person rather than a second one.
 		Tokenrequest.TokenMintResponse again = login(GOOGLE_ISSUER, GOOGLE_SUB, "");
-		assertEquals(1, principalMap.proto().getPeopleCount());
+		assertEquals(1, peopleMap.proto().getPeopleCount());
 		assertEquals(refresh.getSubject(),
 				TokenWrapper.parse(again.getRefreshToken().getBase64()).getSubject());
 	}
@@ -305,7 +308,7 @@ class PeopleTenantMintTest {
 				login(GOOGLE_ISSUER, GOOGLE_SUB, PeopleTenant.NAMESPACE).getRefreshToken().getBase64());
 
 		assertEquals(viaSystem.getSubject(), viaPeople.getSubject());
-		assertEquals(1, principalMap.proto().getPeopleCount());
+		assertEquals(1, peopleMap.proto().getPeopleCount());
 	}
 
 	/**
@@ -325,9 +328,8 @@ class PeopleTenantMintTest {
 		assertEquals(SpiffeIds.userSubject(TRUST_DOMAIN, person.getXid()), refresh.getSubject());
 		assertEquals(ORG_NAMESPACE,
 				TokenWrapper.parse(resp.getAccessToken().getBase64()).getNamespace());
-		assertEquals(2, person.getMembershipsCount());
-		assertEquals(PeopleTenant.NAMESPACE, person.getMemberships(0).getTenantNamespace());
-		assertEquals(ORG_NAMESPACE, person.getMemberships(1).getTenantNamespace());
+		assertEquals(java.util.Set.of(PeopleTenant.NAMESPACE, ORG_NAMESPACE), person.getMembershipsList().stream()
+				.map(Kernel.PersonMembership::getTenantNamespace).collect(java.util.stream.Collectors.toSet()));
 
 		login(GOOGLE_ISSUER, GOOGLE_SUB, "");
 		assertEquals(person, person("google", GOOGLE_SUB), "a repeat org login writes nothing");
@@ -346,10 +348,9 @@ class PeopleTenantMintTest {
 		opaNamespace = ORG_NAMESPACE;
 		login(GOOGLE_ISSUER, GOOGLE_SUB, "");
 		Kernel.Person person = person("google", GOOGLE_SUB);
-		principalMap.putPeople(person.getXid(), person.toBuilder()
-				.setMemberships(1, person.getMemberships(1).toBuilder()
-						.setRevokedAtMs(System.currentTimeMillis()))
-				.build());
+		PeopleTables.write(peopleMap, person.getXid(), (b, at) ->
+				FlockHelpers.flockAddPersonEntryMemberships(b, Kernel.XidMembership.newBuilder()
+						.setTenantNamespace(ORG_NAMESPACE).setRevokedAtMs(System.currentTimeMillis()).build(), at));
 
 		ProtoException ex = assertThrows(ProtoException.class,
 				() -> login(GOOGLE_ISSUER, GOOGLE_SUB, ""));
@@ -492,14 +493,13 @@ class PeopleTenantMintTest {
 
 	/** The person a link resolves to, through the index. */
 	private Kernel.Person person(String idpId, String providerSubject) {
-		return principalMap.getPeople(principalMap.getIdentityLinks(
-				IdentityServiceImpl.identityLinkKey(idpId, providerSubject)).getXid());
+		return PeopleTables.byLink(peopleMap, idpId, providerSubject);
 	}
 
 	private void assertPeopleRegistryEmpty() {
 		try {
-			assertEquals(0, principalMap.proto().getPeopleCount());
-			assertEquals(0, principalMap.proto().getIdentityLinksCount());
+			assertEquals(0, peopleMap.proto().getPeopleCount());
+			assertEquals(0, PeopleTables.linkCount(peopleMap));
 		} catch (ProtoException e) {
 			throw new RuntimeException(e);
 		}

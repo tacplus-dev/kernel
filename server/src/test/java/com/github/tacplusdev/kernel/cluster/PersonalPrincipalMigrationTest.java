@@ -6,7 +6,7 @@ import com.github.tacplusdev.kernel.authz.InMemoryManager;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.key.KeyOuterClass;
-import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -103,8 +103,8 @@ class PersonalPrincipalMigrationTest {
 		snapshot.addTenantUserLinks(row(deviceKey(pid), edge(personKey(xid), revokedAtMs)));
 	}
 
-	private static PrincipalMap boot(Kernel.KernelDiskState snapshot) {
-		PrincipalMap map = new PrincipalMap(new InMemoryManager());
+	private static PeopleMap boot(Kernel.KernelDiskState snapshot) {
+		PeopleMap map = new PeopleMap(new InMemoryManager());
 		ClusterServer.restorePeople(snapshot, map);
 		ClusterServer.migratePersonalPrincipals(snapshot, map);
 		return map;
@@ -127,13 +127,13 @@ class PersonalPrincipalMigrationTest {
 				edge(deviceKey("p1"), 0),
 				edge("/tenants/acme|jody@acme.example", 0)));
 
-		PrincipalMap map = new PrincipalMap(new InMemoryManager());
+		PeopleMap map = new PeopleMap(new InMemoryManager());
 		ClusterServer.restorePeople(snapshot.build(), map);
 		ClusterServer.PersonalPrincipalMigration result =
 				ClusterServer.migratePersonalPrincipals(snapshot.build(), map);
 
 		assertEquals(new ClusterServer.PersonalPrincipalMigration(1, 2, 0, 2), result);
-		Kernel.Person alice = map.getPeople(ALICE);
+		Kernel.Person alice = PeopleTables.person(map, ALICE);
 		assertEquals(List.of(credential("cred-1", 0), credential("cred-2", 1_700_000_500_000L)),
 				alice.getDevicesList());
 	}
@@ -161,14 +161,14 @@ class PersonalPrincipalMigrationTest {
 				edge(personKey(ALICE), 0), edge(personKey(BOB), 0)));
 		linkDevice(snapshot, "disabled", BOB, 0);
 
-		PrincipalMap map = new PrincipalMap(new InMemoryManager());
+		PeopleMap map = new PeopleMap(new InMemoryManager());
 		ClusterServer.restorePeople(snapshot.build(), map);
 		ClusterServer.PersonalPrincipalMigration result =
 				ClusterServer.migratePersonalPrincipals(snapshot.build(), map);
 
 		assertEquals(0, result.migrated());
 		assertEquals(5, result.dropped());
-		for (Kernel.Person person : map.proto().getPeopleList()) {
+		for (Kernel.Person person : PeopleTables.people(map)) {
 			assertEquals(0, person.getDevicesCount(), person.getXid());
 		}
 	}
@@ -185,10 +185,10 @@ class PersonalPrincipalMigrationTest {
 				.addPersonalPrincipals(principal("p1", credential("cred-1", 0)));
 		linkDevice(snapshot, "p1", BOB, 0);
 
-		PrincipalMap map = boot(snapshot.build());
+		PeopleMap map = boot(snapshot.build());
 
-		assertEquals(1, map.getPeople(ALICE).getDevicesCount());
-		assertEquals(0, map.getPeople(BOB).getDevicesCount());
+		assertEquals(1, PeopleTables.person(map, ALICE).getDevicesCount());
+		assertEquals(0, PeopleTables.person(map, BOB).getDevicesCount());
 	}
 
 	/**
@@ -205,10 +205,10 @@ class PersonalPrincipalMigrationTest {
 		linkDevice(snapshot, "p1", ALICE, 0);
 		linkDevice(snapshot, "p2", BOB, 0);
 
-		PrincipalMap map = boot(snapshot.build());
+		PeopleMap map = boot(snapshot.build());
 
-		assertEquals(List.of(credential("cred-1", 0)), map.getPeople(ALICE).getDevicesList());
-		assertEquals(List.of(credential("cred-2", 0)), map.getPeople(BOB).getDevicesList());
+		assertEquals(List.of(credential("cred-1", 0)), PeopleTables.person(map, ALICE).getDevicesList());
+		assertEquals(List.of(credential("cred-2", 0)), PeopleTables.person(map, BOB).getDevicesList());
 	}
 
 	/**
@@ -224,8 +224,8 @@ class PersonalPrincipalMigrationTest {
 				.addPersonalPrincipals(principal("p1", credential("cred-1", 0)));
 		linkDevice(old, "p1", ALICE, 0);
 
-		PrincipalMap migrated = boot(old.build());
-		assertEquals(migrated.getPeople(ALICE), boot(old.build()).getPeople(ALICE),
+		PeopleMap migrated = boot(old.build());
+		assertEquals(PeopleTables.person(migrated, ALICE), PeopleTables.person(boot(old.build()), ALICE),
 				"replaying the old snapshot is the same migration");
 
 		IdentitySnapshot persistence = new IdentitySnapshot(
@@ -242,7 +242,7 @@ class PersonalPrincipalMigrationTest {
 
 		assertEquals(0, written.getPersonalPrincipalsCount());
 		assertEquals(0, written.getTenantUserLinksCount());
-		PrincipalMap afterRestart = new PrincipalMap(new InMemoryManager());
+		PeopleMap afterRestart = new PeopleMap(new InMemoryManager());
 		ClusterServer.restorePeople(written, afterRestart);
 		assertEquals(new ClusterServer.PersonalPrincipalMigration(0, 0, 0, 0),
 				ClusterServer.migratePersonalPrincipals(written, afterRestart));
@@ -253,7 +253,7 @@ class PersonalPrincipalMigrationTest {
 	/** A cold start, and a snapshot from before any device existed, migrate nothing. */
 	@Test
 	void nothingToMigrateIsANoop() throws Exception {
-		PrincipalMap map = new PrincipalMap(new InMemoryManager());
+		PeopleMap map = new PeopleMap(new InMemoryManager());
 		assertEquals(new ClusterServer.PersonalPrincipalMigration(0, 0, 0, 0),
 				ClusterServer.migratePersonalPrincipals(null, map));
 		assertEquals(new ClusterServer.PersonalPrincipalMigration(0, 0, 0, 0),

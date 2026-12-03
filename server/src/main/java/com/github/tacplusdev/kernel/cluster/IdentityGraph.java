@@ -12,20 +12,16 @@ import java.util.function.Predicate;
  * The identity graph: XIDs, the {@code (idp_id, provider_subject)} links that
  * resolve to them, and each person's tenant memberships.
  *
- * <p>This is the contract of the people service (decision records
- * {@code identity-session-credential-2026-10-25} and
- * {@code stratum-per-tenant-2026-10-25}): a service in the {@code people}
- * tenant owns the graph on that tenant's Stratum, and kernel calls it. Until
- * that service exists, {@link KernelIdentityGraph} implements this contract on
- * kernel's own state, so moving the graph is swapping the implementation, not
- * changing a caller. Every write here is one of the record's: the first-login
- * create, a membership the first time an org routes a person, Link (merge),
- * Unlink, delete account and sign out everywhere, a device enrolled on or
- * revoked from a person, a deleted tenant's memberships removed (the
- * tenant-deletion record), a sign-in's time and an XID aged out (the same
- * record's XID ageing). Everything else kernel does with identity — the
- * session credential, its proofs, Merge and Unmerge, the per-tenant exchange —
- * is stateless and stays in kernel.
+ * <p>The graph is kernel's people table, a fleet-scoped root (kernel#2;
+ * roadmap {@code items/flock-design-2026-10-28.md}, "Decided: the identity
+ * graph stays in kernel"), which {@link KernelIdentityGraph} implements. Every
+ * write here is one of the record's: the first-login create, a membership the
+ * first time an org routes a person, Link (merge), Unlink, delete account and
+ * sign out everywhere, a device enrolled on or revoked from a person, a deleted
+ * tenant's memberships removed (the tenant-deletion record), a sign-in's time
+ * and an XID aged out (the same record's XID ageing). Everything else kernel
+ * does with identity — the session credential, its proofs, Merge and Unmerge,
+ * the per-tenant exchange — is stateless and stays in kernel.
  *
  * <p>Each operation is atomic on its own. The invariants are per entry: a link
  * key resolves to at most one XID, and an XID is never reused.
@@ -65,12 +61,14 @@ interface IdentityGraph {
 	String xidForLink(String idpId, String providerSubject);
 
 	/**
-	 * Link: the loser's links and memberships move to the survivor, its index
-	 * rows are repointed, and it is tombstoned with a redirect. {@code mayAbsorb}
-	 * is evaluated on the loser as stored at the moment of the write; when it
-	 * refuses, nothing moves and FAILED_PRECONDITION is thrown.
+	 * Link: two people become one. The older (by creation) survives, whichever
+	 * argument it is: it absorbs the other's links, memberships and devices,
+	 * and the other is tombstoned with a redirect to it. {@code mayAbsorb} is
+	 * evaluated on the person absorbed, as stored at the moment of the write;
+	 * when it refuses, nothing moves and FAILED_PRECONDITION is thrown. Returns
+	 * the survivor.
 	 */
-	Kernel.Person mergePeople(String survivorXid, String loserXid, Predicate<Kernel.Person> mayAbsorb)
+	Kernel.Person mergePeople(String xidA, String xidB, Predicate<Kernel.Person> mayAbsorb)
 			throws IdentityServiceImpl.StatusException;
 
 	/** Unlink: removes one link from the person; the next login with it starts a new person. */

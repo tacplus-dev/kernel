@@ -12,6 +12,7 @@ import com.github.tacplusdev.kernel.model.types.sys.token.TokenOuterClass;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import com.github.tacplusdev.kernel.authz.InMemoryManager;
@@ -99,6 +100,7 @@ class MintServiceTokenKubernetesTest {
                 configMap,
                 new WorkloadMap(new InMemoryManager()),
                 new PrincipalMap(new InMemoryManager()),
+                new PeopleMap(new InMemoryManager()),
                 null,            // writeIdentitySnapshot
                 verifier,
                 KERNEL_AUDIENCE,

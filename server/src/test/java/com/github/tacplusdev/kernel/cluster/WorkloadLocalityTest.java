@@ -17,6 +17,7 @@ import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.clients.vservices.u
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.model.types.vservices.userentitlements.OpaEvalGrpc;
 import com.github.tacplusdev.kernel.model.types.vservices.userentitlements.Userentitlements;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import io.grpc.Context;
@@ -131,6 +132,7 @@ class WorkloadLocalityTest {
 				null,            // configMap
 				workloadMap,
 				new PrincipalMap(new InMemoryManager()),
+				new PeopleMap(new InMemoryManager()),
 				null,            // writeIdentitySnapshot (no disk snapshot in-test)
 				null,            // kubernetesTokenVerifier
 				null,            // kubernetesTokenAudience

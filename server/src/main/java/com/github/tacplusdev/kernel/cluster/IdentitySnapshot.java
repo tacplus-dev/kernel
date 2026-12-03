@@ -20,9 +20,8 @@ import org.slf4j.LoggerFactory;
  * kernel's OWN whole-state snapshot ({@code KernelDiskState}) — signing keys,
  * the public verifying set, the cluster CA + per-service intermediate CAs, the
  * tenant/project tree, workload revocations, standing delegation grants, and
- * the people registry (people, their devices, the link index and the tenant
- * user links) — written as one atomic object on the
- * kernel's local volume. Ephemeral, rebuilt-at-runtime state (cluster
+ * the people table (people, their links, memberships and devices) — written as
+ * one atomic object on the kernel's local volume. Ephemeral, rebuilt-at-runtime state (cluster
  * membership, service health, localities, FQDN, trusted CAs from Config) is
  * deliberately NOT snapshotted.
  *
@@ -57,7 +56,7 @@ public final class IdentitySnapshot {
     private final Supplier<Kernel.ConfigState> configStateReader;
     private final Supplier<List<Kernel.WorkloadRevocation>> revocationsReader;
     private final Supplier<List<Kernel.Grant>> grantsReader;
-    private final Supplier<Kernel.PrincipalState> principalStateReader;
+    private final Supplier<Kernel.PeopleState> peopleReader;
     private final Supplier<List<Kernel.TenantRegistryEntry>> tenantRegistryReader;
 
     /**
@@ -69,7 +68,7 @@ public final class IdentitySnapshot {
      * @param configStateReader    current ConfigState (tenants + tenant_configs + project_configs)
      * @param revocationsReader    current workload revocations (WorkloadState.revocations)
      * @param grantsReader         current standing delegation grants
-     * @param principalStateReader current PrincipalState: people, their devices and links
+     * @param peopleReader         current PeopleState: the people table (kernel#2)
      */
     public IdentitySnapshot(
             String diskDir,
@@ -79,9 +78,9 @@ public final class IdentitySnapshot {
             Supplier<Kernel.ConfigState> configStateReader,
             Supplier<List<Kernel.WorkloadRevocation>> revocationsReader,
             Supplier<List<Kernel.Grant>> grantsReader,
-            Supplier<Kernel.PrincipalState> principalStateReader) {
+            Supplier<Kernel.PeopleState> peopleReader) {
         this(diskDir, keyRotator, verifyingKeysReader, caReader, configStateReader, revocationsReader,
-                grantsReader, principalStateReader, List::of);
+                grantsReader, peopleReader, List::of);
     }
 
     /**
@@ -97,7 +96,7 @@ public final class IdentitySnapshot {
             Supplier<Kernel.ConfigState> configStateReader,
             Supplier<List<Kernel.WorkloadRevocation>> revocationsReader,
             Supplier<List<Kernel.Grant>> grantsReader,
-            Supplier<Kernel.PrincipalState> principalStateReader,
+            Supplier<Kernel.PeopleState> peopleReader,
             Supplier<List<Kernel.TenantRegistryEntry>> tenantRegistryReader) {
         this.base = Paths.get(
                 (diskDir != null && !diskDir.isEmpty()) ? diskDir : "/var/lib/kernel");
@@ -107,7 +106,7 @@ public final class IdentitySnapshot {
         this.configStateReader = configStateReader;
         this.revocationsReader = revocationsReader;
         this.grantsReader = grantsReader;
-        this.principalStateReader = principalStateReader;
+        this.peopleReader = peopleReader;
         this.tenantRegistryReader = tenantRegistryReader;
     }
 
@@ -200,14 +199,14 @@ public final class IdentitySnapshot {
             if (grantsReader != null) {
                 b.addAllGrants(grantsReader.get());
             }
-            if (principalStateReader != null) {
-                Kernel.PrincipalState principals = principalStateReader.get();
-                // personal_principals and tenant_user_links are never written:
-                // the retired /people/<pid> rows are read once at boot and
-                // migrated (kernel#18), and the link rows only feed that
-                // migration (kernel#4).
-                b.addAllPeople(principals.getPeopleList());
-                b.addAllIdentityLinks(principals.getIdentityLinksList());
+            if (peopleReader != null) {
+                // people and identity_links (11, 13), the rows of kernels before
+                // kernel#2, are never written: they are copied into the people
+                // table once at boot. personal_principals and tenant_user_links
+                // are never written either: the retired /people/<pid> rows are
+                // read once at boot and migrated (kernel#18), and the link rows
+                // only feed that migration (kernel#4).
+                b.addAllPersonEntries(peopleReader.get().getPeopleList());
             }
             if (tenantRegistryReader != null) {
                 b.addAllTenantRegistry(tenantRegistryReader.get());

@@ -32,6 +32,7 @@ import com.github.tacplusdev.kernel.model.types.vservices.proxypolicy.Proxypolic
 import com.github.tacplusdev.kernel.model.types.common.credentials.Credentials;
 import com.github.tacplusdev.kernel.model.types.sys.signin.Signin;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import io.grpc.Status;
@@ -455,6 +456,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			ConfigMap configMap,
 			WorkloadMap workloadMap,
 			PrincipalMap principalMap,
+			PeopleMap peopleMap,
 			Runnable writeIdentitySnapshot,
 			@Nullable KubernetesTokenVerifier kubernetesTokenVerifier,
 			@Nullable String kubernetesTokenAudience,
@@ -483,7 +485,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		this.principalMap = java.util.Objects.requireNonNull(principalMap,
 				"principalMap is required — the personal-principal registry backs device login");
 		this.writeIdentitySnapshot = writeIdentitySnapshot != null ? writeIdentitySnapshot : () -> { };
-		this.identityGraph = new KernelIdentityGraph(this.principalMap, this.writeIdentitySnapshot,
+		this.identityGraph = new KernelIdentityGraph(java.util.Objects.requireNonNull(peopleMap,
+				"peopleMap is required — the people table backs every login and mint"), this.writeIdentitySnapshot,
 				() -> peopleSignupsPaused.getAsBoolean());
 		// Default to the fail-closed UNIMPLEMENTED verifier so an un-wired kernel
 		// never silently accepts a kubernetes_token.
@@ -1663,8 +1666,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	/**
 	 * The record's Link: two credentials of two people, both presented, become
 	 * one person. The older XID survives (identity graph huddle item 13); the
-	 * other's links and memberships move to it, its index rows are repointed,
-	 * and it is tombstoned with a redirect. The response is the survivor's
+	 * other's links, memberships and devices move to it by the people table's
+	 * generated merge, and it is tombstoned with a redirect. The response is the survivor's
 	 * credential carrying both credentials' proofs, so the session that asked
 	 * now holds every sign-in it just proved.
 	 *
@@ -1691,13 +1694,11 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 					.setCredential(resignCredential(a, personA.getGeneration(), proofs).getProto())
 					.build();
 		}
-		boolean aSurvives = personA.getCreatedAtMs() <= personB.getCreatedAtMs();
-		TokenWrapper survivorCredential = aSurvives ? a : b;
-		TokenWrapper loserCredential = aSurvives ? b : a;
-
-		Kernel.Person survivor = identityGraph.mergePeople(
-				(aSurvives ? personA : personB).getXid(), (aSurvives ? personB : personA).getXid(),
-				loser -> request.getConfirm() || isFreshFromCredential(loser, loserCredential));
+		// The graph keeps the older person (identity graph huddle item 13).
+		Kernel.Person survivor = identityGraph.mergePeople(personA.getXid(), personB.getXid(),
+				loser -> request.getConfirm()
+						|| isFreshFromCredential(loser, loser.getXid().equals(personA.getXid()) ? a : b));
+		TokenWrapper survivorCredential = survivor.getXid().equals(personA.getXid()) ? a : b;
 		return Kernel.MergePeopleResponse.newBuilder()
 				.setCredential(resignCredential(survivorCredential, survivor.getGeneration(), proofs).getProto())
 				.build();

@@ -101,6 +101,8 @@ class MintExternalServiceTokenTest {
 		assertEquals(SERVICE_SUB, token.getSubject());
 		assertEquals(ANTHROPIC_AUD, token.getAudience());
 		assertEquals("external", token.getTokenUse());
+		// kernel#112: the far side's verifier checks the claim, not the SPIFFE path's shape.
+		assertEquals(IdentityServiceImpl.SUB_TYPE_SERVICE, token.getSubType());
 		assertEquals("/system", token.getNamespace());
 		assertWithinSkew(now, token.getIssuedAt());
 		assertEquals(now + 600, token.getExpiration());

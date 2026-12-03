@@ -161,6 +161,20 @@ class MintExternalTokenTest {
 		assertEquals(TENANT_NAMESPACE, external.getNamespace());
 	}
 
+	/** A remote-site audience (kernel#112) is a service's own token alone, never a user's. */
+	@Test
+	void aPolicyAppendingARemoteSiteAudienceIsRefused() throws Exception {
+		String accessToken = userAccessToken();
+		opa.proxyPolicyResult = Proxypolicy.ProxyPolicyEvalResult.newBuilder()
+				.setAllow(true)
+				.addAppendAud("remote:siteb:redo")
+				.build();
+
+		ProtoException e = assertThrows(ProtoException.class, () -> mintExternal(accessToken));
+
+		assertEquals(ProtoException.PERMISSION_DENIED, e.getCode());
+	}
+
 	/**
 	 * A caller token that verifies but carries no namespace is refused by the RPC
 	 * itself, as an INVALID_ARGUMENT, before the policy is asked: not with an

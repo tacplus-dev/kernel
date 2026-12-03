@@ -33,6 +33,33 @@ public final class StringUtils {
         return sb.toString();
     }
 
+    /**
+     * The name protoc's Java generator gives a field's accessors, after
+     * {@code get}/{@code set}: an underscore is dropped and the next letter
+     * capitalized, and so is a letter after a digit ({@code k8s_token_file} is
+     * {@code K8STokenFile}). Generated code that calls an accessor must use it.
+     */
+    public static String protoAccessorName(String field) {
+        StringBuilder sb = new StringBuilder();
+        boolean capNext = true;
+        for (int i = 0; i < field.length(); i++) {
+            char c = field.charAt(i);
+            if (Character.isLowerCase(c)) {
+                sb.append(capNext ? Character.toUpperCase(c) : c);
+                capNext = false;
+            } else if (Character.isUpperCase(c)) {
+                sb.append(c);
+                capNext = false;
+            } else if (Character.isDigit(c)) {
+                sb.append(c);
+                capNext = true;
+            } else {
+                capNext = true;
+            }
+        }
+        return sb.toString();
+    }
+
     /** Converts PascalCase to lowerCamelCase, or snake_case/kebab-case to lowerCamelCase */
     public static String toLowerCamelCase(String s) {
         if (s.isEmpty()) return s;

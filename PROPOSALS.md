@@ -5,6 +5,12 @@ the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
 - **<title>** (<date>, <issue/run link>): <what and why>
+- **Pin main's `depends` to their lines, not their heads** (2026-12-02, #105): `depends` and `test-depends` name no
+  version, so `just generate` resolves each at its repository's head, and a dependency moving its tacplus floor
+  past kernel's pin turns main full red with no kernel change (#105: opa and llmproxy moved to 2.7, then to 2.8,
+  in a day). #105 moved kernel's floor to 2.8 to follow them; `name@MAJOR.MINOR` (tacplus docs/USER.md, `depends`)
+  would make such a move a relock that kernel takes in a commit instead. Pinning needs each dependency's line whose
+  releases fit kernel's floor; #104 does the same for the 2.6 release lines.
 - **The token audience from `Config`, and `Bootstrap` reads the fixed config path** (2026-12-01, #93; design in
   #93's comment; parent tacplus-dev/operator#17, whose approval it does not inherit): a new
   `Kernel.Config.k8s_token_audience` (default `schematic-kernel`) replaces the `KERNEL_K8S_TOKEN_AUDIENCE` that

@@ -1,0 +1,48 @@
+the local build of kernel f685ac3, the gates full on base c87b65c, in the build image it pins, on this looper VM: its full log is /var/lib/looper-cache/work/kernel/runs/20261203T030536Z-issue-47/builds/20261203T030634Z-268207248.log
+it is waiting for a build slot: all 2 of this looper VM's (LOOPER_VM_BUILDS) are taken: doppelganger#30 7ea7df4, eventbus#56 247f897
+[2026-12-03T03:16:36Z] waiting for the local build's verdict: running since 10m
+[2026-12-03T03:26:36Z] waiting for the local build's verdict: running since 20m
+[2026-12-03T03:36:36Z] waiting for the local build's verdict: running since 30m
+it took build slot 2 of 2 after 2047s waiting
+verdict: failure: fail: just gates exited 1: error: recipe `generate` failed with exit code 1; error: recipe `gates` failed with exit code 1
+its log's end (/var/lib/looper-cache/work/kernel/runs/20261203T030536Z-issue-47/builds/20261203T030634Z-268207248.log has it all):
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
+HEAD is now at 43035bd Merge pull request #25 from tacplus-dev/looper/mr-registry-24
+2026-12-03T03:41:14.241Z	INFO	proto source ready
+2026-12-03T03:41:14.241Z	INFO	loaded registry	{"path": "/root/.tacplus/cache/proto/github.com-tacplus-dev-registry-18221b1b6d49/registry.yaml", "services": 33, "vservices": 5}
+2026-12-03T03:41:14.244Z	INFO	cloning proto source (first run)	{"url": "https://github.com/tacplus-dev/opa.git", "cache": "/root/.tacplus/cache/proto/github.com-tacplus-dev-opa-48cf3bef63d6"}
+Cloning into '/root/.tacplus/cache/proto/github.com-tacplus-dev-opa-48cf3bef63d6'...
+From https://github.com/tacplus-dev/opa
+ * branch            HEAD       -> FETCH_HEAD
+Note: switching to 'FETCH_HEAD'.
+
+You are in 'detached HEAD' state. You can look around, make experimental
+changes and commit them, and you can discard any commits you make in this
+state without impacting any branches by switching back to a branch.
+
+If you want to create a new branch to retain commits you create, you may
+do so (now or later) by using -c with the switch command. Example:
+
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
+HEAD is now at bcb101b Merge pull request #29 from tacplus-dev/looper/mr-opa-28
+2026-12-03T03:41:14.851Z	INFO	proto source ready
+2026-12-03T03:41:14.851Z	INFO	resolved dependency	{"name": "opa", "repo": "https://github.com/tacplus-dev/opa.git", "tag": "latest", "dir": "/root/.tacplus/cache/proto/github.com-tacplus-dev-opa-48cf3bef63d6/proto"}
+Error: depends: reading "opa"'s own depends: tacplus.yaml: this project needs tacplus 2.8 or a later 2.x; running 2.6.17
+error: recipe `generate` failed with exit code 1
+error: recipe `gates` failed with exit code 1
+[2026-12-03T03:41:15Z] verdict: FAIL: just gates exited 1: error: recipe `generate` failed with exit code 1; error: recipe `gates` failed with exit code 1
+verdict: failure: fail: just gates exited 1: error: recipe `generate` failed with exit code 1; error: recipe `gates` failed with exit code 1

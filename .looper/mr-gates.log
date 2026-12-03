@@ -1,0 +1,19 @@
+the local build of kernel ea74d66, the gates full on base c87b65c, in the build image it pins, on this looper VM: its full log is /var/lib/looper-cache/work/kernel/runs/20261203T010626Z-issue-105/builds/20261203T010725Z-340632543.log
+it is waiting for a build slot: all 2 of this looper VM's (LOOPER_VM_BUILDS) are taken: cluster#85 27dd223, looper#373 3b1a417
+[2026-12-03T01:17:26Z] waiting for the local build's verdict: running since 10m
+[2026-12-03T01:27:26Z] waiting for the local build's verdict: running since 20m
+[2026-12-03T01:37:26Z] waiting for the local build's verdict: running since 30m
+[2026-12-03T01:47:26Z] waiting for the local build's verdict: running since 40m
+[2026-12-03T01:57:26Z] waiting for the local build's verdict: running since 50m
+[2026-12-03T02:07:26Z] waiting for the local build's verdict: running since 1h
+[2026-12-03T02:17:26Z] waiting for the local build's verdict: running since 1h10m
+[2026-12-03T02:27:26Z] waiting for the local build's verdict: running since 1h20m
+[2026-12-03T02:37:26Z] waiting for the local build's verdict: running since 1h30m
+[2026-12-03T02:47:26Z] waiting for the local build's verdict: running since 1h40m
+[2026-12-03T02:57:26Z] waiting for the local build's verdict: running since 1h50m
+[2026-12-03T03:07:26Z] waiting for the local build's verdict: running since 2h
+[2026-12-03T03:17:26Z] waiting for the local build's verdict: running since 2h10m
+[2026-12-03T03:27:27Z] waiting for the local build's verdict: running since 2h21m
+[2026-12-03T03:37:27Z] waiting for the local build's verdict: running since 2h31m
+[2026-12-03T03:47:27Z] waiting for the local build's verdict: running since 2h41m
+[2026-12-03T03:57:27Z] waiting for the local build's verdict: running since 2h51m

@@ -1,0 +1,15 @@
+the local build of kernel 6d47616, the gates full on base c87b65c, in the build image it pins, on this looper VM: its full log is /var/lib/looper-cache/work/kernel/runs/20261203T002304Z-issue-113/builds/20261203T014750Z-1937421277.log
+it is waiting for a build slot: all 2 of this looper VM's (LOOPER_VM_BUILDS) are taken: fleet-seatrials#117 802c215, mailbox#28 f793dfc
+[2026-12-03T01:57:51Z] waiting for the local build's verdict: running since 10m
+[2026-12-03T02:07:51Z] waiting for the local build's verdict: running since 20m
+[2026-12-03T02:17:51Z] waiting for the local build's verdict: running since 30m
+[2026-12-03T02:27:51Z] waiting for the local build's verdict: running since 40m
+[2026-12-03T02:37:51Z] waiting for the local build's verdict: running since 50m
+[2026-12-03T02:47:51Z] waiting for the local build's verdict: running since 1h
+[2026-12-03T02:57:51Z] waiting for the local build's verdict: running since 1h10m
+[2026-12-03T03:07:51Z] waiting for the local build's verdict: running since 1h20m
+[2026-12-03T03:17:51Z] waiting for the local build's verdict: running since 1h30m
+[2026-12-03T03:27:51Z] waiting for the local build's verdict: running since 1h40m
+[2026-12-03T03:37:51Z] waiting for the local build's verdict: running since 1h50m
+[2026-12-03T03:47:51Z] waiting for the local build's verdict: running since 2h
+[2026-12-03T03:57:51Z] waiting for the local build's verdict: running since 2h10m

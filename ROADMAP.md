@@ -32,6 +32,7 @@ Built inside the fleet build from a manifest, not standalone. Ported from SeaBea
 - Workload tokens for VMs outside the cluster: a GCE instance identity token from an allow-listed project and service account → a 1 h workload token (#80; tacplus-dev/roadmap:decisions/offcluster-tokens-2026-11-28.md; Jody 2026-11-28)
 - The kernel in Rust: a parallel rewrite with a looper on it; the Java kernel stays in production until parity (#90). Jody, 2026-11-30: "We need to rewrite kernel in rust. Maybe we put a looper on that and see where it gets."
 - Token audience from Config, not KERNEL_K8S_TOKEN_AUDIENCE; Bootstrap reads the fixed config path (uni-config, operator#17) ([#93](https://github.com/tacplus-dev/kernel/issues/93)). Part of operator#17 (the uni-config defines a deployment entirely), approved and in the first release's scope; hub, 2026-12-01, under Jody's "I think we need all of this. And we should do it in parallel".
+- Inherited (looper#264): Trace tokens for event trace: kernel-signed, minimal claims, ≤1h; the tenant and platform trace roles; watches audited (#113), the other half of tacplus-dev/tacplus#265, which is approved; its approval came with it (looper#342). The looper, 2026-12-03.
 
 ## Later
 - Investigate and retire kmaker once kernel uses the member port (#29)

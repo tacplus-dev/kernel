@@ -1,0 +1,1 @@
+- 2026-12-03 looper issue Product layer: hold sys tenantdeletion.TenantDeletions, one row per tombstoned tid (for tacplus#475) (#75)

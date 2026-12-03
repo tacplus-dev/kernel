@@ -160,6 +160,8 @@ the looper then marks it `promoted` or `declined` here with the date.
   advanced network config with a member endpoint and no client endpoint would close that surface (not the
   member one, #24). Needs a test that a `HazelcastClient` is refused, and a check that nothing (tooling,
   debugging) connects as a client today.
+  Done in #47: a member endpoint only (`ClusterServer.hazelcastConfig`), `KernelMemberTransportTest` refuses a
+  `HazelcastClient`; GitHub code search finds no Hazelcast client in tacplus-dev.
 - **Keep a "stays open" issue's number away from closing keywords** (2026-11-13, #59): #44 was to stay open until a
   patched Hazelcast, but GitHub closed it when a93f085 reached main: its message wraps "the check that" / "closes
   #44" across a line, and "closes #44" is a closing keyword. Landed commits that only record a wait should say

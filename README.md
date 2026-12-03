@@ -34,6 +34,29 @@ kernel.proto imports `generated/*.proto`, which the fleet build synthesizes from
 the deployment. Kernel is the centre of the fleet build (roadmap item `tacplus-registry-and-floor`),
 so it is built there, from a manifest, not alone.
 
+## A tenant's sign-in settings
+
+A tenant's settings live in its own Stratum, and kernel learns the ones it needs by push (#70; tacplus-dev/roadmap
+`decisions/skipper-and-admiral-2026-11-01.md`, addendum 2026-11-19). The slice is `credentials.KernelTenantSettings`:
+the tenant's `signin.Tenant` (the providers its sign-in page offers, its OIDC IdP, its registered domains, its join
+mode, the flow's durations) and its user token lifetimes (`access_token_lifetime_seconds`,
+`refresh_token_lifetime_seconds`; 0 is the deployment's `Config` value, and both are capped at
+`max_token_lifetime_seconds`).
+
+**The push.** The tenant's Stratum, with tacplus's generated publisher, holds one `configpush.ConfigPush/Push` stream
+to kernel: a snapshot when it opens, then each new version, under kernel's registered `tenant_slice_field` 1.
+Kernel serves tacplus's generated receiver. It admits only `spiffe://<td>/tenants/<tid>/services/stratum` in its own
+trust domain, for a tid its tenant registry holds (#69); anything else is PERMISSION_DENIED. A version that is not
+above the one held is acked `STALE` and changes nothing. Kernel holds the settings in memory only, so after a restart
+it holds none until each tenant's Stratum reconnects and pushes its snapshot again.
+
+**Fail closed.** A sign-in into a tenant kernel holds no settings for is refused PERMISSION_DENIED before anything is
+written. This covers a people provider's login that the claim matchers route to the tenant, a login through the
+tenant's own IdP, and the CLI broker's. A people-provider login is also refused when the settings do not offer
+that provider. The reserved `people` tenant, the root and `/system` need no settings. A sub-tenant signs in under
+its top tenant's. The settings' IdP, domains, join mode and proof age are not enforced by kernel yet: that is the
+login flow of #26.
+
 ## Workload tokens for VMs outside the cluster
 
 A VM outside the cluster (a looper VM first) gets a kernel workload token by presenting its GCE instance identity

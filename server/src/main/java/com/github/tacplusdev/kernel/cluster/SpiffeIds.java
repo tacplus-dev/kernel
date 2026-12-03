@@ -20,7 +20,9 @@ import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
  *       tenant-owned instance, rooted at its tenant's tid (kernel#23). The
  *       instance still acts in its tenant's name, {@code /tenants/<name>}:
  *       its token's namespace claim is resolved from the tid
- *       ({@link TenantIds#namespaceOfSubject}), never read off the path.</li>
+ *       ({@link TenantIds#namespaceOfSubject}), never read off the path. A
+ *       fleet product's service is {@code spiffe://<td>/products/<name>/services/<svc>},
+ *       built by {@link Spiffe#productServiceSpiffeId} ({@link ProductIds}).</li>
  *   <li>The authorization-tree root is {@code "/"}, at-or-above every
  *       {@code /system...} and {@code /tenants...} namespace.</li>
  * </ul>

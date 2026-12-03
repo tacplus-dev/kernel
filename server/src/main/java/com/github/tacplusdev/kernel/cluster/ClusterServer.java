@@ -701,6 +701,14 @@ public class ClusterServer {
 			} catch (Exception e) {
 				logger.error("Failed to check tenant names for the shape of a tid: {}", e.getMessage());
 			}
+			// A delegate the product layer refuses (kernel#63) mints nothing;
+			// every mint checks again, and this says so at boot.
+			for (Kernel.Delegate delegate : delegates) {
+				String refusal = ProductIds.refusal(delegate, delegates);
+				if (refusal != null) {
+					logger.error("Delegate refused: {}: it mints nothing", refusal);
+				}
+			}
 
 			// Mandatory, fail-closed Authorizer shared by the kernel's token-auth
 			// gRPC wrappers. The kernel is the JWKS authority, so it uses a LOCAL

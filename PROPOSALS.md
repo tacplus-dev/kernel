@@ -5,6 +5,12 @@ the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
 - **<title>** (<date>, <issue/run link>): <what and why>
+- **A product's Kubernetes namespace checked exactly, with the deployment's name in `Config`** (2026-12-02, #63):
+  kernel binds a product delegate to `tac-*-<name>` (`ProductIds.isProductsKubernetesNamespace`) because it does
+  not hold its deployment's name. With a hyphen in the deployment name, `tac-a-b-app` has the shape of product
+  `b-app` and of product `app`, so the check refuses a matcher in the wrong layer but cannot tell those two apart.
+  A `Config.deployment` the operator renders (tacplus-dev/operator#33) would make it `tac-<deployment>-<name>`
+  exactly, and let kernel tell the platform's own `tac-<deployment>` apart too.
 - **The token audience from `Config`, and `Bootstrap` reads the fixed config path** (2026-12-01, #93; design in
   #93's comment; parent tacplus-dev/operator#17, whose approval it does not inherit): a new
   `Kernel.Config.k8s_token_audience` (default `schematic-kernel`) replaces the `KERNEL_K8S_TOKEN_AUDIENCE` that

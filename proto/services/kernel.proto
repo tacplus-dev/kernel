@@ -1159,6 +1159,17 @@ message Delegate {
   // tenant's tid (kernel#23). Every token minted for it takes its namespace
   // claim, /tenants/<tenant>, from the tid's record.
   //
+  // A fleet product's service (kernel#63; tacplus-dev/roadmap
+  // decisions/products-layer-2026-11-08.md) sets /products/<product>: the
+  // minted subject is spiffe://<td>/products/<product>/services/<name>, the
+  // namespace claim /products/<product>, and the token carries no tid. The
+  // product name follows [a-z][a-z0-9-]{0,30}[a-z0-9], never a tid's shape nor
+  // a reserved name (system, tenants, products, tacplus, ...). Its
+  // kubernetes_service_accounts must all name the product's own Kubernetes
+  // namespace, tac-<deployment>-<product>, and it names no cloud_identities; a
+  // /system or tenant-owned delegate naming that namespace is refused. A
+  // refused delegate mints nothing.
+  //
   // This is the ONLY place a service's tenant is configured. Nothing a service
   // sends can influence it: the tenant reaches the rest of the fleet solely as
   // part of the SPIFFE subject kernel stamps here.

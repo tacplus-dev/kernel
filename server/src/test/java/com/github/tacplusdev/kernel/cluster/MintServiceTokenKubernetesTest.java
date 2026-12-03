@@ -6,18 +6,28 @@ import com.github.tacplusdev.kernel.model.chassis.key.ImmutableKey;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
 import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
 import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
+import com.github.tacplusdev.kernel.model.chassis.x509.ImmutableCert;
+import com.github.tacplusdev.kernel.model.chassis.x509.ImmutableCertChain;
+import com.github.tacplusdev.kernel.model.types.sys.cloudvendor.Cloudvendor;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
+import com.github.tacplusdev.kernel.model.types.sys.key.KeyOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.token.TokenOuterClass;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
+import com.github.tacplusdev.kernel.model.types.sys.x509.X509;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import com.github.tacplusdev.kernel.authz.InMemoryManager;
 import io.grpc.Status;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.cert.X509Certificate;
+import java.security.spec.ECGenParameterSpec;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -27,6 +37,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -50,6 +61,12 @@ class MintServiceTokenKubernetesTest {
     private static final String BETA_NS = "/tenants/beta";
     private static final String ACME_SA = "docmanager-acme";
     private static final String BETA_SA = "docmanager-beta";
+    // A fleet product's service (kernel#63): once per fleet, in the product's
+    // own Kubernetes namespace, tac-<deployment>-<name>.
+    private static final String PRODUCT = "billing";
+    private static final String PRODUCT_NS = "/products/" + PRODUCT;
+    private static final String PRODUCT_K8S_NS = "tac-dev-" + PRODUCT;
+    private static final String PRODUCT_DELEGATE_NAME = "invoices";
     private static final Caller CALLER = new Caller("", "test-req");
 
     // ---- Harness -----------------------------------------------------------
@@ -58,6 +75,7 @@ class MintServiceTokenKubernetesTest {
     private final List<JwkOuterClass.Jwk> verifyingKeys = new CopyOnWriteArrayList<>();
     private final List<Kernel.Delegate> delegates = new ArrayList<>();
     private final ConfigMap configMap = new ConfigMap(new InMemoryManager());
+    private final ImmutableCertChain signingCa = newSigningCa();
     private KeyRotator keyRotator;
 
     /** The tenants the tenant-owned delegates name: kernel holds a record, with a tid, for each. */
@@ -89,7 +107,7 @@ class MintServiceTokenKubernetesTest {
                 List::of,        // grants
                 null,            // grantsWriter (no grant revocation on these paths)
                 null,            // serviceEntitlements
-                null,            // signingCa (unused on the k8s/credpair mint path)
+                signingCa,       // for X509Mint; unused on the k8s/credpair mint path
                 name -> null,    // serviceCaReader
                 (name, chain) -> { }, // serviceCaWriter
                 () -> TRUST_DOMAIN,
@@ -582,7 +600,234 @@ class MintServiceTokenKubernetesTest {
         assertEquals(prodNs, prod.getNamespace());
     }
 
+    /**
+     * A fleet product's service (kernel#63; tacplus-dev/roadmap
+     * decisions/products-layer-2026-11-08.md) runs in its product's own
+     * Kubernetes namespace, tac-<deployment>-<name>. Its identity is rooted at
+     * the product, it acts in the product's namespace, and it is in no tenant,
+     * so it carries no tid. The same service account in another namespace
+     * matches nothing.
+     */
+    @Test
+    void aProductInstanceIsMatchedInItsProductsOwnNamespace() throws Exception {
+        addDelegate(PRODUCT_DELEGATE_NAME, PRODUCT_NS, PRODUCT_K8S_NS, PRODUCT_DELEGATE_NAME);
+
+        TokenWrapper product = mintAccessFor(PRODUCT_K8S_NS, PRODUCT_DELEGATE_NAME);
+
+        assertEquals("spiffe://" + TRUST_DOMAIN + "/products/" + PRODUCT + "/services/" + PRODUCT_DELEGATE_NAME,
+                product.getSubject());
+        assertEquals(PRODUCT_NS, product.getNamespace());
+        assertNull(product.getTid(), "a product is not a tenant: its token carries no tid");
+        assertEquals(PRODUCT, product.product());
+        assertEquals("service", product.getSubType());
+        // The service path is the bare service name, as for the other two roots.
+        assertEquals(PRODUCT_DELEGATE_NAME, product.servicePath());
+        Spiffe.Layer layer = Spiffe.callerLayer(product.getNamespace(), product.getSubject(), true);
+        assertEquals(Spiffe.LayerKind.PRODUCT, layer.kind);
+        assertEquals(PRODUCT, layer.product);
+        assertEquals(ProtoException.PERMISSION_DENIED,
+                codeOf(() -> mintAccessFor("tac-dev-other", PRODUCT_DELEGATE_NAME)),
+                "the service account of a namespace no product's delegate names matches nothing");
+    }
+
+    /** aud is the same as a /system service's: who the caller is, is its subject and namespace. */
+    @Test
+    void aProductTokensAudienceIsUnchanged() throws Exception {
+        addDelegateWithSa(K8S_NAMESPACE, K8S_SA);
+        addDelegate(PRODUCT_DELEGATE_NAME, PRODUCT_NS, PRODUCT_K8S_NS, PRODUCT_DELEGATE_NAME);
+
+        assertEquals(mintAccessForSa(K8S_SA).getAudience(),
+                mintAccessFor(PRODUCT_K8S_NS, PRODUCT_DELEGATE_NAME).getAudience());
+    }
+
+    /** A product's service gets the certificate of its subject: the leaf's URI SAN is the product identity. */
+    @Test
+    void aProductInstancesCertificateNamesItsProductIdentity() throws Exception {
+        addDelegate(PRODUCT_DELEGATE_NAME, PRODUCT_NS, PRODUCT_K8S_NS, PRODUCT_DELEGATE_NAME);
+        TokenWrapper product = mintAccessFor(PRODUCT_K8S_NS, PRODUCT_DELEGATE_NAME);
+        IdentityServiceImpl svc = newService(FakeKubernetesTokenVerifier.neverCalled());
+
+        X509.X509CertChain chain = svc.mintX509Cert(CALLER, Tokenrequest.X509MintRequest.newBuilder()
+                .setAud("kernel")
+                .setInputToken(product.getBase64())
+                .setCertRequest(X509.X509CertRequest.newBuilder()
+                        .setKey(publicKeyProto(PRODUCT_DELEGATE_NAME + "-tls", generateEcKeyPair()))
+                        .setExp(Instant.now().getEpochSecond() + 600))
+                .build());
+
+        X509Certificate leaf = ImmutableCert.from(chain.getChain(0)).getX509Certificate();
+        List<String> sans = leaf.getSubjectAlternativeNames().stream()
+                .map(entry -> String.valueOf(entry.get(1)))
+                .toList();
+        assertTrue(sans.contains(product.getSubject()), sans.toString());
+        assertEquals("CN=" + PRODUCT_DELEGATE_NAME, leaf.getSubjectX500Principal().getName());
+    }
+
+    /**
+     * A product's name follows the grammar [a-z][a-z0-9-]{0,30}[a-z0-9], never
+     * a tid's shape (kernel#31: 8 of [0-9a-z]) and never a reserved name. A
+     * delegate naming such a product mints nothing.
+     */
+    @Test
+    void aTidShapedOrReservedProductNameIsRefused() {
+        for (String name : List.of("q1w2e3r4", "abcdefgh", "12345678",
+                "system", "tenants", "products", "tacplus", "users", "services",
+                "Billing", "-billing", "billing-", "b", "a" + "b".repeat(32))) {
+            delegates.clear();
+            String k8sNs = "tac-dev-" + name;
+            addDelegate(PRODUCT_DELEGATE_NAME, "/products/" + name, k8sNs, PRODUCT_DELEGATE_NAME);
+            assertEquals(ProtoException.PERMISSION_DENIED,
+                    codeOf(() -> mintAccessFor(k8sNs, PRODUCT_DELEGATE_NAME)), name);
+        }
+        for (String namespace : List.of("/products", "/products/", "/products/billing/eu")) {
+            delegates.clear();
+            addDelegate(PRODUCT_DELEGATE_NAME, namespace, PRODUCT_K8S_NS, PRODUCT_DELEGATE_NAME);
+            assertEquals(ProtoException.PERMISSION_DENIED,
+                    codeOf(() -> mintAccessFor(PRODUCT_K8S_NS, PRODUCT_DELEGATE_NAME)), namespace);
+        }
+    }
+
+    /**
+     * A product's identity is attested by its own namespace only. A product
+     * delegate whose matcher names any other Kubernetes namespace (the
+     * platform's, a tenant's tac-<deployment>-<tid>, another product's) mints
+     * nothing, so a /system or tenant workload cannot obtain it.
+     */
+    @Test
+    void aProductDelegateMatchingAnotherNamespaceIsRefused() {
+        for (String k8sNs : List.of(K8S_NAMESPACE, "tac-dev", "tac-dev-q1w2e3r4", "tac-dev-payroll",
+                "tac-" + PRODUCT, PRODUCT, "tac-dev-" + PRODUCT + "-x")) {
+            delegates.clear();
+            addDelegate(PRODUCT_DELEGATE_NAME, PRODUCT_NS, k8sNs, PRODUCT_DELEGATE_NAME);
+            assertEquals(ProtoException.PERMISSION_DENIED,
+                    codeOf(() -> mintAccessFor(k8sNs, PRODUCT_DELEGATE_NAME)), k8sNs);
+        }
+        // A product name whose last segment has a tid's shape would name a
+        // tenant's namespace (tac-<deployment>-<tid>): it is never a product's.
+        delegates.clear();
+        addDelegate(PRODUCT_DELEGATE_NAME, "/products/dev-q1w2e3r4", "tac-a-dev-q1w2e3r4", PRODUCT_DELEGATE_NAME);
+        assertEquals(ProtoException.PERMISSION_DENIED,
+                codeOf(() -> mintAccessFor("tac-a-dev-q1w2e3r4", PRODUCT_DELEGATE_NAME)));
+    }
+
+    /**
+     * A /system or tenant-owned delegate whose matcher names a product's
+     * Kubernetes namespace mints nothing: a workload there is the product's,
+     * and gets the product's identity or none.
+     */
+    @Test
+    void aSystemOrTenantDelegateInAProductsNamespaceIsRefused() throws Exception {
+        addDelegate(PRODUCT_DELEGATE_NAME, PRODUCT_NS, PRODUCT_K8S_NS, PRODUCT_DELEGATE_NAME);
+        addDelegate(DELEGATE_NAME, "", PRODUCT_K8S_NS, K8S_SA);
+        addDelegate(TENANT_DELEGATE_NAME, ACME_NS, PRODUCT_K8S_NS, ACME_SA);
+
+        assertEquals(ProtoException.PERMISSION_DENIED, codeOf(() -> mintAccessFor(PRODUCT_K8S_NS, K8S_SA)));
+        assertEquals(ProtoException.PERMISSION_DENIED, codeOf(() -> mintAccessFor(PRODUCT_K8S_NS, ACME_SA)));
+        // The product's own service still mints.
+        assertEquals(PRODUCT_NS, mintAccessFor(PRODUCT_K8S_NS, PRODUCT_DELEGATE_NAME).getNamespace());
+    }
+
+    /** A /system and a tenant-owned workload, in their own namespaces, get their own identities, never a product's. */
+    @Test
+    void aSystemOrTenantWorkloadCannotObtainAProductIdentity() throws Exception {
+        addDelegate(PRODUCT_DELEGATE_NAME, PRODUCT_NS, PRODUCT_K8S_NS, PRODUCT_DELEGATE_NAME);
+        addDelegateWithSa(K8S_NAMESPACE, K8S_SA);
+        addDelegate(TENANT_DELEGATE_NAME, ACME_NS, "tac-dev-q1w2e3r4", TENANT_DELEGATE_NAME);
+
+        TokenWrapper system = mintAccessForSa(K8S_SA);
+        TokenWrapper tenant = mintAccessFor("tac-dev-q1w2e3r4", TENANT_DELEGATE_NAME);
+        assertEquals("/system", system.getNamespace());
+        assertEquals(ACME_NS, tenant.getNamespace());
+        assertEquals("", system.product());
+        assertEquals("", tenant.product());
+        // The product's service account name, presented from their namespaces, is no match.
+        assertEquals(ProtoException.PERMISSION_DENIED,
+                codeOf(() -> mintAccessFor(K8S_NAMESPACE, PRODUCT_DELEGATE_NAME)));
+        assertEquals(ProtoException.PERMISSION_DENIED,
+                codeOf(() -> mintAccessFor("tac-dev-q1w2e3r4", PRODUCT_DELEGATE_NAME)));
+    }
+
+    /** A product's identity is attested by its Kubernetes namespace only, never a cloud identity. */
+    @Test
+    void aProductDelegateWithACloudIdentityIsRefused() {
+        delegates.add(Kernel.Delegate.newBuilder()
+                .setName(PRODUCT_DELEGATE_NAME)
+                .setTenantNamespace(PRODUCT_NS)
+                .addKubernetesServiceAccounts(Kernel.KubernetesServiceAccountMatcher.newBuilder()
+                        .setKubernetesNamespace(PRODUCT_K8S_NS)
+                        .setKubernetesServiceAccount(PRODUCT_DELEGATE_NAME))
+                .addCloudIdentities(Kernel.CloudIdentityMatcher.newBuilder()
+                        .setVendor(Cloudvendor.CloudVendor.CLOUD_VENDOR_GCP)
+                        .setGcpProjectId("p")
+                        .setExpectedIdentity("invoices@p.iam.gserviceaccount.com"))
+                .build());
+
+        assertEquals(ProtoException.PERMISSION_DENIED,
+                codeOf(() -> mintAccessFor(PRODUCT_K8S_NS, PRODUCT_DELEGATE_NAME)));
+    }
+
+    /** The exchange path reads the product subject back: a refresh-shaped continuity token keeps its instance. */
+    @Test
+    void aProductContinuityTokenPreservesInstanceId() throws Exception {
+        addDelegate(PRODUCT_DELEGATE_NAME, PRODUCT_NS, PRODUCT_K8S_NS, PRODUCT_DELEGATE_NAME);
+        IdentityServiceImpl svc = newService(FakeKubernetesTokenVerifier.returning(
+                FakeKubernetesTokenVerifier.identity(PRODUCT_K8S_NS, PRODUCT_DELEGATE_NAME,
+                        List.of(KERNEL_AUDIENCE))));
+
+        String continuity = mintContinuityToken(
+                Spiffe.productServiceSpiffeId(TRUST_DOMAIN, PRODUCT, PRODUCT_DELEGATE_NAME), "instance-p");
+
+        assertEquals("instance-p", TokenWrapper.parse(svc.mintServiceToken(CALLER,
+                Tokenrequest.MintServiceTokenRequest.newBuilder()
+                        .setKubernetesToken(fakeJwt())
+                        .setContinuityToken(continuity)
+                        .build()).getAccessToken().getBase64()).getInstanceId());
+    }
+
     // ---- helpers -----------------------------------------------------------
+
+    private static KeyPair generateEcKeyPair() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
+        generator.initialize(new ECGenParameterSpec("secp384r1"));
+        return generator.generateKeyPair();
+    }
+
+    private static KeyOuterClass.PublicKey publicKeyProto(String id, KeyPair keyPair) {
+        return KeyOuterClass.PublicKey.newBuilder()
+                .setId(id)
+                .setBase64(Base64.getUrlEncoder().withoutPadding()
+                        .encodeToString(keyPair.getPublic().getEncoded()))
+                .build();
+    }
+
+    private static KeyOuterClass.Key keyProto(String id, KeyPair keyPair) {
+        String pem = "-----BEGIN PRIVATE KEY-----\n"
+                + Base64.getMimeEncoder(64, "\n".getBytes()).encodeToString(keyPair.getPrivate().getEncoded())
+                + "\n-----END PRIVATE KEY-----\n";
+        return KeyOuterClass.Key.newBuilder()
+                .setId(id)
+                .setBase64(Base64.getUrlEncoder().withoutPadding().encodeToString(pem.getBytes()))
+                .build();
+    }
+
+    /** A self-signed signing CA, for the X509Mint path. */
+    private static ImmutableCertChain newSigningCa() {
+        try {
+            ImmutableKey key = ImmutableKey.from(keyProto("signing-ca", generateEcKeyPair()));
+            X509.X509Cert cert = ImmutableCertChain.forSelfSigning(key).selfSign(
+                    "signing-ca",
+                    Instant.now().plusSeconds(86_400).getEpochSecond(),
+                    X509.X509KeyUsage.X509_KEY_USAGE_CERT_SIGN,
+                    List.of());
+            return ImmutableCertChain.from(X509.X509CertChain.newBuilder()
+                    .setId("signing-ca")
+                    .setKey(key.getProto())
+                    .addChain(cert)
+                    .build());
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
 
     private static Tokenrequest.MintServiceTokenRequest k8sReq(String token) {
         return Tokenrequest.MintServiceTokenRequest.newBuilder().setKubernetesToken(token).build();

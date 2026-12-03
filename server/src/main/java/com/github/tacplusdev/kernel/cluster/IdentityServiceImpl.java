@@ -788,9 +788,24 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 * the identity outlives a rename. The service path segment is the delegate
 	 * name either way. A delegate whose tenant kernel holds no record of, with a
 	 * tid, mints nothing.
+	 *
+	 * <p>A fleet product's delegate ({@code /products/<name>}, kernel#63) is
+	 * rooted at its product, {@code /products/<name>}: no record, no tid. A
+	 * delegate {@link ProductIds#refusal} refuses (a product name or namespace
+	 * that is not a product's, a non-product delegate in a product's
+	 * Kubernetes namespace) mints nothing.
 	 */
 	private String serviceSubject(Kernel.Delegate delegate) throws StatusException {
+		String refusal = ProductIds.refusal(delegate, delegatesReader.get());
+		if (refusal != null) {
+			logger.warn("audit: service mint refused: {}", refusal);
+			throw new StatusException(Status.PERMISSION_DENIED, refusal + ": it mints nothing");
+		}
 		String tenantNamespace = delegate.getTenantNamespace();
+		String product = ProductIds.productOf(delegate);
+		if (product != null) {
+			return Spiffe.productServiceSpiffeId(trustDomainReader.get(), product, delegate.getName());
+		}
 		if (tenantNamespace.isEmpty()) {
 			return SpiffeIds.build(trustDomainReader.get(), "", delegate.getName());
 		}
@@ -812,12 +827,13 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	/**
 	 * The subject kernel minted for a tenant-owned {@code delegate} before
 	 * kernel#23, rooted at the tenant's name, or null for a {@code /system}
-	 * delegate, whose subject did not change. Only a continuity token may still
-	 * carry it.
+	 * delegate, whose subject did not change, and for a product's, which never
+	 * had one. Only a continuity token may still carry it.
 	 */
 	@Nullable
 	private String nameFormSubject(Kernel.Delegate delegate) {
-		return delegate.getTenantNamespace().isEmpty() ? null
+		return delegate.getTenantNamespace().isEmpty()
+				|| ProductIds.isProductNamespace(delegate.getTenantNamespace()) ? null
 				: SpiffeIds.build(trustDomainReader.get(), delegate.getTenantNamespace(), delegate.getName());
 	}
 

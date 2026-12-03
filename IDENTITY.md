@@ -1086,3 +1086,61 @@ IdP's `iss` and `sub`.
 
 oauth's matcher docs name `origin_tid` for Entra, and a matcher on `tid` is refused or warned about
 (tacplus-dev/oauth, the issue this one files there). fleet-seatrials' beta then matches `claim_key: origin_tid`.
+
+## 2026-12-02 — A fleet product's service identity, `/products/<name>` (#63)
+
+A fleet's product code runs at the trust-domain path `/products/<name>`, between `/system` (the platform) and the
+tenants, once per fleet, in a Kubernetes namespace of its own, `tac-<deployment>-<name>` (tacplus-dev/tacplus#475;
+tacplus `roadmap/PRODUCTS_LAYER.md` section 2; tacplus-dev/roadmap `decisions/products-layer-2026-11-08.md`;
+tacplus-dev/operator#33 renders the namespace). Kernel mints its identity. tacplus 2.7 added the SPIFFE grammar's
+third service root (`Spiffe.PRODUCTS_SEGMENT`, `productServiceSpiffeId`, `normalizeProductName`, `callerLayer`), so
+kernel moves its floor past 2.6. It takes 2.8 (`tacplus.lock` 2.8.1), not the 2.7 of #85: `opa`, which kernel's build
+generates from (`depends`), needs 2.8 now. 2.8.1, not 2.8.0: 2.8.1 carries tacplus#1072's fix of the generated
+chassis's `USO_UNSAFE_OBJECT_SYNCHRONIZATION` findings. 2.8 also brings the sys contract's `tenantdeletion.TenantDeletions`
+root (`sys/tenantdeletion.proto`, routing label kernel): an infra-proto root, so its policy is declared in
+`InfraStatePolicies` (rw kernel, ro `*`), as `ServiceConfigState`'s is.
+
+### What changed
+
+- **The delegate is the declaration.** A product's service is a delegate whose `tenant_namespace` is
+  `/products/<name>`: that field is already "the authorization namespace this delegate's minted identity is rooted
+  at", and the operator renders delegates as it does for tenant-owned ones. There is no `Config.products` list.
+- **The identity.** Its subject is `spiffe://<td>/products/<name>/services/<svc>`, built by the generated
+  `Spiffe.productServiceSpiffeId` (`IdentityServiceImpl.serviceSubject`). Its namespace claim is `/products/<name>`,
+  read off the path (`TenantIds.namespaceOfSubject`): a product has no rename, so it needs no record. It carries
+  **no `tid`**: the signature stamps one only for a namespace in a tenant (#32). `aud` is unchanged. Its certificate
+  (X509Mint, ManageCert) names the subject, as for the other roots, and the refresh→access exchange and the
+  continuity check read it back with no change.
+- **The name rule** is the generated `Spiffe.normalizeProductName`: `[a-z][a-z0-9-]{0,30}[a-z0-9]`, never a tid's
+  shape (`^[0-9a-z]{8}$`, #31), never a reserved tag (`system`, `tenants`, `products`, `users`, `services`, ...) nor
+  `tacplus`. A namespace under `/products` that is not exactly `/products/<legal name>` is refused.
+- **The binding to the namespace** (`ProductIds.refusal`). A product delegate's Kubernetes matchers must all name
+  `tac-<deployment>-<name>` for its own name, and it names no cloud identity. A `/system` or tenant-owned delegate whose
+  matcher names a Kubernetes namespace a product's delegate names is refused. A refused delegate mints nothing
+  (`PERMISSION_DENIED`, an audit line), checked at every mint, and boot logs each configured one at error.
+
+### Decided here (the design on #63, posted 2026-11-15 and 2026-12-01)
+
+- **Products and tenants are told apart by shape.** Both live in `tac-<deployment>-<x>`. A tenant's `x` is its tid
+  (#3), and a product name never has a tid's shape, so a namespace whose last `-` segment has a tid's shape is a
+  tenant's and never a product's. A product whose name ends in such a segment (`dev-q1w2e3r4`) is refused for that
+  reason too.
+- **`tac-*-<name>`, not `tac-<deployment>-<name>`.** Kernel does not hold its deployment's name, so the check is on
+  the prefix and the suffix. The matcher still names the namespace exactly; the check refuses a matcher in the wrong
+  layer, not a typo. With hyphens in the deployment name, `tac-a-b-app` has the shape of product `b-app` and of
+  `app`; if the operator renders the deployment's name into `Config`, the check takes the exact form (PROPOSALS.md).
+- **A product is attested by its namespace only.** A product delegate with `cloud_identities` (a GCE VM) is refused:
+  the issue's rule is that a workload the operator deployed in the product's namespace gets the identity, and nothing
+  else does.
+
+### Proof
+
+- `MintServiceTokenKubernetesTest.aProductInstanceIsMatchedInItsProductsOwnNamespace`: a product instance in
+  `tac-dev-billing` gets `spiffe://<td>/products/billing/services/invoices`, namespace `/products/billing`, no `tid`,
+  the generated layer `PRODUCT`/`billing`; the same service account in another namespace matches nothing.
+  `aProductTokensAudienceIsUnchanged`, `aProductInstancesCertificateNamesItsProductIdentity` (the X509Mint leaf's URI
+  SAN), `aProductContinuityTokenPreservesInstanceId`.
+- `aTidShapedOrReservedProductNameIsRefused`: tid-shaped, reserved and ungrammatical names, and `/products`,
+  `/products/` and `/products/billing/eu`, mint nothing.
+- `aSystemOrTenantWorkloadCannotObtainAProductIdentity`, `aSystemOrTenantDelegateInAProductsNamespaceIsRefused`,
+  `aProductDelegateMatchingAnotherNamespaceIsRefused`, `aProductDelegateWithACloudIdentityIsRefused`.

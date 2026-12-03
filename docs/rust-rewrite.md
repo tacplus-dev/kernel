@@ -67,14 +67,22 @@ What tacplus's Rust generator gives today (tacplus 2.6.17):
 
 Sizes are in looper merge requests: S is about 1, M 2 to 3, L 4 to 6, XL more than 6.
 
-1. **Walking skeleton (S to M).**
-   - A `rust/` Cargo workspace with its own `rust/tacplus.yaml` (`language: rust`, `src: ../proto`, the same
-     `depends`). tacplus resolves a local `src` from the working directory, so generation runs in `rust/`.
-   - `just rust-gates` (generate, fmt, clippy, build, test), and a `gates.yaml` that gives `rust/**` that set alone.
-     The Java gates stay `full`.
-   - The binary starts, loads `Config` through `grpcconfig`, and serves gRPC health and one read-only RPC from a
-     generated wrapper, with its state from a `KernelDiskState` snapshot.
-   - First test: the cross-language snapshot round trip above. Then the RPC on a snapshot the Java kernel wrote.
+1. **Walking skeleton (S to M).** Built (see Progress).
+   - A `rust/` crate with its own `rust/tacplus.yaml` (`language: rust`, `src: ../proto`, the same `depends`) and
+     `rust/tacplus.lock`, a link to the one pin. tacplus resolves a local `src` from the working directory, so
+     generation runs in `rust/`.
+   - `just rust-gates` (generate, check generation changed nothing tracked, `cargo build --locked`, `cargo test
+     --locked`: the build image has no rustfmt or clippy, as for every Rust service). `just gates` is both
+     kernels' gates, and `gates.yaml` gives `rust/**` the Rust gates alone (`rust/testdata/**` runs both).
+   - The binary loads `kernel.Config` as the Java kernel finds it (`--config`, `BOOTSTRAP_CONFIG`, `config.yaml`),
+     through the generated `config_from_bytes` and `config_defaults` (`grpcconfig` loads the sys config, not
+     kernel's), and boots from the `KernelDiskState` snapshot, failing closed on one it cannot read.
+   - It serves gRPC health and `TenantAdmin.GetTenantConfig` from the snapshot through the generated
+     `ValidationWrapper`. Calls are authorized by the chassis `Authorizer` seeded with the snapshot's verifying
+     keys, which is the Java kernel's `LocalJwkSource`. The other eleven `TenantAdmin` RPCs are the generated
+     stub's UNIMPLEMENTED.
+   - First test: the cross-language snapshot round trip (`rust/testdata/kernel_disk_state`). Then the RPC on a
+     snapshot the Java kernel wrote.
    - **Stop here for Jody's read**, as the issue says.
 2. **Identity snapshot and keys (M).** Read, write and rotate the snapshot (`KeyRotator`'s retention rules), and serve
    JWKS and OIDC discovery. Passes the fleet's `jwks` check against the Rust binary.
@@ -153,4 +161,18 @@ Each has a recommendation. None blocks slice 1.
 
 ## Progress
 
-- Slice 0, this plan (2026-12-01). Next: slice 1.
+- Slice 0, this plan (2026-12-01).
+- Slice 1, the walking skeleton (2026-12-01).
+  - **Passes:** generation of kernel's protos in Rust (all six kernel services and `minter.Minter` get wrappers).
+    The snapshot crosses both ways: each kernel reads the other's file, and each fixture is checked to be what its
+    kernel writes today. The Rust binary serves health and `GetTenantConfig` from the Java kernel's snapshot, with
+    authorization: no bearer, a stranger's key, a missing grant and a caller below the tenant are each refused.
+  - **Found by the round trip, both in tacplus's generators:**
+    - tacplus-dev/tacplus#1059: the Rust reader skips `verifying_keys`' enum normalization, so the Java form
+      `"kty": "OKP"` did not read. `rust/src/snapshot.rs` adds that one step until kernel pins the fix.
+    - tacplus-dev/tacplus#1060: the Java reader drops every `Timestamp`. The Java kernel's own snapshot loses each
+      tenant's `created_at` on every restart today. The Java test compares without it until the fix is pinned.
+  - **Relocked to tacplus 2.6.22** (2026-12-02): on 2.6.17 the generated crates declared no license, so the
+    security gate's cargo-deny refused all sixteen as unlicensed (tacplus-dev/tacplus#1062). 2.6.22 is the first
+    2.6 patch with the fix, and `rust/tacplus.yaml`'s `header:` carries the `SPDX-License-Identifier:` it reads.
+  - **Next:** Jody's read and the seven questions, then slice 2.

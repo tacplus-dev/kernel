@@ -13,6 +13,7 @@ import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.model.types.vservices.userentitlements.Userentitlements;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import com.github.tacplusdev.kernel.authz.InMemoryManager;
@@ -92,6 +93,7 @@ class LegacyDelegationMintTest {
                 null,            // configMap
                 new WorkloadMap(new InMemoryManager()),
                 new PrincipalMap(new InMemoryManager()),
+                new PeopleMap(new InMemoryManager()),
                 null,            // writeIdentitySnapshot
                 null,            // kubernetesTokenVerifier
                 KERNEL_AUDIENCE,

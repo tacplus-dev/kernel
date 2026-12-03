@@ -12,3 +12,44 @@ vservices:
       field_id: 45
       contract: https://github.com/tacplus-dev/kernel.git
       visibility: public
+flock:
+    - field: kernel.PersonEntry
+      rule: fields
+    - field: kernel.PersonEntry.created_at_ms
+      rule: min
+    - field: kernel.PersonEntry.devices
+      rule: set_remove_wins
+    - field: kernel.PersonEntry.devices[].created_at_ms
+      rule: min
+    - field: kernel.PersonEntry.devices[].credential_id
+      rule: identity
+    - field: kernel.PersonEntry.devices[].label
+      rule: last_write
+    - field: kernel.PersonEntry.devices[].platform_synced
+      rule: last_write
+    - field: kernel.PersonEntry.devices[].public_key
+      rule: last_write
+    - field: kernel.PersonEntry.devices[].revoked_at_ms
+      rule: max
+    - field: kernel.PersonEntry.disabled_at_ms
+      rule: max
+    - field: kernel.PersonEntry.generation
+      rule: max
+    - field: kernel.PersonEntry.last_signed_in_at_ms
+      rule: max
+    - field: kernel.PersonEntry.links
+      rule: set_remove_wins
+    - field: kernel.PersonEntry.links[].created_at_ms
+      rule: min
+    - field: kernel.PersonEntry.links[].idp_id
+      rule: identity
+    - field: kernel.PersonEntry.links[].provider_subject
+      rule: identity
+    - field: kernel.PersonEntry.memberships
+      rule: set_remove_wins
+    - field: kernel.PersonEntry.memberships[].created_at_ms
+      rule: min
+    - field: kernel.PersonEntry.memberships[].revoked_at_ms
+      rule: max
+    - field: kernel.PersonEntry.memberships[].tenant_namespace
+      rule: identity

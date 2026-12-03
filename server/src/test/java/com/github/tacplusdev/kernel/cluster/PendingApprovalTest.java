@@ -16,6 +16,7 @@ import com.github.tacplusdev.kernel.model.types.sys.key.KeyOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.model.types.vservices.userentitlements.Userentitlements;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import com.google.protobuf.ByteString;
@@ -97,6 +98,7 @@ class PendingApprovalTest {
 	private final List<Kernel.Delegate> delegates = new ArrayList<>();
 	private KeyRotator keyRotator;
 	private PrincipalMap principalMap;
+	private PeopleMap peopleMap;
 	private final ConfigMap configMap = new ConfigMap(new InMemoryManager());
 	private IdentityServiceImpl svc;
 	private PersonalIdentityServiceImpl personalIdentity;
@@ -114,6 +116,7 @@ class PendingApprovalTest {
 		delegates.add(delegate(PeopleTenant.NAMESPACE,
 				Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE));
 		principalMap = new PrincipalMap(new InMemoryManager());
+		peopleMap = new PeopleMap(new InMemoryManager());
 		svc = new IdentityServiceImpl(
 				3600, 900, 86_400, 86_400, 86_400,
 				keyRotator,
@@ -132,6 +135,7 @@ class PendingApprovalTest {
 				configMap,
 				new WorkloadMap(new InMemoryManager()),
 				principalMap,
+				peopleMap,
 				null,            // writeIdentitySnapshot
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
@@ -360,7 +364,7 @@ class PendingApprovalTest {
 		byte[] hash = requestHash("transfer 5 to alice");
 		Kernel.CreatePendingApprovalResponse proposed = propose(personCaller(), hash);
 		Kernel.WebauthnAssertion tap = passkey.assertFor(proposed.getChallenge());
-		new KernelIdentityGraph(principalMap, () -> { }, () -> false)
+		new KernelIdentityGraph(peopleMap, () -> { }, () -> false)
 				.revokeDevice(xid(APPLE_SUB), passkey.credentialId);
 
 		ProtoException ex = assertThrows(ProtoException.class, () -> brokerCall(
@@ -710,7 +714,7 @@ class PendingApprovalTest {
 	}
 
 	private String xid(String appleSub) {
-		return principalMap.getIdentityLinks(IdentityServiceImpl.identityLinkKey("apple", appleSub)).getXid();
+		return PeopleTables.xidForLink(peopleMap, "apple", appleSub);
 	}
 
 	private String personKey() {

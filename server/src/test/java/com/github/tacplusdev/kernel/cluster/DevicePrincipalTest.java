@@ -16,6 +16,7 @@ import com.github.tacplusdev.kernel.model.types.sys.key.KeyOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.model.types.vservices.userentitlements.Userentitlements;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import com.google.protobuf.Struct;
@@ -80,6 +81,7 @@ class DevicePrincipalTest {
 	private final List<Kernel.Delegate> delegates = new ArrayList<>();
 	private KeyRotator keyRotator;
 	private PrincipalMap principalMap;
+	private PeopleMap peopleMap;
 	private KernelIdentityGraph graph;
 	private IdentityServiceImpl svc;
 
@@ -107,7 +109,8 @@ class DevicePrincipalTest {
 				.setName(PLAIN_DELEGATE_NAME)
 				.build());
 		principalMap = new PrincipalMap(new InMemoryManager());
-		graph = new KernelIdentityGraph(principalMap, () -> { }, () -> false);
+		peopleMap = new PeopleMap(new InMemoryManager());
+		graph = new KernelIdentityGraph(peopleMap, () -> { }, () -> false);
 		// The people tenant's record, under its reserved tid: what a device token's
 		// tid claim is read from (kernel#32).
 		ConfigMap configMap = new ConfigMap(new InMemoryManager());
@@ -130,6 +133,7 @@ class DevicePrincipalTest {
 				configMap,
 				new WorkloadMap(new InMemoryManager()),
 				principalMap,
+				peopleMap,
 				null,            // writeIdentitySnapshot
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
@@ -409,9 +413,11 @@ class DevicePrincipalTest {
 	}
 
 	private void setRevokedAt(String xid, long revokedAtMs) throws Exception {
-		Kernel.Person.Builder b = principalMap.getPeople(xid).toBuilder();
-		b.getDevicesBuilder(0).setRevokedAtMs(revokedAtMs);
-		principalMap.putPeople(xid, b.build());
+		// A raw edit, not a write: no write takes a revocation back.
+		PeopleTables.edit(peopleMap, xid, b -> {
+			b.getDevicesBuilder(0).setRevokedAtMs(revokedAtMs);
+			return b;
+		});
 	}
 
 	/** A MintUserToken call authenticated as the device broker, carrying a fresh device proof. */

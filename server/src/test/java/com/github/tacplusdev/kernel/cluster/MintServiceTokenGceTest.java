@@ -12,6 +12,7 @@ import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import com.github.tacplusdev.kernel.authz.InMemoryManager;
@@ -72,6 +73,7 @@ class MintServiceTokenGceTest {
                 new ConfigMap(new InMemoryManager()),
                 workloadMap,
                 new PrincipalMap(new InMemoryManager()),
+                new PeopleMap(new InMemoryManager()),
                 null,            // writeIdentitySnapshot
                 null,            // kubernetesTokenVerifier
                 null,            // kubernetesTokenAudience

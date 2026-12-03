@@ -5,6 +5,29 @@ the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
 - **<title>** (<date>, <issue/run link>): <what and why>
+- **The people table's follow-ups** (2026-12-02, #2): #2 moved the identity graph onto `PeopleState`, a flock root
+  kernel hosts (`label: ["kernel", "flock"]`), written only through tacplus's generated writers, merge, marks and
+  unique check. What it leaves:
+  - *Replication.* Nothing copies the table between clusters yet: the one copy is the cluster's, in kernel's
+    Hazelcast-backed state like the rest of kernel. That is tacplus's replication capability (the platform
+    ROADMAP.md's "Convergent replicated state as proto annotations"; gossip's transport is tacplus#204), and the
+    `scope: FLEET` spelling the design names, which tacplus's PROPOSALS.md holds for Jody; the root moves to it
+    with a label change, its merge rules unchanged (pinned in `proto/registry.yaml`).
+  - *Op history.* A removed link or membership is a remove op the entry keeps in `flock_meta`, so a deleted
+    tenant's namespace stays in its former members' op history (the person no longer reads as a member;
+    TenantDeletionTest walks the people as read). Folding acknowledged ops away is tacplus's "compaction of set
+    ops", which needs the membership list.
+  - *Marks never purge.* A deleted, aged-out or merged person keeps their entry and mark; purging needs every
+    copy's ack (the membership list), and a MERGED stub's expiry the longest credential lifetime.
+  - *Scans.* The unique check before each write, a link-lookup miss and `deviceOwner` read the whole table (65536
+    at most). A cluster-local index fed by the table's Watch, once there are enough people to measure.
+  - *The old fields.* `KernelDiskState.people` (11) and `identity_links` (13) are read once at boot and copied;
+    reserve them once every deployed snapshot has been written by a kernel with #2 (one minor).
+  - *A snapshot that cannot read the table.* `ClusterServer`'s snapshot reader writes an empty `PeopleState` when
+    the table cannot be read (as it did for `PrincipalState`, and does for the CA and config), so the next boot
+    would mint new XIDs; `IdentitySnapshot.save()` should fail closed instead, keeping the last good file.
+  - *Two people made in the same millisecond.* The copy of a pre-#2 merge keeps the generated merge's survivor
+    (ties broken by XID), which may not be the one the old Link chose; it logs it. None is known.
 - **The token audience from `Config`, and `Bootstrap` reads the fixed config path** (2026-12-01, #93; design in
   #93's comment; parent tacplus-dev/operator#17, whose approval it does not inherit): a new
   `Kernel.Config.k8s_token_audience` (default `schematic-kernel`) replaces the `KERNEL_K8S_TOKEN_AUDIENCE` that

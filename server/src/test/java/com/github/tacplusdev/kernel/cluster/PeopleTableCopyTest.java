@@ -1,0 +1,225 @@
+// Copyright (c) 2026 Jody Scott
+// SPDX-License-Identifier: Apache-2.0
+package com.github.tacplusdev.kernel.cluster;
+
+import com.github.tacplusdev.kernel.authz.InMemoryManager;
+import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
+import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
+import com.github.tacplusdev.kernel.model.types.sys.key.KeyOuterClass;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+
+/**
+ * The one-time copy of kernel#2: a snapshot written before it holds the people
+ * as {@code KernelDiskState.people} and their link index as
+ * {@code identity_links} (seatrials' kernel holds a few). Booting it must put
+ * every person into the people table as the graph reads them — same XID, same
+ * links, memberships, devices, generation and sign-in, a tombstone still a
+ * tombstone and a merged person still redirecting to its survivor — so no
+ * login mints a second XID. The next snapshot carries the table and none of
+ * the old rows.
+ *
+ * <p>Driven through the real boot entry point ({@code restorePeople}) and, for
+ * the restart half, the real {@link IdentitySnapshot} over a temp dir.
+ */
+class PeopleTableCopyTest {
+
+	private static final String ALICE = "a11ce0000000000000000000000000aa";
+	private static final String BOB = "b0b00000000000000000000000000bbb";
+	private static final String GONE = "dead0000000000000000000000000ddd";
+	private static final String ORG = "/tenants/acme";
+	private static final long T0 = 1_700_000_000_000L;
+
+	private static Kernel.IdentityLink link(String idpId, String subject, long createdAtMs) {
+		return Kernel.IdentityLink.newBuilder()
+				.setIdpId(idpId).setProviderSubject(subject).setCreatedAtMs(createdAtMs).build();
+	}
+
+	private static Kernel.IdentityLinkRow index(Kernel.IdentityLink link, String xid) {
+		String key = KernelIdentityGraph.linkKey(link.getIdpId(), link.getProviderSubject());
+		return Kernel.IdentityLinkRow.newBuilder().setLinkKey(key).setXid(xid).build();
+	}
+
+	private static Kernel.PersonMembership membership(String namespace, long createdAtMs, long revokedAtMs) {
+		return Kernel.PersonMembership.newBuilder()
+				.setTenantNamespace(namespace).setCreatedAtMs(createdAtMs).setRevokedAtMs(revokedAtMs).build();
+	}
+
+	private static Kernel.PersonalCredential device(String id) {
+		return Kernel.PersonalCredential.newBuilder()
+				.setCredentialId(id)
+				.setPublicKey(JwkOuterClass.Jwk.newBuilder()
+						.setKid(id)
+						.setKty(KeyOuterClass.KeyType.KEY_TYPE_OKP)
+						.setAlg("EdDSA")
+						.build())
+				.setLabel("iPhone")
+				.setPlatformSynced(true)
+				.setCreatedAtMs(T0 + 50)
+				.build();
+	}
+
+	private static final Kernel.IdentityLink ALICE_GOOGLE = link("google", "alice-g", T0);
+	private static final Kernel.IdentityLink ALICE_APPLE = link("apple", "alice-a", T0 + 10);
+	/** Bob's own sign-in, which Link moved onto Alice when Bob was merged into her. */
+	private static final Kernel.IdentityLink BOB_GOOGLE = link("google", "bob-g", T0 + 20);
+
+	/** Alice as a kernel before kernel#2 kept her: two links, Bob's too, an org, a device. */
+	private static final Kernel.Person ALICE_ROW = Kernel.Person.newBuilder()
+			.setXid(ALICE)
+			.setCreatedAtMs(T0)
+			.addLinks(ALICE_GOOGLE)
+			.addLinks(ALICE_APPLE)
+			.addLinks(BOB_GOOGLE)
+			.addMemberships(membership(PeopleTenant.NAMESPACE, T0, 0))
+			.addMemberships(membership(ORG, T0 + 30, T0 + 40))
+			.setGeneration(3)
+			.addDevices(device("cred-1"))
+			.setLastSignedInAtMs(T0 + 60)
+			.build();
+
+	/** Bob, merged into Alice: his row keeps his link, the index binds it to her. */
+	private static final Kernel.Person BOB_ROW = Kernel.Person.newBuilder()
+			.setXid(BOB)
+			.setCreatedAtMs(T0 + 20)
+			.addLinks(BOB_GOOGLE)
+			.addMemberships(membership(PeopleTenant.NAMESPACE, T0 + 20, 0))
+			.setMergedIntoXid(ALICE)
+			.build();
+
+	/** A deleted account: its links revoked, its row kept so the XID is never reused. */
+	private static final Kernel.Person GONE_ROW = Kernel.Person.newBuilder()
+			.setXid(GONE)
+			.setCreatedAtMs(T0 + 5)
+			.addMemberships(membership(PeopleTenant.NAMESPACE, T0 + 5, 0))
+			.setGeneration(1)
+			.setDeletedAtMs(T0 + 7)
+			.build();
+
+	private static Kernel.KernelDiskState oldSnapshot() {
+		return Kernel.KernelDiskState.newBuilder()
+				.addPeople(ALICE_ROW)
+				.addPeople(BOB_ROW)
+				.addPeople(GONE_ROW)
+				.addIdentityLinks(index(ALICE_GOOGLE, ALICE))
+				.addIdentityLinks(index(ALICE_APPLE, ALICE))
+				.addIdentityLinks(index(BOB_GOOGLE, ALICE))
+				.build();
+	}
+
+	private static PeopleMap boot(Kernel.KernelDiskState snapshot) {
+		PeopleMap people = new PeopleMap(new InMemoryManager());
+		ClusterServer.restorePeople(snapshot, people);
+		return people;
+	}
+
+	@Test
+	void everyOldPersonIsInThePeopleTableAsTheGraphReadsThem() {
+		PeopleMap people = boot(oldSnapshot());
+
+		assertEquals(ALICE_ROW, PeopleTables.person(people, ALICE),
+				"Alice comes across field-identical: links, memberships, device, generation, sign-in");
+		assertEquals(Kernel.Person.newBuilder()
+						.setXid(BOB)
+						.setCreatedAtMs(T0 + 20)
+						.addMemberships(membership(PeopleTenant.NAMESPACE, T0 + 20, 0))
+						.setMergedIntoXid(ALICE)
+						.build(),
+				PeopleTables.person(people, BOB), "Bob still redirects to Alice, his link hers");
+		assertEquals(GONE_ROW, PeopleTables.person(people, GONE), "a tombstone stays a tombstone");
+	}
+
+	@Test
+	void everyOldLinkResolvesToItsXidAndNoLoginMintsASecondOne() throws Exception {
+		PeopleMap people = boot(oldSnapshot());
+		KernelIdentityGraph graph = new KernelIdentityGraph(people, () -> { }, () -> false);
+
+		for (Kernel.IdentityLink link : List.of(ALICE_GOOGLE, ALICE_APPLE, BOB_GOOGLE)) {
+			assertEquals(ALICE, graph.xidForLink(link.getIdpId(), link.getProviderSubject()));
+			IdentityGraph.Resolved resolved = graph.resolveOrCreate(link.getIdpId(), link.getProviderSubject());
+			assertEquals(ALICE, resolved.person().getXid());
+			assertFalse(resolved.created(), "a copied link signs in to its person");
+		}
+		assertEquals(3, people.proto().getPeopleCount());
+		String fresh = graph.resolveOrCreate("google", "someone-new").person().getXid();
+		assertNotEquals(ALICE, fresh);
+		assertEquals(4, people.proto().getPeopleCount());
+	}
+
+	/** The copy replays on every boot until the next snapshot: a person already in the table stays. */
+	@Test
+	void aPersonAlreadyInTheTableIsNotCopiedAgain() throws Exception {
+		PeopleMap people = boot(oldSnapshot());
+		KernelIdentityGraph graph = new KernelIdentityGraph(people, () -> { }, () -> false);
+		graph.bumpGeneration(ALICE);
+		Kernel.PersonEntry before = people.getPeople(ALICE);
+
+		ClusterServer.restorePeople(oldSnapshot(), people);
+
+		assertEquals(before, people.getPeople(ALICE), "the newer write is kept, not the old row");
+		assertEquals(4, PeopleTables.person(people, ALICE).getGeneration());
+	}
+
+	/** The index is the old lookup: a link a row lists that the index binds elsewhere is not the row's. */
+	@Test
+	void onlyTheLinksTheIndexBindsToAPersonComeAcross() {
+		Kernel.IdentityLink stale = link("apple", "moved-on", T0 + 1);
+		Kernel.KernelDiskState snapshot = Kernel.KernelDiskState.newBuilder()
+				.addPeople(ALICE_ROW.toBuilder().clearLinks().addLinks(ALICE_GOOGLE).addLinks(stale))
+				.addIdentityLinks(index(ALICE_GOOGLE, ALICE))
+				.build();
+
+		PeopleMap people = boot(snapshot);
+
+		assertEquals(List.of(ALICE_GOOGLE), PeopleTables.person(people, ALICE).getLinksList());
+		assertEquals("", PeopleTables.xidForLink(people, "apple", "moved-on"));
+	}
+
+	/**
+	 * A merged person whose row still holds a device: the merge moves it to the
+	 * survivor, which must not be refused as a device another person holds.
+	 */
+	@Test
+	void aMergedPersonsDeviceMovesToItsSurvivor() {
+		Kernel.KernelDiskState snapshot = oldSnapshot().toBuilder()
+				.setPeople(1, BOB_ROW.toBuilder().addDevices(device("cred-bob")))
+				.build();
+
+		PeopleMap people = boot(snapshot);
+
+		assertEquals(List.of("cred-1", "cred-bob"), PeopleTables.person(people, ALICE).getDevicesList().stream()
+				.map(Kernel.PersonalCredential::getCredentialId).sorted().toList());
+		assertEquals(ALICE, PeopleTables.person(people, BOB).getMergedIntoXid());
+	}
+
+	/**
+	 * The restart half: the next snapshot carries the people table and none of
+	 * the old rows, and booting it is the same people.
+	 */
+	@Test
+	void theNextSnapshotCarriesTheTableAndNoOldRows(@TempDir Path dir) throws Exception {
+		PeopleMap copied = boot(oldSnapshot());
+
+		IdentitySnapshot persistence = new IdentitySnapshot(
+				dir.toString(), null, null, null, null, null, null, copied::proto);
+		persistence.save();
+		Kernel.KernelDiskState written = persistence.load();
+
+		assertEquals(0, written.getPeopleCount());
+		assertEquals(0, written.getIdentityLinksCount());
+		assertEquals(3, written.getPersonEntriesCount());
+		PeopleMap afterRestart = boot(written);
+		for (String xid : List.of(ALICE, BOB, GONE)) {
+			assertEquals(copied.getPeople(xid), afterRestart.getPeople(xid), xid);
+		}
+		assertEquals(ALICE, PeopleTables.xidForLink(afterRestart, "google", "bob-g"));
+	}
+}

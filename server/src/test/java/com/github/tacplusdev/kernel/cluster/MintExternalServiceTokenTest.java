@@ -8,6 +8,7 @@ import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import org.junit.jupiter.api.AfterEach;
@@ -77,6 +78,7 @@ class MintExternalServiceTokenTest {
 				null,            // tenantConfigs
 				new WorkloadMap(new InMemoryManager()),
 				new PrincipalMap(new InMemoryManager()),
+				new PeopleMap(new InMemoryManager()),
 				null,            // writeIdentitySnapshot
 				null,            // kubernetesTokenVerifier
 				null,            // kubernetesTokenAudience

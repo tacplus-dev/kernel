@@ -5,6 +5,11 @@ the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
 - **<title>** (<date>, <issue/run link>): <what and why>
+- **The release lines keep the tacplus 2.6 floor** (2026-12-03, #85): #85 moved main's floor past 2.7 to 2.8
+  (2.8.1 pinned): opa's latest release, a depends, needs 2.8, and 2.8.1 is the first 2.8 patch with the chassis'
+  USO fix of tacplus#1072. The release lines (release/0.2) keep their 2.6 floor: a floor is the oldest MAJOR.MINOR
+  whose features a build uses (tacplus docs/VERSIONING.md), and a new tacplus minor's generated code belongs to
+  kernel's next minor, not a patch; their relocks keep them on 2.6's newest patch.
 - **The token audience from `Config`, and `Bootstrap` reads the fixed config path** (2026-12-01, #93; design in
   #93's comment; parent tacplus-dev/operator#17, whose approval it does not inherit): a new
   `Kernel.Config.k8s_token_audience` (default `schematic-kernel`) replaces the `KERNEL_K8S_TOKEN_AUDIENCE` that

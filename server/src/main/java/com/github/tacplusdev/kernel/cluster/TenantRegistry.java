@@ -144,6 +144,16 @@ final class TenantRegistry {
 		}
 	}
 
+	/**
+	 * Whether the registry holds {@code tid}: the tenants whose Stratum may push
+	 * kernel their settings ({@link TenantSettings}, kernel#70). A suspended
+	 * tenant is held: its settings still reach kernel, and its suspension is
+	 * kernel's to enforce.
+	 */
+	synchronized boolean holdsTenant(String tid) {
+		return entries.containsKey(tid);
+	}
+
 	/** The held entries, by tid, for the disk snapshot. */
 	synchronized List<Kernel.TenantRegistryEntry> entries() {
 		return List.copyOf(entries.values());

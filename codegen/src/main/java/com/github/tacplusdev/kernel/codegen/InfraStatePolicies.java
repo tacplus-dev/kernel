@@ -53,7 +53,16 @@ final class InfraStatePolicies {
 			"ServiceHealth", "servicehealth",
 			List.of("*"), List.of("*"), List.of(),
 			Map.of(), List.of(), false, false);
-	private static final List<AccessPolicy> POLICIES = List.of(SERVICE_CONFIG_STATE, SERVICE_HEALTH);
+	// TenantDeletions is tacplus 2.8's sys root of tombstoned tids
+	// (sys/tenantdeletion.proto, tacplus#475). It arrived with the 2.8 pin (#70),
+	// and kernel's generator refuses a state root with no policy. rw is kernel
+	// alone, as #75's design says. Nobody else reads it yet: who may is #75's
+	// open question, and #75 widens ro and writes the rows.
+	private static final AccessPolicy TENANT_DELETIONS = new AccessPolicy(
+			"TenantDeletions", "tenantdeletion",
+			List.of("service:kernel"), List.of("service:kernel"), List.of(),
+			Map.of(), List.of(), false, false);
+	private static final List<AccessPolicy> POLICIES = List.of(SERVICE_CONFIG_STATE, SERVICE_HEALTH, TENANT_DELETIONS);
 
 	private InfraStatePolicies() {
 	}

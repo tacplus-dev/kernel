@@ -5,6 +5,13 @@ the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
 - **<title>** (<date>, <issue/run link>): <what and why>
+- **`Config.issuer` is documented but never read** (2026-12-03, #112): kernel signs `iss` = `https://<fqdn>`
+  (`ClusterServer`), and `Config.issuer` (field 21) changes nothing; its comment used to say it overrides the
+  issuer behind a load balancer. #112 rewrote the comment to the truth. Either deprecate the field or honour it
+  (one source for kernel's `iss` and the gateway's discovery `issuer`, which today takes `external_hostnames[0]`
+  separately, with nothing checking the two agree). Why: since tacplus#204 another site matches this site's tokens by
+  `iss` (`grpcconfig.RemoteSite.issuer`), so a silent difference between the gateway's advertised issuer and
+  kernel's signed one breaks remote S2S as well as WIF.
 - **The token audience from `Config`, and `Bootstrap` reads the fixed config path** (2026-12-01, #93; design in
   #93's comment; parent tacplus-dev/operator#17, whose approval it does not inherit): a new
   `Kernel.Config.k8s_token_audience` (default `schematic-kernel`) replaces the `KERNEL_K8S_TOKEN_AUDIENCE` that

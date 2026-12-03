@@ -245,6 +245,14 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 */
 	static final String MEMBER_AUDIENCE_PREFIX = "member:";
 
+	/**
+	 * The remote-site audience (kernel#112, for tacplus#204): {@code remote:<site>:<svc>},
+	 * a generated remote S2S client's token for a peer service at another site. It
+	 * is minted by MintExternalServiceToken alone, for a delegate whose
+	 * {@code external_audiences} list it; MintToken and MintExternalToken refuse it.
+	 */
+	static final String REMOTE_AUDIENCE_PREFIX = "remote:";
+
 	/** Maximum lifetime of a member-port token; the port refreshes it at half-life, in-band. */
 	static final long MEMBER_TOKEN_MAX_TTL_SECONDS = 300;
 
@@ -3332,6 +3340,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			throw new StatusException(Status.INVALID_ARGUMENT,
 					"input_token is required; MintToken is the exchange path — mint a user token via MintUserToken");
 		}
+		refuseRemoteAudience(request);
 
 		TokenWrapper inputToken;
 		try {
@@ -4186,6 +4195,26 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 
 	private static boolean isMemberAudience(String aud) {
 		return aud.startsWith(MEMBER_AUDIENCE_PREFIX);
+	}
+
+	private static boolean isRemoteAudience(String aud) {
+		return aud.startsWith(REMOTE_AUDIENCE_PREFIX);
+	}
+
+	/**
+	 * PERMISSION_DENIED when an exchange asks for a remote-site audience, as
+	 * {@code aud} or in {@code service_auds}: that token is an external service
+	 * token's only, whatever a delegate's {@code authorized_services} say.
+	 */
+	private static void refuseRemoteAudience(Tokenrequest.TokenMintRequest request) throws StatusException {
+		List<String> auds = new java.util.ArrayList<>(request.getServiceAudsList());
+		auds.add(request.getAud());
+		for (String aud : auds) {
+			if (isRemoteAudience(aud)) {
+				throw new StatusException(Status.PERMISSION_DENIED,
+						"a remote-site audience is minted by MintExternalServiceToken alone: " + aud);
+			}
+		}
 	}
 
 	/**
@@ -5278,6 +5307,11 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		String callerAud = userToken.getAudience();
 		var appendAuds = opaResult.getAppendAudList();
 		String effectiveAud = externalAudienceForPolicy(callerAud, appendAuds);
+		if (isRemoteAudience(effectiveAud)) {
+			throw ProtoException.newErrPermissionDenied(null,
+					"a remote-site audience is a service's own token, minted by MintExternalServiceToken: "
+							+ effectiveAud);
+		}
 
 		// Determine effective token_use. OPA must return TOKEN_USE_EXTERNAL or unset;
 		// any other value is rejected to prevent external tokens being replayed internally.
@@ -5546,6 +5580,9 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 				.setExpiration(exp)
 				.setJTI(UUID.randomUUID().toString());
 		externalToken.setTokenUse(TOKEN_USE_EXTERNAL);
+		// A user's MintExternalToken token shares token_use and iss: the claim is
+		// how a remote site's verifier (tacplus#204) admits a service and no one else.
+		externalToken.setSubType(SUB_TYPE_SERVICE);
 		// TokenWrapper.sign refuses a token with no namespace; carry the verified
 		// caller's own, which kernel stamped when it minted the input token.
 		externalToken.setNamespace(inputToken.getNamespace());

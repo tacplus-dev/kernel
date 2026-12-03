@@ -86,6 +86,35 @@ by hand. Taking an entry off it stops new tokens being minted for that account f
 identity, or one below a revoked ancestor, mints nothing from an identity token, and a token it already holds buys
 no service token.
 
+## Tokens for a peer service at another site
+
+A generated remote S2S client (tacplus-dev/tacplus#204) calls a peer service at another site, another cluster of
+the fleet or another deployment with its own kernel. It carries its own identity in a token kernel mints with
+`Mint.MintExternalServiceToken` for the audience `remote:<site>:<service label>` (#112).
+
+**The mint.** The caller presents its kernel-signed service token, and its delegate's `external_audiences` lists the
+audience exactly: `external_audiences: ["remote:siteb:redo"]` mints for site B's redo and nothing else. An audience
+the delegate does not list is refused PERMISSION_DENIED. The token is ES256, lives at most 600 seconds and never
+outlives the token presented for it, and carries `iss` (below), `sub` (the caller's SPIFFE ID, from its verified
+token), `aud`, `token_use: external`, the caller's `namespace` and `sub_type: service`. A user's `MintExternalToken`
+token shares `token_use` and `iss` but never `sub_type: service`, so the far site's verifier admits a service by the
+claim alone. `MintToken` and `MintServiceToken` refuse a `remote:` audience, as `aud` or in `service_auds`, even to
+a delegate authorized for `SERVICE_NAME_ANY`, and `MintExternalToken` refuses one from the proxy policy: a `remote:`
+token is only ever a service's own external token. A local verifier refuses it too, as every `token_use: external`
+token.
+
+**The issuer is stable per deployment.** Kernel signs every token with `iss` = `https://<Config.fqdn>` (a bare
+project name when `fqdn` is unset, in development only), so it changes only when the deployment's FQDN does. The
+gateway's OIDC discovery advertises the same origin (`https://<external_hostnames[0]>`); the deployment sets the
+two alike. `Config.issuer` is not read. The far site configures this value as the site's `issuer`
+(`grpcconfig.RemoteSite.issuer`) and matches a token to its site by it, so moving the FQDN means updating every peer
+site's config with it.
+
+**The keys.** The far site verifies against this site's public JWKS, the gateway's `/.well-known/jwks.json`, which
+serves kernel's `Identity.verifying_keys` (the `JwkVerifyingKeysView`). Every active signing key is published there,
+the ES256 key these tokens are signed with beside the Ed25519 one, and a key stays published until the last token
+it signed has expired.
+
 ## Releasing
 
 Releases are tags `vMAJOR.MINOR.PATCH` on main (on a `release/MAJOR.MINOR` branch for a patch to an older

@@ -151,9 +151,10 @@ message Config {
   // services like letsencrypt. No default — must be set for production.
   string fqdn = 20 [(spec.assert_fqdn) = true];
 
-  // issuer is the full issuer URL for tokens minted by this cluster.
-  // For local development, computed as https://<fqdn>:<port> (port omitted if 443).
-  // For production behind a load balancer, set explicitly (e.g. "https://api.example.com").
+  // issuer is not read: kernel signs every token with iss = "https://<fqdn>",
+  // the origin the gateway's OIDC discovery advertises, stable for the
+  // deployment while its fqdn is. Another site matches this site's tokens by
+  // that value (kernel#112; README.md, Tokens for a peer service at another site).
   string issuer = 21;
 
   // --- Token / cert lifetimes (reloadable) ---
@@ -1199,7 +1200,9 @@ message Delegate {
   // external_audiences lists the off-cluster audiences (e.g.
   // "https://api.anthropic.com") this delegate may mint its OWN identity for
   // via Mint.MintExternalServiceToken. Exact match. EMPTY — the default —
-  // means the delegate may mint no external service token.
+  // means the delegate may mint no external service token. A remote S2S
+  // client's peer at another site is listed as "remote:<site>:<svc>"
+  // (kernel#112): only this RPC mints that audience.
   repeated string external_audiences = 9 [(spec.assert_max_size) = 8];
 
   // workload_broker lets this delegate mint workloads rooted under ANOTHER

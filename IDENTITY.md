@@ -68,6 +68,11 @@ for itself.
   its own tenant's. A service label has no colon, so a gRPC token (`aud: "<svc>"`) is never a member-port token,
   nor the reverse: a token one tenant's service received over gRPC cannot be replayed into another tenant's member
   port. `MintExternalServiceToken` never mints a `member:` audience.
+- **Remote-site audience** (kernel#112, for tacplus#204): `aud: "remote:<site>:<svc>"` names a peer service at
+  another site. Only `MintExternalServiceToken` mints it, for a delegate whose `external_audiences` list it exactly,
+  as an ES256 `token_use: external` token stamped `sub_type: service`; `MintToken` refuses it (even to
+  `SERVICE_NAME_ANY`) and so does `MintExternalToken`. The far site verifies it against this site's published JWKS
+  and its `iss`, `https://<fqdn>` (README.md, Tokens for a peer service at another site).
 
 ### Destination Service Validation
 

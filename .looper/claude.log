@@ -1,0 +1,400 @@
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> Bash git stash pop -q && git config user.name "tacplus-looper" && git config user.email "looper-112@looper.tacplus-dev.invalid" && git status --short
+<  M server/src/main/java/com/github/tacplusdev/kernel/cluster/IdentityServiceImpl.java  M server/src/test/java/com/github/tacplusdev/kernel/cluster/MintExternalServiceTokenTest.java  M server/src/test/java/com/github/tacplusdev/kernel/cluster/MintExternalTokenTest.java A  server/src/test/java/com/git...
+= thinking_tokens
+= thinking_tokens
+Now the docs part. Checking where `MintExternalServiceToken` is already documented.
+> Bash grep -rn "MintExternalServiceToken\|external_audiences" --include=*.md --include=*.proto . | grep -v "decisions/security-audit" | head -20; sed -n 37,60p README.md
+< ./proto/services/kernel.proto:486:  // The minting contract (MintServiceToken, MintExternalServiceToken, MintToken, ./proto/services/kernel.proto:1199:  // external_audiences lists the off-cluster audiences (e.g. ./proto/services/kernel.proto:1201:  // via Mint.MintExternalServiceToken. Exact match....
+> Bash sed -n 55,80p IDENTITY.md; sed -n 1195,1205p proto/services/kernel.proto; sed -n 480,500p proto/services/kernel.proto; sed -n 60,90p README.md
+<    - `token_use: "refresh"` / `"access"`  ### Ongoing Token Lifecycle  - The service holds the **refresh token** in memory and uses it only to obtain new access tokens. - The **access token** (`aud: "kernel"`) is used for kernel RPCs. - When the service needs to call another service, it exchanges it...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> Bash grep -rn "PROJECT_NAME\s*=" server/src/main/java | head -3; grep -rn "issuer" tacplus/ docs/ 2>/dev/null | head -5
+< (Bash completed with no output)
+> Bash grep -n "import.*MetaData" server/src/main/java/com/github/tacplusdev/kernel/cluster/ClusterServer.java; grep -rn "PROJECT_NAME" codegen/src tacplus 2>/dev/null | head -5
+< 7:import com.github.tacplusdev.kernel.model.MetaData;
+= thinking_tokens
+= thinking_tokens
+Writing the README section.
+> Edit /var/lib/looper-cache/work/kernel/issues/112/README.md
+< The file /var/lib/looper-cache/work/kernel/issues/112/README.md has been updated successfully.
+> Edit /var/lib/looper-cache/work/kernel/issues/112/IDENTITY.md
+< The file /var/lib/looper-cache/work/kernel/issues/112/IDENTITY.md has been updated successfully.
+> Edit /var/lib/looper-cache/work/kernel/issues/112/proto/services/kernel.proto
+< The file /var/lib/looper-cache/work/kernel/issues/112/proto/services/kernel.proto has been updated successfully.
+> Edit /var/lib/looper-cache/work/kernel/issues/112/proto/services/kernel.proto
+< The file /var/lib/looper-cache/work/kernel/issues/112/proto/services/kernel.proto has been updated successfully.
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+Adding the follow-up I found (`Config.issuer` is never read) to PROPOSALS.md.
+> Bash head -20 PROPOSALS.md; tail -15 PROPOSALS.md
+< # Proposals: kernel  Written by loopers. Each proposal: what, why, links. Jody promotes accepted ones into ROADMAP.md (via an agent); the looper then marks it `promoted` or `declined` here with the date.  ## Open - **<title>** (<date>, <issue/run link>): <what and why> - **The token audience from `C...
+> Edit /var/lib/looper-cache/work/kernel/issues/112/PROPOSALS.md
+< The file /var/lib/looper-cache/work/kernel/issues/112/PROPOSALS.md has been updated successfully.
+> Bash git add server/src/test && git commit -q -F - <<'EOF' Tests: remote-site audiences are external service tokens alone (#112)  A remote:<site>:<svc> audience (tacplus#204, D4) is minted by MintExternalServiceToken for a delegate that lists it, stamped sub_type service and signed with a published ES256...
+< d33b2c7 Mint remote-site audiences as service tokens only, and say the issuer is stable (#112) 8cf46c2 Tests: remote-site audiences are external service tokens alone (#112) 0b83621 ROADMAP: #112, inherited from tacplus-dev/tacplus#204 (looper#264) pid 1125544
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+Build started. Meanwhile, rule 13's trace check, since I touched mint handlers.
+> Bash sleep 5; cat $HOME/build2.log; /usr/local/bin/looper-trace check 2>&1 | tail -40
+= task_started
+= task_notification
+< fatal: update_ref failed for ref 'refs/looper/looper/kernel-112': cannot lock ref 'refs/looper/looper/kernel-112': unable to create directory for .git/refs/looper/looper/kernel-112 [2026-12-03T00:30:54Z] checkpoint of #112 (a build) pushed to looper/kernel-112:  11 files changed, 755 insertions(+), ...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> ToolSearch {"query":"select:Monitor","max_results":1}
+< 
+> Bash until grep -q "verdict" $HOME/build2.log || ! kill -0 1125544 2>/dev/null; do sleep 20; done; tail -30 $HOME/build2.log
+= background_tasks_changed
+= task_started
+< Command running in background with ID: bjtzmla0b. Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/bjtzmla0b.output. You will be notified when it completes. To check...
+> Bash /usr/local/bin/repo-looper --repo kernel --issue 112 --checkpoint "Tests (8cf46c2) and the change (d33b2c7) committed: sub_type service on MintExternalServiceToken, remote: refused by MintToken/MintServiceToken/MintExternalToken, README/IDENTITY/proto docs on the stable issuer and JWKS, PROPOSALS en...
+< fatal: update_ref failed for ref 'refs/looper/looper/kernel-112': cannot lock ref 'refs/looper/looper/kernel-112': unable to create directory for .git/refs/looper/looper/kernel-112 [2026-12-03T00:31:17Z] checkpoint of #112 (a step) pushed to looper/kernel-112:  11 files changed, 788 insertions(+), 4...
+Checkpointed. Waiting for the build's verdict.
+> Bash until grep -q "verdict" $HOME/build2.log || ! kill -0 1125544 2>/dev/null; do sleep 30; done; tail -30 $HOME/build2.log
+= task_started
+= task_updated
+= task_notification
+= background_tasks_changed
+= background_tasks_changed
+= task_updated
+= task_updated
+= task_notification
+= background_tasks_changed
+< fatal: update_ref failed for ref 'refs/looper/looper/kernel-112': cannot lock ref 'refs/looper/looper/kernel-112': unable to create directory for .git/refs/looper/looper/kernel-112 [2026-12-03T00:30:54Z] checkpoint of #112 (a build) pushed to looper/kernel-112:  11 files changed, 755 insertions(+), ...
+My wait matched the progress line ("waiting for the local build's verdict"), not a result. Waiting on the actual verdict line now.
+> Bash until grep -q "^verdict:" $HOME/build2.log || ! kill -0 1125544 2>/dev/null; do sleep 30; done; tail -25 $HOME/build2.log
+= background_tasks_changed
+= task_started
+< Command running in background with ID: b1rklodo3. Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/b1rklodo3.output. You will be notified when it completes. To check...
+> Bash until grep -q "^verdict:" $HOME/build2.log || ! kill -0 1125544 2>/dev/null; do sleep 30; done; tail -3 $HOME/build2.log
+= task_started
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 600s timeout and was moved to the background (ID: bbo61k59c). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/bbo61k59c.output. ...
+> Bash tail -2 $HOME/build2.log
+< [2026-12-03T00:40:55Z] waiting for the local build's verdict: running since 10m [2026-12-03T00:50:55Z] waiting for the local build's verdict: running since 20m
+Still waiting for a build slot. Polling again.
+> Bash until grep -q "^verdict:" $HOME/build2.log || ! kill -0 1125544 2>/dev/null; do sleep 30; done; tail -3 $HOME/build2.log
+= task_started
+= task_updated
+= task_notification
+= background_tasks_changed
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 600s timeout and was moved to the background (ID: bs5jxki9v). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/bs5jxki9v.output. ...
+= thinking_tokens
+= thinking_tokens
+> Bash until grep -q "^verdict:" $HOME/build2.log || ! kill -0 1125544 2>/dev/null; do sleep 30; done; tail -3 $HOME/build2.log
+= task_started
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 570s timeout and was moved to the background (ID: bdu9hvqqt). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/bdu9hvqqt.output. ...
+> Bash tail -2 $HOME/build2.log; R=/var/lib/looper-cache/work/kernel/runs/20261203T002303Z-issue-112/builds; ls -la $R; tail -5 $R/*.log 2>/dev/null
+< Exit code 1 [2026-12-03T01:00:55Z] waiting for the local build's verdict: running since 30m [2026-12-03T01:10:55Z] waiting for the local build's verdict: running since 40m total 48 drwxr-xr-x 2 looper-112 looper-112 4096 Dec  3 00:32 . drwx------ 4 looper-112 looper-112 4096 Dec  3 00:31 .. -rw-r--r...
+> Bash tail -8 /var/lib/looper-cache/work/kernel/runs/20261203T002303Z-issue-112/builds/20261203T003054Z-248063647.log
+< still waiting for a build slot: 1991s so far still waiting for a build slot: 2052s so far still waiting for a build slot: 2112s so far still waiting for a build slot: 2172s so far still waiting for a build slot: 2232s so far still waiting for a build slot: 2292s so far still waiting for a build slot...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> Bash kill 1125544; git commit -q --amend -F - <<'EOF' Mint remote-site audiences as service tokens only, and say the issuer is stable (#112)  tacplus#204's remote S2S clients present MintExternalServiceToken tokens for remote:<site>:<svc> to a peer at another site, whose verifier admits only services. A ...
+< cf4ad46 Mint remote-site audiences as service tokens only, and say the issuer is stable (#112) 8cf46c2 Tests: remote-site audiences are external service tokens alone (#112) 0b83621 ROADMAP: #112, inherited from tacplus-dev/tacplus#204 (looper#264) pid 2231678
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+I forgot STATE.md: this change adds to what works. Stopping the land so the STATE.md commit goes in first.
+> Bash kill 2231678; sleep 2; cat $HOME/land1.log; git status --short; grep -n "^- \*\*Works:\*\*" STATE.md | cut -c1-80
+< [2026-12-03T01:11:19Z] the gates full (no gates.yaml) on your commits rebased onto main-green c87b65c, the last main the rolling check found green: a local build on this looper VM before the merge request opens (looper#250) 6:- **Works:** <what is in and working>; workload tokens for VMs outside the...
+= task_updated
+= task_notification
+= background_tasks_changed
+> Bash python3 -I - <<'EOF' p='STATE.md' s=open(p).read() old="- **Works:** <what is in and working>; " new=("- **Works:** <what is in and working>; remote-site S2S tokens (#112, on main for the next minor; the kernel half of "      "tacplus#204): `MintExternalServiceToken` mints `remote:<site>:<svc>` for ...
+= task_updated
+= task_notification
+= background_tasks_changed
+= task_started
+= task_notification
+<  STATE.md | 4 ++--  1 file changed, 2 insertions(+), 2 deletions(-) 490ec21 STATE.md: remote-site S2S tokens work (#112) cf4ad46 Mint remote-site audiences as service tokens only, and say the issuer is stable (#112) 8cf46c2 Tests: remote-site audiences are external service tokens alone (#112) 0b8362...
+= task_updated
+= task_notification
+= background_tasks_changed
+= thinking_tokens
+= thinking_tokens
+The leftover waiters for the stopped build have ended; that's expected. The land is running. Polling it.
+> Bash until grep -qiE "^verdict:|pull request|exit|FATAL|conflict" $HOME/land2.log; do sleep 30; done; tail -5 $HOME/land2.log
+= task_started
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 570s timeout and was moved to the background (ID: brqhhu12k). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/brqhhu12k.output. ...
+> Bash tail -4 $HOME/land2.log
+< [2026-12-03T01:11:33Z] the gates full (no gates.yaml) on your commits rebased onto main-green c87b65c, the last main the rolling check found green: a local build on this looper VM before the merge request opens (looper#250)
+> Bash R=/var/lib/looper-cache/work/kernel/runs/20261203T002303Z-issue-112; ls -t $R/builds | head -4; tail -2 $(ls -t $R/builds/*.log | head -1)
+< 20261203T011133Z-2410821650.log 20261203T011119Z-2011029771.ended 20261203T003054Z-248063647.ended 20261203T011119Z-2011029771.rc still waiting for a build slot: 484s so far still waiting for a build slot: 544s so far
+Still queued for a build slot. Continuing to poll.
+> Bash until grep -qiE "^verdict:|pull request|FATAL|conflict|exit" $HOME/land2.log; do sleep 30; done; tail -5 $HOME/land2.log
+= task_started
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 570s timeout and was moved to the background (ID: b9edhrjry). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/b9edhrjry.output. ...
+> Bash R=/var/lib/looper-cache/work/kernel/runs/20261203T002303Z-issue-112; tail -2 $R/builds/20261203T011133Z-2410821650.log; tail -2 $HOME/land2.log
+< still waiting for a build slot: 1093s so far still waiting for a build slot: 1153s so far [2026-12-03T01:11:33Z] the gates full (no gates.yaml) on your commits rebased onto main-green c87b65c, the last main the rolling check found green: a local build on this looper VM before the merge request opens...
+> Bash until grep -qiE "^verdict:|pull request|FATAL|conflict|exit" $HOME/land2.log; do sleep 30; done; tail -5 $HOME/land2.log
+= task_started
+= task_updated
+= task_notification
+= background_tasks_changed
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 570s timeout and was moved to the background (ID: bhq8izm4e). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/bhq8izm4e.output. ...
+> Bash R=/var/lib/looper-cache/work/kernel/runs/20261203T002303Z-issue-112; tail -3 $R/builds/20261203T011133Z-2410821650.log
+< in the queue: 18 repositories ahead of it (fleet-seatrials, looper, oauth, operator, mailbox, people, fleet-dev, llmproxy, messaging, skipper, gateway, stratum, eventbus, doppelganger, onscreen, tenantecho, redo, cloud) still waiting for a build slot: 1699s so far in the queue: 18 repositories ahead...
+= thinking_tokens
+= thinking_tokens
+18 repositories are ahead of this build in the queue, so the land may outlast this run (it stops around 04:13 UTC). Checkpointing now so a later run can resume.
+> Bash /usr/local/bin/repo-looper --repo kernel --issue 112 --checkpoint "Done and committed: tests 8cf46c2, change cf4ad46 (sub_type service on MintExternalServiceToken; remote: refused by MintToken/MintServiceToken/MintExternalToken; README/IDENTITY/kernel.proto docs: iss https://<fqdn> stable, gateway J...
+= task_started
+= task_updated
+= task_notification
+= background_tasks_changed
+= task_notification
+< [2026-12-03T01:40:49Z] checkpoint of #112 (a step) pushed to looper/kernel-112:  13 files changed, 900 insertions(+), 6 deletions(-)
+> Bash until grep -qiE "^verdict:|pull request|FATAL|conflict|exit" $HOME/land2.log; do sleep 30; done; tail -5 $HOME/land2.log
+= task_started
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 570s timeout and was moved to the background (ID: bszq8b1yl). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/bszq8b1yl.output. ...
+= task_updated
+= task_notification
+= background_tasks_changed
+> Bash R=/var/lib/looper-cache/work/kernel/runs/20261203T002303Z-issue-112; tail -2 $R/builds/20261203T011133Z-2410821650.log; tail -1 $HOME/land2.log
+< still waiting for a build slot: 2245s so far still waiting for a build slot: 2305s so far [2026-12-03T01:11:33Z] the gates full (no gates.yaml) on your commits rebased onto main-green c87b65c, the last main the rolling check found green: a local build on this looper VM before the merge request opens...
+> Bash until grep -qiE "^verdict:|pull request|FATAL|conflict|exit" $HOME/land2.log; do sleep 30; done; tail -5 $HOME/land2.log
+= task_started
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 570s timeout and was moved to the background (ID: btzssiqpb). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/btzssiqpb.output. ...
+> Bash R=/var/lib/looper-cache/work/kernel/runs/20261203T002303Z-issue-112; grep "in the queue" $R/builds/20261203T011133Z-2410821650.log | tail -1; tail -1 $R/builds/20261203T011133Z-2410821650.log
+< in the queue: 16 repositories ahead of it (fleet-dev, fleet-seatrials, llmproxy, messaging, looper, operator, skipper, gateway, stratum, oauth, eventbus, doppelganger, onscreen, tenantecho, redo, cloud) in the queue: 16 repositories ahead of it (fleet-dev, fleet-seatrials, llmproxy, messaging, loope...
+Moving slowly (16 ahead). Continuing to poll.
+> Bash until grep -qiE "^verdict:|pull request|FATAL|conflict|exit" $HOME/land2.log; do sleep 30; done; tail -5 $HOME/land2.log
+= task_started
+= task_updated
+= task_notification
+= background_tasks_changed
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 570s timeout and was moved to the background (ID: bceg4nhpi). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/bceg4nhpi.output. ...
+> Bash until grep -qiE "^verdict:|pull request|FATAL|conflict|exit" $HOME/land2.log; do sleep 30; done; tail -5 $HOME/land2.log
+= task_started
+= task_updated
+= task_notification
+= background_tasks_changed
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 570s timeout and was moved to the background (ID: bwsbwyaxc). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/bwsbwyaxc.output. ...
+> Bash date -u +%H:%M; R=/var/lib/looper-cache/work/kernel/runs/20261203T002303Z-issue-112; grep "in the queue" $R/builds/20261203T011133Z-2410821650.log | tail -1; tail -1 $R/builds/20261203T011133Z-2410821650.log
+< 02:19 in the queue: 15 repositories ahead of it (looper, skipper, gateway, stratum, oauth, eventbus, doppelganger, messaging, llmproxy, onscreen, operator, fleet-seatrials, tenantecho, redo, cloud) still waiting for a build slot: 4053s so far
+= thinking_tokens
+= thinking_tokens
+It's 02:19 UTC with 15 repositories still ahead. The build likely won't start before this run stops (~04:13). I'll keep polling and checkpoint before the limit.
+> Bash until grep -qiE "^verdict:|pull request|FATAL|conflict|exit" $HOME/land2.log; do sleep 30; done; tail -5 $HOME/land2.log
+= task_started
+= task_updated
+= task_notification
+= background_tasks_changed
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 570s timeout and was moved to the background (ID: bhc3e6e53). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/bhc3e6e53.output. ...
+> Bash until grep -qiE "^verdict:|pull request|FATAL|conflict|exit" $HOME/land2.log; do sleep 30; done; tail -5 $HOME/land2.log
+= task_started
+= task_updated
+= task_notification
+= background_tasks_changed
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 570s timeout and was moved to the background (ID: b596vuzjx). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/b596vuzjx.output. ...
+> Bash until grep -qiE "^verdict:|pull request|FATAL|conflict|exit" $HOME/land2.log; do sleep 30; done; tail -5 $HOME/land2.log
+= task_started
+= task_updated
+= task_notification
+= background_tasks_changed
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 570s timeout and was moved to the background (ID: bpr0avyqc). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/bpr0avyqc.output. ...
+> Bash date -u +%H:%M; R=/var/lib/looper-cache/work/kernel/runs/20261203T002303Z-issue-112; grep "in the queue" $R/builds/20261203T011133Z-2410821650.log | tail -1; tail -1 $R/builds/20261203T011133Z-2410821650.log
+< 02:47 in the queue: 13 repositories ahead of it (looper, eventbus, oauth, stratum, doppelganger, messaging, llmproxy, onscreen, operator, fleet-seatrials, tenantecho, redo, cloud) still waiting for a build slot: 5739s so far
+> Bash until grep -qiE "^verdict:|pull request|FATAL|conflict|exit" $HOME/land2.log; do sleep 30; done; tail -5 $HOME/land2.log
+= task_started
+= task_updated
+= task_notification
+= background_tasks_changed
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 570s timeout and was moved to the background (ID: b46jy81ki). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/b46jy81ki.output. ...
+> Bash until grep -qiE "^verdict:|pull request|FATAL|conflict|exit" $HOME/land2.log; do sleep 30; done; tail -5 $HOME/land2.log
+= task_started
+= task_updated
+= task_notification
+= background_tasks_changed
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 570s timeout and was moved to the background (ID: b0ob3702n). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/b0ob3702n.output. ...
+Still waiting on the land's build slot. Checking the queue.
+> Bash date -u +%H:%M; R=/var/lib/looper-cache/work/kernel/runs/20261203T002303Z-issue-112; grep "in the queue" $R/builds/20261203T011133Z-2410821650.log | tail -1; tail -1 $HOME/land2.log
+< 03:07 in the queue: 11 repositories ahead of it (eventbus, stratum, messaging, llmproxy, onscreen, operator, looper, fleet-seatrials, tenantecho, redo, cloud) [2026-12-03T01:11:33Z] the gates full (no gates.yaml) on your commits rebased onto main-green c87b65c, the last main the rolling check found ...
+= thinking_tokens
+= thinking_tokens
+> Bash until grep -qiE "^verdict:|pull request|FATAL|conflict|exit" $HOME/land2.log; do sleep 30; done; tail -5 $HOME/land2.log
+= task_started
+= task_updated
+= task_notification
+= background_tasks_changed
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 570s timeout and was moved to the background (ID: buual8ldb). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/buual8ldb.output. ...
+> Bash until grep -qiE "^verdict:|pull request|FATAL|conflict|exit" $HOME/land2.log; do sleep 30; done; tail -5 $HOME/land2.log
+= task_started
+= task_updated
+= task_notification
+= background_tasks_changed
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 570s timeout and was moved to the background (ID: brj9efnm2). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/brj9efnm2.output. ...
+> Bash date -u +%H:%M; R=/var/lib/looper-cache/work/kernel/runs/20261203T002303Z-issue-112; grep "in the queue" $R/builds/20261203T011133Z-2410821650.log | tail -1; tail -2 $HOME/land2.log
+< 03:26 in the queue: 9 repositories ahead of it (fleet-seatrials, looper, tenantecho, redo, cloud, messaging, eventbus, llmproxy, onscreen) [2026-12-03T01:11:33Z] the gates full (no gates.yaml) on your commits rebased onto main-green c87b65c, the last main the rolling check found green: a local build...
+> Bash until grep -qiE "^verdict:|pull request|FATAL|conflict|exit" $HOME/land2.log; do sleep 30; done; tail -5 $HOME/land2.log
+= task_started
+= task_updated
+= task_notification
+= background_tasks_changed
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 570s timeout and was moved to the background (ID: bp9q02fn4). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/bp9q02fn4.output. ...
+> Bash until grep -qiE "^verdict:|pull request|FATAL|conflict|exit" $HOME/land2.log; do sleep 30; done; tail -5 $HOME/land2.log
+= task_started
+= task_updated
+= task_notification
+= background_tasks_changed
+= background_tasks_changed
+= task_updated
+< Command did not complete within its 570s timeout and was moved to the background (ID: bu9e9fa6n). Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-112/tmp/claude-61053/-var-lib-looper-cache-work-kernel-issues-112/c4211157-4a40-47e3-a2f3-5abf85c6ed09/tasks/bu9e9fa6n.output. ...
+> Bash date -u +%H:%M; R=/var/lib/looper-cache/work/kernel/runs/20261203T002303Z-issue-112; grep "in the queue" $R/builds/20261203T011133Z-2410821650.log | tail -1; tail -2 $HOME/land2.log
+< 03:45 in the queue: 6 repositories ahead of it (messaging, cloud, fleet-seatrials, eventbus, llmproxy, onscreen) [2026-12-03T01:11:33Z] the gates full (no gates.yaml) on your commits rebased onto main-green c87b65c, the last main the rolling check found green: a local build on this looper VM before ...
+About 25 minutes remain and 6 repositories are still ahead of this build, so the land won't get a verdict in this run. Writing the final checkpoint.
+> Bash git status --short; /usr/local/bin/repo-looper --repo kernel --issue 112 --checkpoint "Done and committed on looper/kernel-112: 8cf46c2 tests (RemoteSiteAudienceTest; sub_type assert in MintExternalServiceTokenTest; remote: append_aud refused in MintExternalTokenTest), cf4ad46 the change (MintExtern...
+= task_started
+= task_notification
+< [2026-12-03T03:45:38Z] checkpoint of #112 (a step) pushed to looper/kernel-112:  13 files changed, 913 insertions(+), 6 deletions(-)
+= thinking_tokens
+= thinking_tokens
+Stopping my own queued land process (by PID) so nothing of mine is still running when the run ends.
+> Bash ps -u looper-112 -o pid,etime,cmd | grep -- "--land" | grep -v grep
+< 2317525    02:34:11 /bin/bash -c source /var/lib/looper-cache/work/kernel/homes/looper-112/.claude/shell-snapshots/snapshot-bash-1796257475534-obcy0h.sh 2>/dev/null || true && shopt -u extglob 2>/dev/null || true && { \builtin unalias -- 'unsetenv'; \builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1...
+> Bash kill 2318042 2317525; sleep 2; ps -u looper-112 -o pid,cmd | grep -- "--land" | grep -v grep; echo done
+< done
+= task_updated
+= task_notification
+= background_tasks_changed
+I've made and committed the change for #112, but it hasn't been built or tested yet. No build got a slot in this run, so no merge request is open. The next run needs to run `--land` again and read its verdict.
+
+**The change (on `looper/kernel-112`):**
+- **`sub_type: service`:** `MintExternalServiceToken` now stamps this claim on every token it mints, so the far site can check the claim instead of guessing from the shape of the SPIFFE path.
+- **`remote:` audiences:**
+  - `MintExternalServiceToken` mints `remote:<site>:<svc>` only when the delegate's `external_audiences` lists it exactly. Anything else is refused.
+  - `MintToken` and `MintServiceToken` now refuse a `remote:` audience, in `aud` or in `service_auds`. Before this, a delegate authorized for `SERVICE_NAME_ANY` could get a `remote:` token from `MintToken`.
+  - `MintExternalToken` refuses a `remote:` audience coming from the proxy policy.
+- **Docs:** a new README section "Tokens for a peer service at another site", plus notes in IDENTITY.md and the `kernel.proto` comments. They say three things:
+  - `iss` is `https://<fqdn>`, so it stays the same for a deployment unless its FQDN changes.
+  - The gateway's `/.well-known/jwks.json` serves the ES256 keys these tokens are signed with. I confirmed this by reading the gateway's code, not by a test in the gateway.
+  - `Config.issuer` (field 21) is never read, even though its comment said it set the issuer. I rewrote the comment and added a PROPOSALS.md entry: either deprecate the field or make it work, and check that kernel's issuer matches the one the gateway advertises.
+- **Tests:** a new `RemoteSiteAudienceTest`, plus a new assertion in `MintExternalServiceTokenTest` and a new case in `MintExternalTokenTest`. The tests are committed before the change (8cf46c2, then cf4ad46). I skipped a separate build to show them failing on the old code, because slots were scarce. They fail on it by inspection: the old code sets no `sub_type`, and `SERVICE_NAME_ANY` mints `remote:`.
+- **STATE.md:** updated in its own last commit (490ec21).
+
+**Why there's no verdict:**
+- My first build attempts did nothing useful. The first never started because of a log-path mistake. The second built the untouched base, because my commit had failed for lack of a git identity; I stopped it.
+- The real build waited 40 minutes for a slot, so I stopped it and went straight to `--land`, which builds the same gates itself and opens nothing unless they pass.
+- The land then waited 2h35m with up to 18 repositories ahead of it. With 6 still ahead and the time limit close, I stopped it by its PID and checkpointed what's done and what's left.
+
+**Trace check (rule 13):** `looper-trace` found no Go or Rust handlers here and doesn't read Java. I read the Java handlers I changed (`doTokenMint`, `doMintExternalServiceToken`, `mintExternalToken`): my change adds no outgoing calls. `mintExternalToken`'s existing proxy-policy call already passes the `trace_id`.
+
+Nothing waits on another repository. The tacplus side, tacplus#204, doesn't wait on this one.
+= success: I've made and committed the change for #112, but it hasn't been built or tested yet. No build got a slot in this run, so no merge request is open. The next run needs to run `--land` again and read its verdict.
+
+**The change (on `looper/kernel-112`):**
+- **`sub_type: service`:** `MintExternalServiceToken` now stamps this claim on every token it mints, so the far site can check the claim instead of guessing from the shape of the SPIFFE path.
+- **`remote:` audiences:**
+  - `MintExternalServiceToken` mints `remote:<site>:<svc>` only when the delegate's `external_audiences` lists it exactly. Anything else is refused.
+  - `MintToken` and `MintServiceToken` now refuse a `remote:` audience, in `aud` or in `service_auds`. Before this, a delegate authorized for `SERVICE_NAME_ANY` could get a `remote:` token from `MintToken`.
+  - `MintExternalToken` refuses a `remote:` audience coming from the proxy policy.
+- **Docs:** a new README section "Tokens for a peer service at another site", plus notes in IDENTITY.md and the `kernel.proto` comments. They say three things:
+  - `iss` is `https://<fqdn>`, so it stays the same for a deployment unless its FQDN changes.
+  - The gateway's `/.well-known/jwks.json` serves the ES256 keys these tokens are signed with. I confirmed this by reading the gateway's code, not by a test in the gateway.
+  - `Config.issuer` (field 21) is never read, even though its comment said it set the issuer. I rewrote the comment and added a PROPOSALS.md entry: either deprecate the field or make it work, and check that kernel's issuer matches the one the gateway advertises.
+- **Tests:** a new `RemoteSiteAudienceTest`, plus a new assertion in `MintExternalServiceTokenTest` and a new case in `MintExternalTokenTest`. The tests are committed before the change (8cf46c2, then cf4ad46). I skipped a separate build to show them failing on the old code, because slots were scarce. They fail on it by inspection: the old code sets no `sub_type`, and `SERVICE_NAME_ANY` mints `remote:`.
+- **STATE.md:** updated in its own last commit (490ec21).
+
+**Why there's no verdict:**
+- My first build attempts did nothing useful. The first never started because of a log-path mistake. The second built the untouched base, because my commit had failed for lack of a git identity; I stopped it.
+- The real build waited 40 minutes for a slot, so I stopped it and went straight to `--land`, which builds the same gates itself and opens nothing unless they pass.
+- The land then waited 2h35m with up to 18 repositories ahead of it. With 6 still ahead and the time limit close, I stopped it by its PID and checkpointed what's done and what's left.
+
+**Trace check (rule 13):** `looper-trace` found no Go or Rust handlers here and doesn't read Java. I read the Java handlers I changed (`doTokenMint`, `doMintExternalServiceToken`, `mintExternalToken`): my change adds no outgoing calls. `mintExternalToken`'s existing proxy-policy call already passes the `trace_id`.
+
+Nothing waits on another repository. The tacplus side, tacplus#204, doesn't wait on this one.
+= usage: {"claude-opus-5-5":{"inputTokens":202,"outputTokens":39830,"cacheReadInputTokens":12474656,"cacheCreationInputTokens":160087,"webSearchRequests":0,"costUSD":4.5730352000000005,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":9504,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}
+= init
+That notice is from one of my wait loops. I had already stopped the land it was watching, so nothing more is running. The state hasn't changed: everything is committed and checkpointed on `looper/kernel-112`, but nothing has been built yet. The next run needs to run `--land` and read its verdict.
+= success: That notice is from one of my wait loops. I had already stopped the land it was watching, so nothing more is running. The state hasn't changed: everything is committed and checkpointed on `looper/kernel-112`, but nothing has been built yet. The next run needs to run `--land` and read its verdict.
+= usage: {"claude-opus-5-5":{"inputTokens":206,"outputTokens":39945,"cacheReadInputTokens":12649266,"cacheCreationInputTokens":161718,"webSearchRequests":0,"costUSD":4.6233212,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":9523,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}
+= task_updated
+= task_notification
+= background_tasks_changed
+= init
+That was the last of my wait loops stopping. It was watching a land I had already stopped, so nothing changes: the work is committed and checkpointed on `looper/kernel-112`, nothing has been built yet, and the next run needs to run `--land` and read its verdict.
+= success: That was the last of my wait loops stopping. It was watching a land I had already stopped, so nothing changes: the work is committed and checkpointed on `looper/kernel-112`, nothing has been built yet, and the next run needs to run `--land` and read its verdict.
+= usage: {"claude-opus-5-5":{"inputTokens":210,"outputTokens":40032,"cacheReadInputTokens":12825507,"cacheCreationInputTokens":162323,"webSearchRequests":0,"costUSD":4.6651654,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":9523,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}

@@ -28,3 +28,9 @@ header: |
   Copyright (c) 2026 Jody Scott
   SPDX-License-Identifier: Apache-2.0
 states: all
+# kernel holds every service's config and state (states: all), so its
+# generation reads the fleet's merged protos: a fleet builds it from its locked
+# commit against them and never runs its release image (tacplus#1038; tacplus
+# docs/USER.md, "Which services a fleet builds"). A tacplus before that ignores
+# the key.
+fleet-built: true

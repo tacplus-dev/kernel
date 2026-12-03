@@ -1,0 +1,400 @@
+The build may queue for a long time; I'll have an agent cross-check the Java against the generator in parallel while I watch main-green and the build.
+> Agent Check FlockHelpers usage compiles
+= background_tasks_changed
+= task_started
+< Async agent launched successfully. (This tool result is internal metadata — never quote or paste any part of it, including the agentId below, into a user-facing reply.) agentId: afc66b951601dc388 (internal ID - do not mention to user. Use SendMessage with to: 'afc66b951601dc388', summary: '<5-10 wor...
+> Bash cd /var/lib/looper-cache/work/kernel/homes/looper-2/tmp/tmp.K1Z0EWqXX6 && ls -la && wc -l *; cd /var/lib/looper-cache/work/kernel/issues/2 && git diff 8029519 HEAD --stat
+= task_progress
+> Bash until ! kill -0 2048077 2>/dev/null || [ "$(git -C /var/lib/looper-cache/work/kernel/issues/2 ls-remote origin refs/heads/main-green | cut -c1-7)" != c87b65c ]; do sleep 120; done; tail -5 $HOME/build1.log; git -C /var/lib/looper-cache/work/kernel/issues/2 ls-remote origin refs/heads/main-green
+< total 116 drwx------  2 looper-2 looper-2  4096 Dec  3 03:24 . drwxr-xr-x 12 looper-2 looper-2  4096 Dec  3 03:24 .. -rw-r--r--  1 looper-2 looper-2 40376 Dec  3 03:24 FlockCheck.java -rw-r--r--  1 looper-2 looper-2 37373 Dec  3 03:24 flock_gen.go -rw-r--r--  1 looper-2 looper-2 21222 Dec  3 03:24 f...
+= background_tasks_changed
+= task_started
+< Command running in background with ID: b6jr2kpwf. Output is being written to: /var/lib/looper-cache/work/kernel/homes/looper-2/tmp/claude-61046/-var-lib-looper-cache-work-kernel-issues-2/85f69e95-199f-4bfc-abf6-f461df61e307/tasks/b6jr2kpwf.output. You will be notified when it completes. To check int...
+> Read /var/lib/looper-cache/work/kernel/homes/looper-2/tmp/tmp.K1Z0EWqXX6/flock_gen.go
+= task_progress
+< 1	// Copyright (c) 2026 Jody Scott 2	// SPDX-License-Identifier: Apache-2.0 3	 4	package types 5	 6	import ( 7		"fmt" 8		"os" 9		"path/filepath" 10		"strconv" 11		"strings" 12	 13		"github.com/tacplus-dev/tacplus/pkg/internal/common/header" 14		"github.com/tacplus-dev/tacplus/pkg/internal/common/mod...
+Meanwhile, the trace check (rule 13):
+> Read /var/lib/looper-cache/work/kernel/homes/looper-2/tmp/tmp.K1Z0EWqXX6/flock_runtime.go
+= task_progress
+< 1	// Copyright (c) 2026 Jody Scott 2	// SPDX-License-Identifier: Apache-2.0 3	 4	package types 5	 6	// javaFlockRuntime is the schema-independent half of flock state (tacplus#206) 7	// for Java: the hybrid clock, the deletion mark order, the op sets of SET_* 8	// fields and the canonical element enc...
+> Bash /usr/local/bin/looper-trace check 2>&1 | tail -8; git diff 8029519 HEAD -- server/src/main/java/com/github/tacplusdev/kernel/cluster/IdentityServiceImpl.java | head -80
+< looper-trace: /var/lib/looper-cache/work/kernel/issues/2 not checked: 217 Java files: read their handlers yourself verdict: pass (0 handlers, 0 findings) diff --git a/server/src/main/java/com/github/tacplusdev/kernel/cluster/IdentityServiceImpl.java b/server/src/main/java/com/github/tacplusdev/kerne...
+= thinking_tokens
+= thinking_tokens
+> Bash git diff 8029519 HEAD -- proto/ && head -40 proto/services/kernel.proto && grep -n "option\|^package\|^import" proto/services/kernel.proto | head -30
+= task_progress
+< diff --git a/proto/registry.yaml b/proto/registry.yaml index b5cac62..398238f 100644 --- a/proto/registry.yaml +++ b/proto/registry.yaml @@ -12,3 +12,44 @@ vservices:        field_id: 45        contract: https://github.com/tacplus-dev/kernel.git        visibility: public +flock: +    - field: kernel...
+= thinking_tokens
+MergePeople makes no outgoing calls, so no trace propagation applies. Now waiting on the build / main-green in the foreground.
+> Bash t=0; until ! kill -0 2048077 2>/dev/null || [ $t -ge 560 ]; do sleep 20; t=$((t+20)); done; tail -3 $HOME/build1.log
+> Bash cd /var/lib/looper-cache/work/kernel/homes/looper-2/tmp/tmp.K1Z0EWqXX6 && cat flockcheck.proto && sed -n 1,120p FlockCheck.java
+= task_progress
+< // Copyright (c) 2026 Jody Scott // SPDX-License-Identifier: Apache-2.0  // The flock gate's model (tacplus#206), the flock part of the kitchensink: a // people table shaped like the one the design names (people#1), with every // merge rule, a nested message merged field by field, sets of scalars, o...
+= task_started
+> Bash ls; grep -rhn "^import .*Kernel\b\|^import .*\.Kernel;\|import .*FlockHelpers\|import .*Flock\.\|import .*ProtoException" server/src | sort | uniq -c | sort -rn | head -30
+= task_progress
+< DOWNSTREAM_PROGRESS.md Dockerfile HISTORY.md IDENTITY.md LICENSE PROPOSALS.md PROVENANCE.md QUESTIONS.md README.md ROADMAP.md STATE.md ci codegen decisions dependency-reduced-pom.xml docs justfile pom.xml proto release-lines.yaml security-exceptions.yaml server tacplus tacplus.lock tacplus.yaml tool...
+> Bash ls tacplus codegen; cat tacplus.yaml | head -40; find / -name "Flock.java" -o -name "FlockHelpers.java" 2>/dev/null | head; find / -path /proc -prune -o -name "flock.proto" -print 2>/dev/null | head
+= task_progress
+= task_started
+= task_notification
+< codegen: dependency-reduced-pom.xml pom.xml src  tacplus: AGENT.md dependency-reduced-pom.xml pom.xml tacplus: "2.8" language: java pkg: com.github.tacplusdev.kernel output-dir: tacplus/target/generated-sources src: proto # kernel's contract calls out to opa (spec.opa_import) and so needs its proto....
+> Bash for d in /tmp/l9/tacplus /tmp/tpsrc /tmp/l13/src/tacplus /tmp/tp114 /tmp/op115/tacplus /tmp/tp; do echo "== $d"; (cd $d && git describe --tags 2>/dev/null; git log -1 --format=%cd 2>/dev/null; md5sum pkg/proto/sys/flock.proto; ls pkg/internal/java/types/flock_gen.go 2>/dev/null && md5sum pkg/interna...
+= task_progress
+< == /tmp/l9/tacplus 8938630cd4aa650fa694f320c368105a  pkg/proto/sys/flock.proto pkg/internal/java/types/flock_gen.go c0ceda606361b3950a18ad4dd24310a0  pkg/internal/java/types/flock_gen.go a34f829275643beb04150b390086186e  pkg/internal/java/types/flock_runtime.go == /tmp/tpsrc v2.7.4 Wed Dec 2 15:05:3...
+> Bash cd /tmp/tpsrc && grep -v "^\s*//" pkg/proto/sys/flock.proto | grep -v "^\s*$"; grep -n "java_package\|outer" pkg/proto/sys/flock.proto; wc -l pkg/internal/common/parser/flock.go
+= task_progress
+< syntax = "proto3"; package flock; message Hlc {   int64 wall_ms = 1;   uint32 counter = 2;   string node = 3; } enum DeleteReason {   DELETE_REASON_UNSPECIFIED = 0;   DELETE_REASON_MERGED = 1;   DELETE_REASON_USER = 2;   DELETE_REASON_EXPIRED = 3; } message MarkAck {   string copy = 1;   Hlc at = 2;...
+> Bash cd /tmp/tpsrc && sed -n 1,710p pkg/internal/common/parser/flock.go
+= task_progress
+< // Copyright (c) 2026 Jody Scott // SPDX-License-Identifier: Apache-2.0  package parser  import ( 	"fmt" 	"sort" 	"strings"  	"github.com/tacplus-dev/tacplus/pkg/internal/common/model" )  // flock state (tacplus#206): fleet-wide convergent state declared in proto. A // flock table is a (spec.service...
+> Bash cd /tmp/tpsrc && grep -rn "func InjectFlockMetaFields" -A40 pkg/internal | head -60; grep -rn "func javaPascalField" -A25 pkg/internal/java | head -40
+= task_progress
+= task_started
+= task_notification
+< pkg/internal/proto/flock_meta.go:24:func InjectFlockMetaFields(protoDir string) error { pkg/internal/proto/flock_meta.go-25-	dp, err := parser.NewDescriptorParser(protoDir) pkg/internal/proto/flock_meta.go-26-	if err != nil { pkg/internal/proto/flock_meta.go-27-		return fmt.Errorf("failed to create ...
+> Bash cd /tmp/tpsrc && grep -rn "generateJavaFlock(" pkg/internal --include=*.go | grep -v "^.*func " ; grep -rn "class ProtoException" -A3 pkg/internal | head; grep -rn "ProtoException(int\|public ProtoException(" pkg/internal | head
+= task_progress
+< pkg/internal/java/types/generator.go:595:	if err := generateJavaFlock(mergedProto, filepath.Join(helperBaseDir, helperSubdir), module.JavaPackage, defaultOuterClass, config, javaFlockIndex(allFiles), newJavaFlockResolver(allFiles, protoDir)); err != nil { pkg/internal/java/types/flock_gen_test.go:62...
+> Bash cd /tmp/tpsrc && sed -n 560,600p pkg/internal/java/types/generator.go; sed -n 50,130p pkg/internal/java/types/utils.go
+= task_progress
+< 		// Java type qualification when multiple proto files share a package. 		for i := range parsedProto.Enums { 			parsedProto.Enums[i].OuterClass = outerClassName 		} 		for i := range parsedProto.Messages { 			parsedProto.Messages[i].OuterClass = outerClassName 		}  		mergedProto.Enums = append(merged...
+> Read /var/lib/looper-cache/work/kernel/issues/2/server/src/main/java/com/github/tacplusdev/kernel/cluster/KernelIdentityGraph.java
+= task_progress
+< 1	// Copyright (c) 2026 Jody Scott 2	// SPDX-License-Identifier: Apache-2.0 3	 4	package com.github.tacplusdev.kernel.cluster; 5	 6	import com.github.tacplusdev.kernel.cluster.IdentityServiceImpl.StatusException; 7	import com.github.tacplusdev.kernel.model.types.services.kernel.FlockHelpers; 8	impor...
+> Bash grep -rn "tacplusbackend.services.kernel\.\w*Map;" server/src | awk -F: '{print $NF}' | sort | uniq -c; grep -rn "PrincipalMap\b" server/src/main --include=*.java | head -5; grep -n "<release>\|maven.compiler\|<source>\|Werror\|failOnWarning" pom.xml server/pom.xml 2>/dev/null
+= task_progress
+<       4 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.CaMap;       3 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ClusterMap;      44 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;       5 import com.github.tacplusdev.kernel.t...
+> Bash cd /tmp/tpsrc && git log --oneline -3; git tag --contains HEAD 2>/dev/null | head; grep -rln "IsFlockRoot\|FlockLabel" pkg/internal --include=*.go | grep -v _test | head -30
+= task_progress
+< 0ced08c Merge pull request #1196 from tacplus-dev/backport/1065-release-2.7 v2.7.4 pkg/internal/common/parser/flock.go pkg/internal/common/parser/routing_label_validate.go
+> Bash cd /tmp && for d in l9/tacplus l13/src/tacplus tp114 op115/tacplus tp; do (cd $d && echo "== $d $(git describe --tags 2>/dev/null) $(git log -1 --format=%h 2>/dev/null)"); done; grep -n "flock\|Flock" /tmp/tpsrc/pkg/internal/common/parser/routing_label_validate.go | head -20
+= task_progress
+< == l9/tacplus   == l13/src/tacplus   == tp114   == op115/tacplus   == tp   20:// FlockLabel (flock.go) is well known for the same reason: every flock state 21:// root routes to it, and the fleet's flock service, which spans its clusters, 32:	labels := map[string]bool{WellKnownStateHostLabel: true, F...
+> Bash sed -n 1,80p /tmp/tpsrc/pkg/internal/common/parser/routing_label_validate.go
+= task_progress
+< // Copyright (c) 2026 Jody Scott // SPDX-License-Identifier: Apache-2.0  package parser  import ( 	"fmt" 	"sort" 	"strings" )  // WellKnownStateHostLabel is the routing label of the fleet's state host. It is // served by every fleet, so it counts as served even when the service that // serves it is ...
+> Bash git show 8029519:server/src/main/java/com/github/tacplusdev/kernel/cluster/KernelIdentityGraph.java | grep -n "principalMap\.\|Map\.\w*(" | head -40; grep -rhn "principalMap\.\w*\|principalState\.\w*" server/src/main | grep -o "\(principalMap\|principalState\)\.\w*" | sort | uniq -c
+= task_progress
+< 94:			String bound = principalMap.getIdentityLinks(key).getXid(); 96:				Kernel.Person existing = principalMap.getPeople(bound); 111:				write(() -> principalMap.putPeople(bound, signedIn), "sign-in time"); 120:				if (principalMap.proto().getPeopleCount() >= MAX_PEOPLE) { 127:			while (!principalMa...
+> Bash git diff 8029519 HEAD -- server/src/main/java/com/github/tacplusdev/kernel/cluster/ClusterServer.java server/src/main/java/com/github/tacplusdev/kernel/cluster/IdentitySnapshot.java server/src/main/java/com/github/tacplusdev/kernel/cluster/IdentityServiceImpl.java server/src/main/java/com/github/tac...
+= task_progress
+< diff --git a/server/src/main/java/com/github/tacplusdev/kernel/cluster/ClusterServer.java b/server/src/main/java/com/github/tacplusdev/kernel/cluster/ClusterServer.java index 97da085..02dcd39 100644 --- a/server/src/main/java/com/github/tacplusdev/kernel/cluster/ClusterServer.java +++ b/server/src/m...
+> Bash git show 8029519:server/src/main/java/com/github/tacplusdev/kernel/cluster/KernelIdentityGraph.java | sed -n 225,300p; grep -n "migratePersonalPrincipals\|catch (Exception e)" server/src/main/java/com/github/tacplusdev/kernel/cluster/ClusterServer.java | head; sed -n 1440,1462p server/src/main/java/...
+= task_progress
+< 			throws StatusException { 		synchronized (lock) { 			// Read under the lock: rows a caller saw before may have moved. 			Kernel.Person survivor = requirePerson(survivorXid); 			Kernel.Person loser = requirePerson(loserXid); 			if (!mayAbsorb.test(loser)) { 				throw new StatusException(Status.FAIL...
+> Bash sed -n 1576,1612p server/src/main/java/com/github/tacplusdev/kernel/cluster/IdentityServiceImpl.java; grep -n "isFreshFromCredential" -A3 server/src/main/java/com/github/tacplusdev/kernel/cluster/IdentityServiceImpl.java | head -12
+= task_progress
+< 	 * 	 * <p>The warning path: the absorbed person must be nothing but the identity 	 * its credential just proved — one link, that link's proof marked 	 * {@code first} (the XID began at that login), and no membership beyond 	 * {@code people}. Anything more is somebody's existing account, and moving...
+> Bash grep -rnE "(principal\w*|Principal\w*)\.(get|put|delete)(People|IdentityLinks)\b|IdentityLinks(List|Count|Map)?\(|PrincipalState\.newBuilder\(\)[^;]*(addPeople|addIdentityLinks)|addAllIdentityLinks|addIdentityLinks|getPeopleMap|PrincipalState\b.*[Pp]eople" server/src | grep -v "^.*//" | head -40
+= task_progress
+< server/src/test/java/com/github/tacplusdev/kernel/cluster/PeopleTableCopyTest.java:112:				.addIdentityLinks(index(ALICE_GOOGLE, ALICE)) server/src/test/java/com/github/tacplusdev/kernel/cluster/PeopleTableCopyTest.java:113:				.addIdentityLinks(index(ALICE_APPLE, ALICE)) server/src/test/java/com/gi...
+> Bash grep -rnE "\.(putPeople|getPeople|deletePeople|putIdentityLinks|getIdentityLinks|deleteIdentityLinks)\(|getPeopleList|getPeopleCount|addPeople|addAllPeople" server/src | grep -v "KernelIdentityGraph.java" 
+= task_progress
+< server/src/test/java/com/github/tacplusdev/kernel/cluster/DeviceWebauthnLinkTest.java:173:		assertEquals(1, peopleMap.proto().getPeopleCount()); server/src/test/java/com/github/tacplusdev/kernel/cluster/DeviceWebauthnLinkTest.java:395:		assertEquals(1, peopleMap.proto().getPeopleCount()); server/src...
+> Bash sed -n 140,170p server/src/main/java/com/github/tacplusdev/kernel/cluster/IdentitySnapshot.java; grep -rn "PrincipalState" server/src | grep -v "^\S*:\s*\*\|//" | head -20
+= task_progress
+<         logger.info(                 "Loaded kernel disk snapshot from {}: signing_keys={}, verifying_keys={}, "                         + "ca_certs={}, service_cas={}, tenants={}, tenant_configs={}, "                         + "project_configs={}, revocations={}, grants={}, "                       ...
+> Read /var/lib/looper-cache/work/kernel/issues/2/server/src/test/java/com/github/tacplusdev/kernel/cluster/PeopleTables.java
+= task_progress
+> Read /var/lib/looper-cache/work/kernel/issues/2/server/src/test/java/com/github/tacplusdev/kernel/cluster/PeopleTableCopyTest.java
+= task_progress
+< 1	// Copyright (c) 2026 Jody Scott 2	// SPDX-License-Identifier: Apache-2.0 3	 4	package com.github.tacplusdev.kernel.cluster; 5	 6	import com.github.tacplusdev.kernel.model.types.services.kernel.FlockHelpers.FlockClock; 7	import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel; 8	imp...
+< 1	// Copyright (c) 2026 Jody Scott 2	// SPDX-License-Identifier: Apache-2.0 3	package com.github.tacplusdev.kernel.cluster; 4	 5	import com.github.tacplusdev.kernel.authz.InMemoryManager; 6	import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel; 7	import com.github.tacplusdev.kernel....
+> Bash grep -rhn "new PrincipalMap(\|new PeopleMap(" server/src/test | sed 's/^\s*//' | sort | uniq -c | head; git diff 8029519 HEAD -- server/src/test | grep "^[-+]" | grep -v "^+++\|^---" | head -400
+= task_progress
+<       1 100:				new PeopleMap(new InMemoryManager()),       1 100:		principalMap = new PrincipalMap(new InMemoryManager());       1 101:		peopleMap = new PeopleMap(new InMemoryManager());       1 102:				new PrincipalMap(new InMemoryManager()),       1 102:                new PrincipalMap(new InMemo...
+> Bash git diff 8029519 HEAD -- server/src/test | grep "^[-+]" | grep -v "^+++\|^---" | sed -n 400,900p
+= task_progress
+< -		assertEquals(1, principalMap.proto().getPeopleCount()); +		assertEquals(1, peopleMap.proto().getPeopleCount()); -						return principalMap.proto(); +						return peopleMap.proto(); -		PrincipalMap afterRestart = new PrincipalMap(new InMemoryManager()); +		PeopleMap afterRestart = new PeopleMap(ne...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/server/src/test/java/com/github/tacplusdev/kernel/cluster && grep -n "PeopleTables.edit\|FlockHelpers\.\|PeopleTables.write" *.java
+= task_progress
+< DevicePrincipalTest.java:417:		PeopleTables.edit(peopleMap, xid, b -> { OpaTracePropagationTest.java:434:		PeopleTables.write(peopleMap, xid, (b, at) -> OpaTracePropagationTest.java:435:				FlockHelpers.flockAddPersonEntryLinks(b, PeopleTables.link(idpId, sub), at)); PeopleTables.java:6:import com.g...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/server/src/test/java/com/github/tacplusdev/kernel/cluster && for f in $(git diff --name-only 8029519 HEAD -- . | xargs -n1 basename); do echo "== $f: FH-import=$(grep -c 'import .*kernel.FlockHelpers;' $f) FH-use=$(grep -c 'FlockHelpers\.' $f) PM-import=...
+= task_progress
+= task_started
+= task_notification
+< == ClientProofHardeningTest.java: FH-import=0 FH-use=0 PM-import=1 PM-use=2 K-import=1 principalMap=0 PrincipalMap-import=1 PrincipalMap-use=2 == DelegateOfflineTokenTest.java: FH-import=0 FH-use=0 PM-import=1 PM-use=2 K-import=1 principalMap=0 PrincipalMap-import=1 PrincipalMap-use=2 == DelegatedMi...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/server/src && grep -rln "new IdentityServiceImpl(" . | while read f; do echo "$f PeopleMap=$(grep -c 'PeopleMap' $f)"; done; echo; grep -rn "new IdentitySnapshot(" . | head -40
+= task_progress
+< ./test/java/com/github/tacplusdev/kernel/cluster/MintServiceTokenKubernetesTest.java PeopleMap=2 ./test/java/com/github/tacplusdev/kernel/cluster/MintLifetimeCeilingTest.java PeopleMap=2 ./test/java/com/github/tacplusdev/kernel/cluster/DeviceWebauthnLinkTest.java PeopleMap=3 ./test/java/com/github/t...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/server/src/test/java/com/github/tacplusdev/kernel/cluster && for spec in PersonalPrincipalMigrationTest.java:231 MintDelegatedTokenTest.java:625 IdentitySnapshotGrantTest.java:49 IdentitySnapshotGrantTest.java:66 KeyRotatorRestoredExpiredKeyTest.java:145...
+= task_progress
+< == PersonalPrincipalMigrationTest.java:231 5:						return migrated.proto(); 7:						throw new RuntimeException(e); 9:				}); 10:		persistence.save(); 11:		Kernel.KernelDiskState written = persistence.load(); 13:		assertEquals(0, written.getPersonalPrincipalsCount()); 14:		assertEquals(0, written.get...
+> Bash ls tacplus/target server/target 2>&1 | head; find / -path /proc -prune -o -name "PrincipalMap.java" -print 2>/dev/null | head -3; find / -path /proc -prune -o -name "*.jar" -path "*tacplusdev*kernel*" -print 2>/dev/null | head
+= task_progress
+= task_started
+= task_notification
+< ls: cannot access 'tacplus/target': No such file or directory ls: cannot access 'server/target': No such file or directory
+> Bash cd /tmp/tpsrc && grep -rn "proto() throws\|\" proto()\|> proto()\| proto() {" pkg/internal --include=*.go --include=*.tmpl --include=*.java | grep -v _test | head
+= task_progress
+< (Bash completed with no output)
+> Bash cd /tmp/tpsrc && grep -rln "InMemoryManager" pkg | head; grep -rn "proto()" pkg --include=*.go | grep -v _test | head
+= task_progress
+< (Bash completed with no output)
+> Bash find codegen/src -type f | head -30; grep -rn "proto()" codegen/src | head
+= task_progress
+< codegen/src/test/java/com/github/tacplusdev/kernel/codegen/StoreServerAuthorizationTest.java codegen/src/test/java/com/github/tacplusdev/kernel/codegen/NoAuthExemptionPackageScopeTest.java codegen/src/test/java/com/github/tacplusdev/kernel/codegen/TenantPinnedReadGenerationTest.java codegen/src/test...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/codegen/src/main/java/com/github/tacplusdev/kernel/codegen && sed -n 1,200p generator/BackendMapGenerator.java
+= task_progress
+< package com.github.tacplusdev.kernel.codegen.generator;  import com.github.tacplusdev.kernel.codegen.model.*;  import java.io.IOException; import java.nio.file.*; import java.util.*;  /**  * Generates {BackendName}Map.java — typed IMap accessors per boundary.  * Singletons get/put/lock, collections ...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/codegen/src/main && grep -rn "EpochExpiration\|store_epoch\|epoch" java --include=*.java | grep -v "^\s*\*" | head -30; ls resources/templates 2>/dev/null | head -50 || find . -name "statemap_collection_get*"
+= task_progress
+< java/com/github/tacplusdev/kernel/codegen/BoundaryAnalyzer.java:169:				// Find the indexed key field and epoch_expiration field for collections java/com/github/tacplusdev/kernel/codegen/BoundaryAnalyzer.java:178:						AnnotationValue epochAnn = f.getAnnotations().get("epoch_expiration"); java/com/g...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/codegen/src/main/java/com/github/tacplusdev/kernel/codegen && grep -n "label\|Label\|getClassName\|\"Map\"\|State\"" BoundaryAnalyzer.java BackendServiceDiscovery.java model/*.java 2>/dev/null | head -40; ls model 2>/dev/null
+= task_progress
+< BoundaryAnalyzer.java:196:		String className = svc.getBackendName() + "Map"; BackendServiceDiscovery.java:47:                // Check structured annotation (e.g. {name: "IdentityConfigState", store: "kernel"}) BackendServiceDiscovery.java:61:                                // states when that annota...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/codegen/src/main/java/com/github/tacplusdev/kernel/codegen && sed -n 30,110p BackendServiceDiscovery.java; sed -n 150,200p BoundaryAnalyzer.java
+= task_progress
+<             // Skip vendored protos             if (relPath.startsWith("google/")) continue;              // Find messages with service_state annotation             for (MessageDescriptor msg : fileDesc.getMessages()) {                 String backendName = null;                 // The annotation's o...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/codegen/src/main/resources/templates/fragments && cat statemap_collection_get.java.template statemap_collection_put_convergent.java.template statemap_collection_delete.java.template
+= task_progress
+<     public {{QUALIFIED_TYPE}} get{{FIELD_PASCAL}}(String id) {         {{QUALIFIED_TYPE}} value = {{FIELD_CAMEL}}Map.get(id);         if (value == null) return {{QUALIFIED_TYPE}}.getDefaultInstance();         return value;     }      public void put{{FIELD_PASCAL}}(String id, {{QUALIFIED_TYPE}} valu...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/server/src/test/java/com/github/tacplusdev/kernel/cluster && sed -n 405,425p DevicePrincipalTest.java; grep -n "revokeDevice(\|revoke(" DevicePrincipalTest.java | head
+= task_progress
+< 	private static Kernel.PersonalCredential credential(DeviceKey key, String label) { 		return Kernel.PersonalCredential.newBuilder() 				.setCredentialId(key.credentialId) 				.setPublicKey(key.publicJwk) 				.setLabel(label) 				.setCreatedAtMs(System.currentTimeMillis()) 				.build(); 	}  	private ...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/server/src/test/java/com/github/tacplusdev/kernel/cluster && grep -n "setRevokedAt(" DevicePrincipalTest.java; n=$(grep -n "setRevokedAt(" DevicePrincipalTest.java | head -1 | cut -d: -f1); sed -n "$((n-15)),$((n+15))p" DevicePrincipalTest.java
+= task_progress
+< 245:		setRevokedAt(xid, 0); 415:	private void setRevokedAt(String xid, long revokedAtMs) throws Exception { 	/** 	 * A revoked credential must not verify. The mutation half is in the same 	 * test on purpose: the identical call succeeds once the revocation mark is 	 * cleared, so the refusal is the ...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/server/src/test/java/com/github/tacplusdev/kernel/cluster && sed -n 405,470p SessionCredentialTest.java; echo ----; sed -n 955,975p SessionCredentialTest.java
+= task_progress
+< 		assertTrue(ex.getMessage().contains(STEP_UP), ex.getMessage()); 		assertEquals(PeopleTenant.NAMESPACE, 				accessToken(exchange(merged, PeopleTenant.NAMESPACE)).getNamespace(), 				"the personal proof is the long-lived one"); 	}  	/** The first mint-time read: an unlinked identity's proof no longe...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/server/src/test/java/com/github/tacplusdev/kernel/cluster && sed -n 236,262p PeopleTenantMintTest.java; echo ----; sed -n 425,440p OpaTracePropagationTest.java; echo ----; sed -n 155,280p TenantUserLinkTest.java
+= task_progress
+< 	 * The round trip through the real snapshot and the real boot-time restore. 	 */ 	@Test 	void aCreatedPersonAndItsLinkSurviveARestart(@TempDir Path dir) throws Exception { 		Kernel.Person live = resolve("apple", APPLE_SUB);  		IdentitySnapshot persistence = new IdentitySnapshot( 				dir.toString(),...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/server/src/main/java/com/github/tacplusdev/kernel/cluster && grep -n "static String identityLinkKey" -A3 IdentityServiceImpl.java; grep -rn "class StatusException" -A3 IdentityServiceImpl.java | head -5; grep -n "record Resolved\|class Resolved" Identity...
+= task_progress
+< 1039:	static String identityLinkKey(String idpId, String providerSubject) { 1040-		return KernelIdentityGraph.linkKey(idpId, providerSubject); 1041-	} 1042- 5934:	static final class StatusException extends Exception { 5935-		private final Status status; 5936- 5937-		StatusException(Status status, St...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/server/src/test/java/com/github/tacplusdev/kernel/cluster && sed -n 60,130p PersonalPrincipalMigrationTest.java; sed -n 175,285p PersonalPrincipalMigrationTest.java
+= task_progress
+< 						.build()) 				.setLabel("iPhone") 				.setPlatformSynced(true) 				.setCreatedAtMs(1_700_000_000_000L) 				.setRevokedAtMs(revokedAtMs) 				.build(); 	}  	private static Kernel.PersonalPrincipal principal(String pid, Kernel.PersonalCredential... credentials) { 		return Kernel.PersonalPrincipal...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/server/src/test/java/com/github/tacplusdev/kernel/cluster && grep -n "String ALICE\|String BOB" PersonalPrincipalMigrationTest.java
+= task_progress
+< 36:	private static final String ALICE = "a11ce0000000000000000000000000aa"; 37:	private static final String BOB = "b0b00000000000000000000000000bbb";
+> Bash grep -rhn "import com.github.tacplusdev.kernel.model.types.services.kernel\.[A-Z]" server/src | sed 's/.*import //' | sort | uniq -c
+= task_progress
+<       2 com.github.tacplusdev.kernel.model.types.services.kernel.ClusterStateServiceGrpc;       2 com.github.tacplusdev.kernel.model.types.services.kernel.ConfigStateServiceGrpc;       2 com.github.tacplusdev.kernel.model.types.services.kernel.FlockHelpers.FlockClock;       1 com.github.tacplusdev.k...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/server/src && grep -rn "new KernelIdentityGraph(" . ; grep -rn "restorePeople\|migratePersonalPrincipals" --include=*.java . | grep -v "^\./main.*static\|^\s*\*" | head -20
+= task_progress
+< ./test/java/com/github/tacplusdev/kernel/cluster/PeopleTableCopyTest.java:143:		KernelIdentityGraph graph = new KernelIdentityGraph(people, () -> { }, () -> false); ./test/java/com/github/tacplusdev/kernel/cluster/PeopleTableCopyTest.java:161:		KernelIdentityGraph graph = new KernelIdentityGraph(peo...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/server/src/test/java/com/github/tacplusdev/kernel/cluster && for f in PendingApprovalTest.java OpaTracePropagationTest.java DeviceWebauthnLinkTest.java DevicePrincipalTest.java TenantDeletionTest.java XidAgeingTest.java SessionCredentialTest.java PeopleT...
+= task_progress
+< == PendingApprovalTest.java 101:	private PeopleMap peopleMap; 119:		peopleMap = new PeopleMap(new InMemoryManager()); 138:				peopleMap, 367:		new KernelIdentityGraph(peopleMap, () -> { }, () -> false) == OpaTracePropagationTest.java 64:	private PeopleMap peopleMap; 85:		peopleMap = new PeopleMap(ne...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/server/src/test/java/com/github/tacplusdev/kernel/cluster && for f in $(grep -l "new IdentityServiceImpl(" *.java); do awk -v F=$f '/new IdentityServiceImpl\(/{s=NR} s&&NR>s&&NR<=s+12{ if ($0 ~ /PrincipalMap|principalMap/) p=NR; if ($0 ~ /PeopleMap|peopl...
+= task_progress
+< ClientProofHardeningTest.java CHECK p= q= DelegateOfflineTokenTest.java CHECK p= q= DelegatedMintNamespaceFailClosedTest.java CHECK p= q= DevicePrincipalTest.java CHECK p= q= DeviceWebauthnLinkTest.java CHECK p= q= LegacyDelegationMintTest.java CHECK p= q= MemberPortAudienceTest.java CHECK p= q= Min...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/server/src/test/java/com/github/tacplusdev/kernel/cluster && for f in $(grep -l "new IdentityServiceImpl(" *.java); do echo "$f: $(grep -A25 'new IdentityServiceImpl(' $f | grep -iE 'principalmap|peoplemap' | tr -d '\t ' | tr '\n' ' ')"; done
+= task_progress
+< ClientProofHardeningTest.java: newPrincipalMap(newInMemoryManager()), newPeopleMap(newInMemoryManager()),  DelegateOfflineTokenTest.java: newPrincipalMap(newInMemoryManager()), newPeopleMap(newInMemoryManager()),  DelegatedMintNamespaceFailClosedTest.java: newPrincipalMap(newInMemoryManager()), newP...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/server/src/main/java/com/github/tacplusdev/kernel/cluster && grep -n "	IdentityServiceImpl(\|public IdentityServiceImpl(\|		this(" IdentityServiceImpl.java | head; sed -n 885,905p ClusterServer.java
+= task_progress
+< 428:	public IdentityServiceImpl( 							// snapshot hot path. 						} catch (Exception e) { 							throw new RuntimeException("putServiceCas failed", e); 						} 					}, 					() -> spiffeTrustDomain, 					tokenIssuer, 					userEntitlementsOpa, 					proxyPolicyOpa, 					kernelConfigMap, 					workload...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/server/src/main/java/com/github/tacplusdev/kernel/cluster && grep -nE "^\s+[A-Za-z<>.,\s]+\s+\w+\(.*\)?(\s*throws.*)?;?$" IdentityGraph.java | grep -v "^\s*\*" | grep "(" 
+= task_progress
+< 32:	record Resolved(Kernel.Person person, boolean created) { 40:	Resolved resolveOrCreate(String idpId, String providerSubject) throws IdentityServiceImpl.StatusException; 47:	Kernel.Person addMembership(String xid, String tenantNamespace) throws IdentityServiceImpl.StatusException; 55:	int removeTe...
+> Bash awk '/^message Person \{/,/^\}/' proto/services/kernel.proto | grep -E "^\s+(repeated |)\w+(\.\w+)? \w+ = " ; awk '/^message PersonalCredential \{/,/^\}/' proto/services/kernel.proto | grep -E "^\s+(repeated |)\w+(\.\w+)? \w+ = "
+= task_progress
+<   string xid = 1 [   int64 created_at_ms = 4 [(spec.assert_ge) = 0];   int64 disabled_at_ms = 5 [(spec.assert_ge) = 0];   repeated IdentityLink links = 6 [(spec.assert_max_size) = 64];   repeated PersonMembership memberships = 7 [(spec.assert_max_size) = 64];   int64 generation = 8 [(spec.assert_ge)...
+> Bash cd /var/lib/looper-cache/work/kernel/issues/2/server/src/test/java/com/github/tacplusdev/kernel/cluster && sed -n 30,60p XidAgeingTest.java; sed -n 140,185p XidAgeingTest.java
+= task_progress
+< 	private static final String APPLE = "apple"; 	private static final String SUBJECT = "110169484474386276334"; 	private static final long DAY_MS = TimeUnit.DAYS.toMillis(1); 	private static final long YEAR_MS = TimeUnit.SECONDS.toMillis(XidAgeing.DEFAULT_PERIOD_SECONDS); 	private static final long T0...
+I found no compile errors against what the generator emits, assuming the one class I couldn't verify (`PeopleMap`, below) is generated with the expected API. Every `FlockHelpers` call in main and test code matches the emitted names, parameter order and types, and every call is to a public member. There are no remaining references to the reserved `PrincipalState.people` / `identity_links` anywhere in `server/`. What I did find is one logic bug that will break Link and several tests at runtime, plus a few smaller risks.
+
+## What the generator emits for PersonEntry
+
+I checked this against `flock_gen.go`, `flock_runtime.go` and the plan in `parser/flock.go`. A local tacplus checkout at `/tmp/tpsrc` has byte-identical generator files, so I used it for the parser and `sys/flock.proto`.
+
+**Package and types**
+- `FlockHelpers` is in `com.github.tacplusdev.kernel.model.types.services.kernel`, the same package as `Kernel` and `Helpers`. `FlockClock`, `FlockEntries<T>` and `FlockOverlap` are public static nested types inside it.
+- The entry type is `Kernel.PersonEntry`. The clock type is `com.github.tacplusdev.kernel.model.types.sys.flock.Flock.Hlc` (so `Flock.DeleteReason` and `Flock.DeletionMark` live there too).
+- `ProtoException` is in `...model.types.sys.errors` and extends `RuntimeException`, so nothing generated throws a checked exception.
+
+**Methods, all `public static`**
+- `PersonEntry flockNewPersonEntry(String key, Hlc created)`
+- `PersonEntry flockMergePersonEntry(PersonEntry a, PersonEntry b)`
+- `FlockEntries<PersonEntry> flockMergeEntriesPersonEntry(PersonEntry a, PersonEntry b, Hlc at)`, read with `survivor()` / `loser()`
+- `void flockSetPersonEntry{CreatedAtMs|DisabledAtMs|Generation|LastSignedInAtMs}(PersonEntry.Builder e, long v, Hlc at)`
+- `void flockAdd/RemovePersonEntryLinks(Builder, Kernel.XidLink, Hlc)`
+- `void flockAdd/RemovePersonEntryMemberships(Builder, Kernel.XidMembership, Hlc)`
+- `void flockAdd/RemovePersonEntryDevices(Builder, Kernel.XidDevice, Hlc)`
+- `List<String> flockUniqueKeysPersonEntry(PersonEntry)`. This returns an empty list for a marked entry.
+- `void flockCheckUniquePersonEntry(PersonEntry, Function<String, Optional<String>>)`. This throws `ALREADY_EXISTS`.
+- `FlockOverlap flockOverlapPersonEntry(a, b, String k, long windowMs)`
+- `void flockLivePersonEntry(e)`
+- `void flockMarkPersonEntry(Builder, Flock.DeleteReason, Hlc)`. Only USER or EXPIRED is accepted.
+- `void flockAckPersonEntry(Builder, String copy, Hlc)`
+- `boolean flockPurgeReadyPersonEntry(e, Collection<String>, long)`
+- `Optional<String> flockRedirectPersonEntry(e)`
+- `boolean flockStubExpiredPersonEntry(e, long, long)`
+- `byte[] flockDigestPersonEntry(e)`
+
+**Runtime**
+- Public: `new FlockClock(String node, LongSupplier wall)`, its `now()` (returns `Hlc`) and `observe(Hlc)` (returns `boolean`), plus `flockHlcCompare`, `flockNewKey`, `flockMustRebuild`, `flockMessageTooOld` and the `FLOCK_*` constants.
+- Package-private, so kernel can't call them: `flockBump*`, `flockJoin*`, `flockMarked`, `flockLive`, `flockMarshal`, `flockHlcClone`/`Max`/`Zero`, and the set materializers.
+
+**Proto accessors**
+- tacplus adds a field `flock_meta = 100000` to the entry, so there is `getFlockMeta()`. The system fields are `getXid`, `getCreated`, `getWritten` and `getDeleted`.
+- List fields: `getLinksList`, `getMembershipsList`, `getDevicesList`, `getDevicesBuilder(int)`.
+- `XidDevice.getPublicKey()` returns a `ByteString`.
+- `KernelDiskState` has `addAllPersonEntries`, `getPersonEntriesList` and `getPersonEntriesCount`.
+- Each `Add`/`Remove` writer rebuilds the repeated list from `flock_meta`, so the list is only a view of the metadata.
+
+## Findings
+
+1. **`KernelIdentityGraph.java:280-281` (`mergePeople`): logic bug. Every Link fails with `ALREADY_EXISTS` whenever the loser has a link or a device.**
+   - The survivor is written first. Its unique check runs `uniqueOwners(survivor)`, and that still includes the loser's old live entry. The survivor now holds the loser's links and devices (merged ops), so the check finds them owned by the loser and throws.
+   - This breaks the merge in `XidAgeingTest.disabledDeletedAndMergedPeopleAreLeftAsTheyAre` (line 173) and any `SessionCredentialTest` Link case.
+   - **Fix:** check and write both entries together:
+     ```java
+     Map<String,String> owners = uniqueOwners(survivorXid); owners.values().removeIf(loserXid::equals);
+     FlockHelpers.flockCheckUniquePersonEntry(survivorBuilt, k -> Optional.ofNullable(owners.get(k)));
+     peopleMap.putPeople(loser...); peopleMap.putPeople(survivor...);
+     ```
+     Then update `linkIndex`. Alternatively, write `merged.loser()` before the survivor. Being marked, the loser has no unique keys, but that order isn't atomic if the survivor's put then fails.
+
+2. **`KernelIdentityGraph.java:541-542` (`copyLegacyMerge`): the same ordering bug.**
+   - A legacy loser that still holds devices or links makes `restorePeople` throw, and the boot is refused.
+   - `PeopleTableCopyTest` only passes because Bob has neither.
+   - **Fix:** the same as #1.
+
+3. **`KernelIdentityGraph.java:528-544`: the survivor is never checked.**
+   - The generated merge keeps whichever entry has the smaller `created` stamp, breaking ties by the smaller xid. The legacy row's `merged_into_xid` may name the other person.
+   - **Fix:** after the merge, `if (!merged.survivor().getXid().equals(survivorXid))` log it and refuse (or accept explicitly), rather than silently swapping the redirect.
+
+4. **`DevicePrincipalTest.java:417` and `XidAgeingTest.java:155`: fragile test edits.**
+   - They edit the stored list directly (`getDevicesBuilder(0).setRevokedAtMs(..)`, `clearLastSignedInAtMs`). The next generated `Add`/`Remove` on that person rebuilds the list from `flock_meta`. For devices this brings the revocation back.
+   - They pass today only because nothing writes that person's devices again.
+   - **Fix:** none needed now. Note it, or say so in the helper's Javadoc.
+
+5. **`PeopleTables.java:24` versus `XidAgeingTest.java:46`: two clocks.**
+   - The test writer stamps with real time, while the graph's `FlockClock` runs on the fake `now` (T0 = 1.8e12).
+   - Once real time is more than 60s ahead of the fake clock, `observe` refuses and graph writes are stamped before `written`. This is harmless with today's MIN/MAX/set rules but surprising.
+   - **Fix:** give `PeopleTables.write` an `Hlc`/clock parameter, or make tests use the graph's clock.
+
+6. **`ClusterServer.java` snapshot reader (around line 434): an existing hazard, now on the people table.**
+   - If reading the table fails, it returns `Kernel.PeopleState.getDefaultInstance()`. The next snapshot then holds no people, and the following boot re-mints every XID.
+   - **Fix:** throw instead, so `save()` fails closed.
+
+7. **`IdentitySnapshot.java:156`: cosmetic.** The load log reports `getPeopleCount()` (the retired rows). Log `getPersonEntriesCount()` too.
+
+## What I couldn't determine
+
+- **`PeopleMap` / `getPeopleMap()` are not tacplus output.** Kernel's own `codegen/` generates them. From `BackendMapGenerator` and its templates I expect this API:
+  - `getPeople(String)`, which returns the default instance when absent
+  - `putPeople(String, PersonEntry) throws ProtoException`, which validates
+  - `deletePeople(String)`
+  - `proto() throws ProtoException`
+
+  Every use in main and test matches that. What I can't confirm without a build is whether the codegen config emits a map for a state labelled `["kernel","flock"]`.
+- **The `Flock` outer-class path is inferred.** It assumes `sys/flock.proto` has no `java_outer_classname` and gets the standard `java_package` injected. Its package matches the `ProtoException` and `JwkOuterClass` imports already in kernel.
+= task_updated
+= task_notification
+= background_tasks_changed
+= task_notification
+< [2026-12-03T03:24:29Z] build requested: kernel 8923605, the gates full (no gates.yaml) the local build of kernel 8923605, the gates full on base 8029519, in the build image it pins, on this looper VM: its full log is /var/lib/looper-cache/work/kernel/runs/20261203T032147Z-issue-2/builds/20261203T032...
+The agent reports no compile mismatches but a likely runtime bug in mergePeople's unique check. Verifying it myself.
+> Bash F=server/src/main/java/com/github/tacplusdev/kernel/cluster/KernelIdentityGraph.java; grep -n 'uniqueOwners\|private void write\|flockCheckUnique' $F; sed -n 240,300p $F
+< 602:			Map<String, String> owners = uniqueOwners(built.getXid()); 603:			FlockHelpers.flockCheckUniquePersonEntry(built, key -> Optional.ofNullable(owners.get(key))); 620:	private Map<String, String> uniqueOwners(String except) throws StatusException { 			} 		} catch (ProtoException e) { 			logger.w...
+> Bash F=server/src/main/java/com/github/tacplusdev/kernel/cluster/KernelIdentityGraph.java; sed -n 515,650p $F
+< 			} 			putQuietly(person, "the copy of a person"); 			return true; 		} 	}  	/** 	 * The copy's second half: a person a kernel before kernel#2 merged into 	 * another ({@code Person.merged_into_xid}) is merged by the generated 	 * two-entry merge, so it carries the MERGED mark and redirect, never a ...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> Bash F=server/src/main/java/com/github/tacplusdev/kernel/cluster/KernelIdentityGraph.java; sed -n 455,515p $F; grep -n 'copyLegacyMerge' -r server/src
+< 						return personalCredential(revoked); 					} 				} 			} 			throw new StatusException(Status.NOT_FOUND, "that device is not one of this account's"); 		} 	}  	/** 	 * The one-time copy of a person kept by a kernel before kernel#2 	 * ({@code PrincipalState.people}, carried by the disk snapshot) in...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> Bash python3 - <<'EOF' p='server/src/main/java/com/github/tacplusdev/kernel/cluster/KernelIdentityGraph.java' s=open(p).read() old='''			Kernel.PersonEntry result = putQuietly(survivor, "merge"); 			putQuietly(merged.loser().toBuilder(), "merge"); 			persist.run();''' new='''			Kernel.PersonEntry result ...
+< 83:	private final Map<String, String> linkIndex = new ConcurrentHashMap<>(); 225:		String hint = linkIndex.get(key); 245:		linkIndex.keySet().retainAll(live.keySet()); 246:		linkIndex.putAll(live); 299:			linkIndex.remove(linkKey(idpId, providerSubject)); 364:			linkIndex.remove(linkKey(link.getIdpI...
+= thinking_tokens
+= thinking_tokens
+Match putQuietly's error mapping:
+> Edit /var/lib/looper-cache/work/kernel/issues/2/server/src/main/java/com/github/tacplusdev/kernel/cluster/KernelIdentityGraph.java
+< The file /var/lib/looper-cache/work/kernel/issues/2/server/src/main/java/com/github/tacplusdev/kernel/cluster/KernelIdentityGraph.java has been updated successfully.
+= thinking_tokens
+= thinking_tokens
+Now a test for the copy path: a legacy loser still holding a device (the existing copy test's loser has none). Looking at PeopleTableCopyTest:
+> Bash cat server/src/test/java/com/github/tacplusdev/kernel/cluster/PeopleTableCopyTest.java; sed -n 1525,1560p server/src/main/java/com/github/tacplusdev/kernel/cluster/ClusterServer.java
+< // Copyright (c) 2026 Jody Scott // SPDX-License-Identifier: Apache-2.0 package com.github.tacplusdev.kernel.cluster;  import com.github.tacplusdev.kernel.authz.InMemoryManager; import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel; import com.github.tacplusdev.kernel.model.types.sy...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+Adding a copy test where the merged-away row still holds its own device (the old write order refuses the boot on it):
+> Edit /var/lib/looper-cache/work/kernel/issues/2/server/src/test/java/com/github/tacplusdev/kernel/cluster/PeopleTableCopyTest.java
+< The file /var/lib/looper-cache/work/kernel/issues/2/server/src/test/java/com/github/tacplusdev/kernel/cluster/PeopleTableCopyTest.java has been updated successfully. (file state is current in your context — no need to Read it back)
+> Bash grep -n 'static.*person(\|addDevices' server/src/test/java/com/github/tacplusdev/kernel/cluster/PeopleTables.java server/src/main/java/com/github/tacplusdev/kernel/cluster/KernelIdentityGraph.java
+< server/src/test/java/com/github/tacplusdev/kernel/cluster/PeopleTables.java:30:	static Kernel.Person person(PeopleMap people, String xid) { server/src/main/java/com/github/tacplusdev/kernel/cluster/KernelIdentityGraph.java:692:					person.addDevices(personalCredential(device));
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+Folding the fix into the code commit (STATE.md stays last and alone), then replacing the queued build.
+> Bash M1=$(mktemp) M2=$(mktemp) && git log -1 --format=%B HEAD~1 > $M1 && git log -1 --format=%B HEAD > $M2 && python3 - "$M1" <<'EOF' import sys;p=sys.argv[1];s=open(p).read() old="  generated merge picked (the older person).\n" assert old in s s=s.replace(old, old+"""- A merge writes the loser, marked, ...
+< a6cea52 STATE.md: the people table (#2) 31ee185 Host the identity graph in kernel as a flock root: the people table (#2) 8029519 Merge pull request #101 from tacplus-dev/looper/mr-kernel-75 836989
+= thinking_tokens
+= thinking_tokens
+While it queues: the agent also flagged the snapshot's people reader falling back to an empty table on a read failure. Checking whether that's mine:
+> Bash grep -n 'getDefaultInstance()' server/src/main/java/com/github/tacplusdev/kernel/cluster/ClusterServer.java | head; git diff 8029519 HEAD -- server/src/main/java/com/github/tacplusdev/kernel/cluster/ClusterServer.java | grep -n 'DefaultInstance' 
+< 106:					.setRequestMarshaller(ProtoUtils.marshaller(Tokenrequest.X509MintRequest.getDefaultInstance())) 107:					.setResponseMarshaller(ProtoUtils.marshaller(X509.X509CertChain.getDefaultInstance())) 409:						return Kernel.Ca.getDefaultInstance(); 417:						return Kernel.ConfigState.getDefaultInst...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+Pre-existing pattern (PrincipalState did the same), so it goes to PROPOSALS.md rather than this change. Adding it now while the build is still queued:
+> Bash grep -n "people table's follow-ups" -A 14 PROPOSALS.md
+< 8:- **The people table's follow-ups** (2026-12-02, #2): #2 moved the identity graph onto `PeopleState`, a flock root 9-  kernel hosts (`label: ["kernel", "flock"]`), written only through tacplus's generated writers, merge, marks and 10-  unique check. What it leaves: 11-  - *Replication.* Nothing co...
+> Bash sed -n 22,30p PROPOSALS.md
+<   - *Scans.* The unique check before each write, a link-lookup miss and `deviceOwner` read the whole table (65536     at most). A cluster-local index fed by the table's Watch, once there are enough people to measure.   - *The old fields.* `KernelDiskState.people` (11) and `identity_links` (13) are r...
+> Edit /var/lib/looper-cache/work/kernel/issues/2/PROPOSALS.md
+< The file /var/lib/looper-cache/work/kernel/issues/2/PROPOSALS.md has been updated successfully.
+> Bash M1=$(mktemp) M2=$(mktemp) && git log -1 --format=%B HEAD~1 > $M1 && git log -1 --format=%B HEAD > $M2 && git reset -q --soft 8029519 && git reset -q STATE.md && git add -A -- . ':!STATE.md' && git commit -q -F $M1 && git add STATE.md && git commit -q -F $M2 && git status --short && git log --oneline...
+< f9490e5 STATE.md: the people table (#2) 91d0dc2 Host the identity graph in kernel as a flock root: the people table (#2) 948858
+> Bash t=0; until ! kill -0 948858 2>/dev/null || [ $t -ge 570 ]; do sleep 30; t=$((t+30)); done; tail -4 $HOME/build3.log; git -C /var/lib/looper-cache/work/kernel/issues/2 ls-remote origin refs/heads/main-green
+= task_started
+= task_updated
+= task_notification
+= background_tasks_changed
+= task_notification
+< [2026-12-03T03:35:36Z] checkpoint of #2 (a build) pushed to looper/kernel-2:  45 files changed, 1995 insertions(+), 449 deletions(-) [2026-12-03T03:35:36Z] build requested: kernel f9490e5, the gates full (no gates.yaml) the local build of kernel f9490e5, the gates full on base 8029519, in the build ...
+Still queued; main-green unchanged. Polling again.
+> Bash t=0; until ! kill -0 948858 2>/dev/null || [ $t -ge 570 ]; do sleep 30; t=$((t+30)); done; tail -2 $HOME/build3.log; git -C /var/lib/looper-cache/work/kernel/issues/2 ls-remote origin refs/heads/main-green
+= task_started
+= task_notification
+< it is waiting for a build slot: all 2 of this looper VM's (LOOPER_VM_BUILDS) are taken: fleet-seatrials#129 3f60617, looper#382 400eb87 [2026-12-03T03:45:37Z] waiting for the local build's verdict: running since 10m c87b65c3761efb8f066364183c7cd12417e2fa96	refs/heads/main-green
+> Bash t=0; until ! kill -0 948858 2>/dev/null || [ $t -ge 570 ]; do sleep 30; t=$((t+30)); done; tail -2 $HOME/build3.log; tail -3 /var/lib/looper-cache/work/kernel/runs/20261203T032147Z-issue-2/builds/20261203T033536Z-315644033.log
+= task_started
+= task_notification
+< [2026-12-03T03:45:37Z] waiting for the local build's verdict: running since 10m [2026-12-03T03:55:37Z] waiting for the local build's verdict: running since 20m still waiting for a build slot: 1575s so far still waiting for a build slot: 1635s so far still waiting for a build slot: 1695s so far
+You've hit your weekly limit · resets Dec 6, 3am (UTC)
+= success: You've hit your weekly limit · resets Dec 6, 3am (UTC)
+= usage: {"claude-opus-5-5":{"inputTokens":212,"outputTokens":59915,"cacheReadInputTokens":10944783,"cacheCreationInputTokens":294801,"webSearchRequests":0,"costUSD":5.1239766000000015,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":31678,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}

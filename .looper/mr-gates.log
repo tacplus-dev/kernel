@@ -1,0 +1,10 @@
+the local build of kernel b60cb3f, the gates full on base c87b65c, in the build image it pins, on this looper VM: its full log is /var/lib/looper-cache/work/kernel/runs/20261203T032147Z-issue-2/builds/20261203T032309Z-50354173.log
+it is waiting for a build slot: all 2 of this looper VM's (LOOPER_VM_BUILDS) are taken: fleet-seatrials#129 3f60617, looper#382 400eb87
+verdict: failure: ended before its gates ran: the VM is stopping, or a newer local build of this issue took its place in the queue
+its log's end (/var/lib/looper-cache/work/kernel/runs/20261203T032147Z-issue-2/builds/20261203T032309Z-50354173.log has it all):
+local build of kernel b60cb3f, the gates full on base c87b65c, in ghcr.io/tacplus-dev/tacplus/build:2.6.17@sha256:a198ca1cb062385706eeb6abf066e1be843aecd02c9ef6f6edcdad60eb0d9c7f (container looper-vm-kernel-b60cb3fe0ca5-1696172)
+took the place of kernel#2's waiting build of e7eb089 (waiting for 5223s): one waiting build an issue
+waiting for a build slot: all 2 of this looper VM's (LOOPER_VM_BUILDS) are taken: fleet-seatrials#129 3f60617, looper#382 400eb87
+in the queue: 13 repositories ahead of it (fleet-seatrials, looper, tenantecho, redo, cloud, messaging, eventbus, llmproxy, onscreen, stratum, gateway, cluster, mailbox)
+still waiting for a build slot: 62s so far
+verdict: failure: ended before its gates ran: the VM is stopping, or a newer local build of this issue took its place in the queue

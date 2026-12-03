@@ -86,6 +86,57 @@ by hand. Taking an entry off it stops new tokens being minted for that account f
 identity, or one below a revoked ancestor, mints nothing from an identity token, and a token it already holds buys
 no service token.
 
+## Trace tokens
+
+Event trace (#113; tacplus-dev/tacplus#265, approved 2026-12-02): kernel issues the **trace token**, the capability
+for one trace, and decides and audits who may **watch** one. Eventbus streams the events (WatchTrace,
+tacplus-dev/eventbus#63); the gateway takes the token at `?trace_id=` (tacplus-dev/gateway#101).
+
+**The token.** A compact JWS signed with kernel's EdDSA key, verified against kernel's JWKS like every token, with
+header `{"alg":"EdDSA","kid":…}` and exactly these claims:
+
+| Claim | Value |
+|---|---|
+| `aud` | `trace` |
+| `trace_id` | the trace id: 22 base64url characters, 128 bits from a CSPRNG (redrawn on the rare value the entropy check refuses) |
+| `scope` | the tid of the tenant it traces, or `platform` |
+| `requester` | who asked for it, as its compact subject: the SPIFFE path, `spiffe://<trust domain>` left off (`/users/<xid>`, `/tenants/<tid>/services/<svc>`) |
+| `iat`, `exp` | `exp` is `iat` + 1 hour, the hard cap; there is no renewal |
+
+Nothing else: no `iss`, `sub`, `jti` or `namespace`, so no verifier of access tokens (the generated `TokenWrapper`
+refuses a token without `iss`) takes one for an identity. A person's token is 379 bytes, under the 512-byte target
+(`TraceTokenTest` holds both, and fails when a claim is added), so it fits a query parameter, `TACPLUS_TRACE_ID` and
+a pasted command. A verifier checks the signature, `aud`, `exp`, and that the header and claims are exactly these.
+
+**Requesting one.** `kernel.UserMint/RequestTraceToken` for a person (any signed-in user, through the gateway), and
+`kernel.Mint/MintTraceToken` for a service (a Skipper asking for one to hand a user, say). `scope` empty is the
+caller's own tenant, its `tid` claim; another tenant's tid, or `platform`, needs the platform trace role
+(PERMISSION_DENIED otherwise). A caller in no tenant must name the scope.
+
+**Attaching and watching.** Attaching a request to the trace needs the token only: the gateway puts its `trace_id`
+into field 200, and every hop carries just the id. Watching needs the token **and** a trace role covering its scope:
+eventbus calls `kernel.Mint/AuthorizeTraceWatch` (eventbus alone may) with the token and its WatchTrace caller's
+verified `sub` and `tid`, and kernel answers with the token's claims and the role, or UNAUTHENTICATED (the token does
+not verify) or PERMISSION_DENIED (no role).
+
+**The roles** (`Config.trace_roles`, kernel policy; tacplus-dev/roadmap `decisions/skipper-and-admiral-2026-11-01.md`):
+
+- the **tenant trace role**: a tenant-owned instance of a service in `tenant_services`
+  (`spiffe://<td>/tenants/<tid>/services/<svc>`) watches the traces scoped to its own `tid` claim;
+- the **platform trace role**: a `/system` service in `platform_services` (`spiffe://<td>/system/services/<svc>`)
+  watches any trace, across tenants, and requests tokens of any scope;
+- `requester_may_watch`: the token's requester may watch it, within its own tenant. End users watching their own
+  traces is a policy a fleet may turn on; it is off by default.
+
+Unset, `trace_roles` is the Skipper and the Admiral: `tenant_services: [skipper]`, `platform_services: [admiral]`.
+Set, it is exactly what it lists.
+
+**The audit.** Every token issued and every watch, allowed or refused, is logged on `TraceTokens`' logger:
+`audit: trace watch: watcher=<compact subject> tid=<its tid> role=<tenant|platform|requester> scope=<…>
+requester=<…> trace=<fingerprint> exp=<…>` (`audit: trace watch refused: …` with the reason;
+`audit: trace token: …` for an issue). A trace is named by its fingerprint, the first 16 hex characters of the
+SHA-256 of its id: whoever holds the id can match the record, and no log line carries the id or the token.
+
 ## Releasing
 
 Releases are tags `vMAJOR.MINOR.PATCH` on main (on a `release/MAJOR.MINOR` branch for a patch to an older

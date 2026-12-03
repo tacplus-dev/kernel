@@ -409,6 +409,18 @@ the looper then marks it `promoted` or `declined` here with the date.
   A registry Delete tombstones nothing, so writes no row. Waits on a tacplus release carrying
   `sys/tenantdeletion.proto`; the readers (product services binding `caller_tid` only, or the platform's too, and
   who computes them) are Jody's to decide (#75).
+- **Check `TraceIds` against tacplus's trace id vectors** (2026-12-03, #113): tacplus#265 puts the exact entropy rule
+  in USER.md, Distributed Tracing, and `cross-test/fixtures/trace_id_vectors.json`; neither is on tacplus main yet.
+  Kernel's own check is deliberately strict (it only redraws), but a test reading the vectors once kernel's pin
+  carries them would prove every id kernel draws passes tacplus's generated validation, and the generated validator
+  could then replace `TraceIds.refusal`.
+- **`Config.trace_roles` on reload** (2026-12-03, #113): the roles are read at boot (`ClusterServer`), like
+  `gce_identity_audience`; taking a service off the list takes effect at kernel's next start. Wiring it to the config
+  reload (as delegates are) would make a revocation immediate.
+- **A durable trace-watch audit** (2026-12-03, #113): every watch is audited on kernel's log (`audit: trace watch`),
+  as every other kernel audit is. When accounting is stored in the tenant's own Stratum (tacplus#273), the platform
+  role's watches, which cross tenants, could also be recorded where the watched tenant can read them (whether the
+  other user is told was an open question on tacplus#265).
 
 ## Promoted / declined
 - **Tenant-owned service identity carries the tid** (2026-10-28, #23): promoted 2026-10-28 (kernel ROADMAP.md, Next),

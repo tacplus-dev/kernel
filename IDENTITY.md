@@ -1086,3 +1086,56 @@ IdP's `iss` and `sub`.
 
 oauth's matcher docs name `origin_tid` for Entra, and a matcher on `tid` is refused or warned about
 (tacplus-dev/oauth, the issue this one files there). fleet-seatrials' beta then matches `claim_key: origin_tid`.
+
+## 2026-12-03 — Trace tokens and the trace roles (#113)
+
+tacplus-dev/tacplus#265 (approved by Jody 2026-12-02) makes a trace a kernel-signed capability: a trace token, which
+attaches requests to a trace on possession alone, and which a trace role must cover to watch. README.md, Trace
+tokens, is the contract; this is the record of what kernel decided.
+
+### What changed
+
+- **`TraceTokens`** issues the token (`UserMint.RequestTraceToken`, `Mint.MintTraceToken`), verifies it, and answers
+  eventbus's `Mint.AuthorizeTraceWatch`; **`TraceIds`** draws the 22-character base64url id and redraws on low entropy.
+- **`Config.trace_roles`** holds the two roles. Unset, each tenant's `skipper` holds its tenant's role and `/system`'s
+  `admiral` the platform's.
+
+### Decided here (issue silent)
+
+- **Signed with the EdDSA key, outside `TokenWrapper`.** The design allows ES256 or EdDSA "if the kernel signs with
+  Ed25519", and kernel's internal tokens are EdDSA. `TokenWrapper.sign` requires a `namespace` and its `verify` an
+  `iss`, neither of which the minimal set has, so `TraceTokens` writes the JWS itself, with the key
+  `KeyRotator.reserve` hands out (so the JWKS keeps the key published for the token's hour). That an access-token
+  verifier refuses a trace token is kept as a property: it cannot be taken for an identity.
+- **Claim names.** `trace_id`, `scope` and `requester`, not `sub` or `tid`: `sub` would make the token look like an
+  identity to a lax verifier, and `tid` is the caller's tenant on every other kernel token, while here the scope may
+  be `platform`.
+- **The compact subject** is the SPIFFE path, `spiffe://<trust domain>` left off: the trust domain is the verifier's
+  own, and leaving it off keeps a person's token at 379 bytes.
+- **Roles are held by services, by name.** The Skipper and the Admiral are services
+  (`decisions/skipper-and-admiral-2026-11-01.md`: "the tenant trace role is the Skipper's, the platform trace role is
+  the Admiral's"), so a role is a list of service names in kernel's own config, which no tenant writes. An OPA grant
+  was set aside: a wildcard (`KERNEL_ANY`) in a tenant's policy would carry the platform role with it.
+- **The tenant role reads the watcher's `tid` claim**, the tenant a request is routed by, not the tid in its subject:
+  a sub-tenant's Skipper hangs from the sub-tenant's own tid and still watches its top tenant's traces.
+- **The audit names a trace by a fingerprint** (16 hex characters of the SHA-256 of its id), so "which trace" is
+  answerable by whoever holds the id, and no log line holds the id.
+- **Eventbus passes the watcher's verified claims, not its token.** `AuthorizeTraceWatch` is callable by eventbus
+  alone, which has already verified the caller's token; kernel decides and audits.
+- **The entropy check is kernel's own until tacplus's lands.** tacplus's rule and vectors
+  (`cross-test/fixtures/trace_id_vectors.json`) are not on its main yet. `TraceIds` refuses fewer than 10 distinct
+  characters and any run of 4 equal or successive characters, which covers every degenerate shape the design names;
+  the issuer only redraws (about one draw in 5,400), so being stricter than tacplus costs nothing. PROPOSALS.md has the
+  follow-up to check it against tacplus's vectors.
+
+### Proof
+
+- `TraceTokenTest`: the header is `{alg, kid}` and the claims exactly the six; the encoded length is 379 bytes for a
+  person and 359 for the Admiral's platform token, under 512; the signature verifies against the JWKS key and the
+  access-token verifier refuses the token; a caller gets its own tenant's token, a person, a Skipper or a `/system`
+  service without the role cannot get another tenant's or the platform's, and the Admiral can; the tenant's Skipper
+  watches its tenant's trace and another tenant's Skipper, another service and (by default) the requester cannot;
+  `requester_may_watch` lets the requester, and no other person, watch; the Admiral watches any; a forged or
+  malformed token is UNAUTHENTICATED; every watch is audited and no log line carries the id or the token.
+- `TraceIdsTest`: drawn ids are 22 base64url characters; a low-entropy draw is drawn again; the refusals
+  (`invalid character`, `wrong length`, `low entropy`) on a UUID, wrong lengths, one character, short periods, runs.

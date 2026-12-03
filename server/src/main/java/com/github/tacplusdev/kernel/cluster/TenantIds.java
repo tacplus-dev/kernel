@@ -6,7 +6,9 @@ package com.github.tacplusdev.kernel.cluster;
 import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
+import com.github.tacplusdev.kernel.model.types.sys.tenantdeletion.Tenantdeletion;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import com.github.tacplusdev.kernel.tacplusbackend.sys.tenantdeletion.TenantDeletionsMap;
 
 import java.security.SecureRandom;
 import java.util.function.Supplier;
@@ -26,6 +28,9 @@ import org.slf4j.LoggerFactory;
  *       it; nobody else can.</li>
  *   <li><b>Never reused:</b> the row is never deleted. Deleting a tenant
  *       tombstones its row, so the insert of that tid fails forever after.</li>
+ *   <li><b>Recorded:</b> every tombstoned tid has a row in the fleet's
+ *       {@code tenantdeletion.TenantDeletions} ({@link #recordDeletions}), from
+ *       which a product service deletes what it holds for the tenant.</li>
  *   <li><b>Reserved:</b> every all-digit tid is the platform's, so a human
  *       recognises one at a glance. {@code people} is {@value #PEOPLE} and
  *       {@code restore} is {@value #RESTORE} in every deployment. A minted tid
@@ -150,6 +155,35 @@ final class TenantIds {
 				.setTombstonedAtMs(System.currentTimeMillis())
 				.build());
 		logger.info("Tombstoned tid {} of {}", tid, held.getTenantNamespace());
+	}
+
+	/**
+	 * Writes a {@code TenantDeletion} row for every tombstoned tid of
+	 * {@code ConfigState.tenant_ids} that lacks it (kernel#75), and returns how
+	 * many it wrote. The row is the tombstone's own tid and time, so writing it
+	 * again writes the same row, and several kernels doing it at once agree. The
+	 * root keeps nothing of its own: the tombstones are its source of truth, so
+	 * every kernel runs this at start, which also records tenants deleted before
+	 * the root existed, and after every DeleteTenant, which also records a tid a
+	 * kernel tombstoned but died before recording. A row is never removed: a tid
+	 * is never reused, so it stays true. It names the tid only, never the tenant.
+	 */
+	static int recordDeletions(ConfigMap configMap, TenantDeletionsMap deletions) throws ProtoException {
+		int written = 0;
+		for (Kernel.TenantIdRow row : configMap.proto().getTenantIdsList()) {
+			if (row.getTombstonedAtMs() == 0) {
+				continue;
+			}
+			Tenantdeletion.TenantDeletion deletion = Tenantdeletion.TenantDeletion.newBuilder()
+					.setTid(row.getTid())
+					.setDeletedAtMs(row.getTombstonedAtMs())
+					.build();
+			if (!deletion.equals(deletions.getDeleted(row.getTid()))) {
+				deletions.putDeleted(row.getTid(), deletion);
+				written++;
+			}
+		}
+		return written;
 	}
 
 	/**

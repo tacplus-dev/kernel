@@ -1,4 +1,4 @@
-tacplus: "2.6"
+tacplus: "2.8"
 language: java
 pkg: com.github.tacplusdev.kernel
 output-dir: tacplus/target/generated-sources
@@ -9,7 +9,7 @@ src: proto
 # kernel declares the tenant registry's record (TenantRegistryEntry) and reads
 # and follows it through the record query plane, the query trait stratum
 # hosts, so stratum's contract is part of this build (kernel#69). A record is
-# still an event in tacplus 2.6: its synthesized topic is brokered by eventbus,
+# still an event in tacplus 2.8: its synthesized topic is brokered by eventbus,
 # which must be in the build too (eventbus depends back on kernel, which its
 # resolution satisfies from these sources).
 depends:

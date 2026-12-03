@@ -56,6 +56,33 @@ class StateServerAuthorizationTest {
 			}
 			""";
 
+	/**
+	 * sys/tenantdeletion.proto as tacplus writes it into the annotated tree: the
+	 * root, and the state service it generates with the callers it resolved,
+	 * the owning package first (a format argument).
+	 */
+	private static final String TENANT_DELETIONS_PROTO = """
+			syntax = "proto3";
+			package tenantdeletion;
+			option java_package = "com.example.tenantdeletion";
+			option java_outer_classname = "Tenantdeletion";
+
+			message TenantDeletions {
+			  option (spec.service_state) = {label: ["kernel"], export: true};
+
+			  repeated TenantDeletion deleted = 1 [(spec.assert_max_size) = 65536];
+			}
+
+			message TenantDeletion {
+			  string tid = 1 [(spec.indexed) = true, (spec.assert_required) = true, (spec.assert_max_size) = 8];
+			  int64 deleted_at_ms = 2 [(spec.assert_ge) = 0];
+			}
+
+			service TenantDeletionsStateService {
+			  option (spec.service_s2s) = {auth_services: [%s]};
+			}
+			""";
+
 	/** The policy tacplus computes for that state root, as codegen-config.json carries it. */
 	private static final AccessPolicy FIXTURE_POLICY = new AccessPolicy(
 			"FixtureState", "fixtures",
@@ -150,7 +177,7 @@ class StateServerAuthorizationTest {
 	 */
 	@Test
 	void infraStatePoliciesSuppliesServiceConfigState() {
-		AccessPolicy policy = InfraStatePolicies.merge(List.of()).stream()
+		AccessPolicy policy = InfraStatePolicies.merge(List.of(), List.of()).stream()
 				.filter(p -> "grpcconfig.ServiceConfigState".equals(p.graphKey()))
 				.findFirst()
 				.orElseThrow(() -> new AssertionError(
@@ -169,7 +196,7 @@ class StateServerAuthorizationTest {
 	 */
 	@Test
 	void infraStatePoliciesSuppliesServiceHealth() {
-		AccessPolicy policy = InfraStatePolicies.merge(List.of()).stream()
+		AccessPolicy policy = InfraStatePolicies.merge(List.of(), List.of()).stream()
 				.filter(p -> "servicehealth.ServiceHealth".equals(p.graphKey()))
 				.findFirst()
 				.orElseThrow(() -> new AssertionError(
@@ -181,6 +208,63 @@ class StateServerAuthorizationTest {
 				"every service may read fleet health");
 	}
 
+	/**
+	 * The fleet's record of deleted tenants (sys/tenantdeletion.proto,
+	 * kernel#75): kernel writes it alone, and reads go to the services tacplus
+	 * names on its generated state service, the product custodians of the merged
+	 * tree, never to the owning package, which is no service, and never to every
+	 * service.
+	 */
+	@Test
+	void infraStatePoliciesSuppliesTenantDeletionsToTheReadersTacplusNames(@TempDir Path tmp) throws IOException {
+		List<String> readers = InfraStatePolicies.tenantDeletionReaders(
+				parse(tmp, TENANT_DELETIONS_PROTO.formatted("\"tenantdeletion\", \"billing\", \"notes\"")));
+		AccessPolicy policy = tenantDeletionsPolicy(InfraStatePolicies.merge(List.of(), readers));
+
+		assertEquals(List.of("service:kernel"), policy.rw(),
+				"kernel tombstones tids, so it is the only writer of their record");
+		assertEquals(List.of("service:billing", "service:notes"), policy.ro(),
+				"the readers are the custodians the generated state service names");
+	}
+
+	/** A tree with no product custodian (kernel's own build) reads nothing but kernel. */
+	@Test
+	void tenantDeletionsHasNoReaderWithoutACustodian(@TempDir Path tmp) throws IOException {
+		assertEquals(List.of(), InfraStatePolicies.tenantDeletionReaders(
+				parse(tmp.resolve("owner"), TENANT_DELETIONS_PROTO.formatted("\"tenantdeletion\""))));
+		assertEquals(List.of(), InfraStatePolicies.tenantDeletionReaders(parse(tmp.resolve("none"), PROTO)));
+		assertEquals(List.of(), tenantDeletionsPolicy(InfraStatePolicies.merge(List.of(), List.of())).ro());
+	}
+
+	/** Every service reading it would include every tenant's: refused, not granted. */
+	@Test
+	void tenantDeletionsIsNeverReadByEveryService(@TempDir Path tmp) throws IOException {
+		ProtoDescriptorParser parser = parse(tmp, TENANT_DELETIONS_PROTO.formatted("\"tenantdeletion\", \"*\""));
+
+		IllegalStateException e = assertThrows(IllegalStateException.class,
+				() -> InfraStatePolicies.tenantDeletionReaders(parser));
+		assertTrue(e.getMessage().contains("tenantdeletion.TenantDeletions"), e.getMessage());
+	}
+
+	/**
+	 * A product custodian is a confined caller (/products/<name>), and every row
+	 * is a system entry kernel wrote: the server must let the readers its policy
+	 * names read them, not an empty chroot.
+	 */
+	@Test
+	void theTenantDeletionsServerServesItsSystemEntriesToItsReaders(@TempDir Path tmp) throws IOException {
+		String proto = TENANT_DELETIONS_PROTO.formatted("\"tenantdeletion\", \"billing\"");
+		List<AccessPolicy> policies = InfraStatePolicies.merge(List.of(),
+				InfraStatePolicies.tenantDeletionReaders(parse(tmp.resolve("parse"), proto)));
+
+		String src = generateStateServer(tmp.resolve("gen"), policies, proto, "TenantDeletions",
+				"sys/tenantdeletion.proto", "sys/tenantdeletion");
+
+		assertTrue(src.contains("private static final String GRAPH = \"tenantdeletion.TenantDeletions\";"), src);
+		assertTrue(src.contains("private static final boolean FLEET_WIDE_READ = true;"),
+				"a custodian must read the rows kernel wrote");
+	}
+
 	/** A computed policy always wins over the declared infra fallback. */
 	@Test
 	void aComputedPolicyIsNotOverriddenByInfraStatePolicies() {
@@ -188,7 +272,7 @@ class StateServerAuthorizationTest {
 				List.of("service:someone"), List.of("service:someone"), List.of(),
 				Map.of(), List.of(), false, false);
 
-		List<AccessPolicy> merged = InfraStatePolicies.merge(List.of(computed));
+		List<AccessPolicy> merged = InfraStatePolicies.merge(List.of(computed), List.of());
 
 		assertEquals(1, merged.stream().filter(p -> "grpcconfig.ServiceConfigState".equals(p.graphKey())).count(),
 				"merge must not add a duplicate entry for an already-computed graph key");
@@ -202,7 +286,12 @@ class StateServerAuthorizationTest {
 	}
 
 	private static String generateStateServer(Path tmp, List<AccessPolicy> policies, String proto, String stateName) throws IOException {
-		Path protoDir = layout(tmp, proto);
+		return generateStateServer(tmp, policies, proto, stateName, "services/fixtures.proto", "services/fixtures");
+	}
+
+	private static String generateStateServer(Path tmp, List<AccessPolicy> policies, String proto, String stateName,
+			String protoFile, String outDir) throws IOException {
+		Path protoDir = layout(tmp, proto, protoFile);
 
 		ProtoDescriptorParser parser = new ProtoDescriptorParser(protoDir);
 		parser.parseAll();
@@ -217,18 +306,41 @@ class StateServerAuthorizationTest {
 				"com.example.graphs", "", tmp.resolve("out"), protoDir, parser, policies, "Copyright test");
 		BackendServiceServerGenerator.generate(svc, info, ctx);
 
-		return Files.readString(generatedFile(tmp, stateName));
+		return Files.readString(generatedFile(tmp, stateName, outDir));
 	}
 
 	private static Path generatedFile(Path tmp, String stateName) {
-		return tmp.resolve("out/src/main/java/com/example/backend/services/fixtures/"
+		return generatedFile(tmp, stateName, "services/fixtures");
+	}
+
+	/** {@code outDir} is the proto's directory and package: "services/fixtures", "sys/tenantdeletion". */
+	private static Path generatedFile(Path tmp, String stateName, String outDir) {
+		return tmp.resolve("out/src/main/java/com/example/backend/" + outDir + "/"
 				+ stateName + "StateServiceServer.java");
 	}
 
+	private static AccessPolicy tenantDeletionsPolicy(List<AccessPolicy> policies) {
+		return policies.stream()
+				.filter(p -> "tenantdeletion.TenantDeletions".equals(p.graphKey()))
+				.findFirst()
+				.orElseThrow(() -> new AssertionError(
+						"tenantdeletion.TenantDeletions has no computed policy and none declared"));
+	}
+
+	private static ProtoDescriptorParser parse(Path tmp, String proto) throws IOException {
+		ProtoDescriptorParser parser = new ProtoDescriptorParser(layout(tmp, proto, "sys/tenantdeletion.proto"));
+		parser.parseAll();
+		return parser;
+	}
+
 	private static Path layout(Path tmp, String proto) throws IOException {
+		return layout(tmp, proto, "services/fixtures.proto");
+	}
+
+	private static Path layout(Path tmp, String proto, String protoFile) throws IOException {
 		Path protoDir = tmp.resolve("proto-annotated");
-		Files.createDirectories(protoDir.resolve("services"));
-		Files.writeString(protoDir.resolve("services/fixtures.proto"), proto);
+		Files.createDirectories(protoDir.resolve(protoFile).getParent());
+		Files.writeString(protoDir.resolve(protoFile), proto);
 		Files.writeString(tmp.resolve("registry.json"), "{\"name\": \"root\", \"children\": []}");
 		return protoDir;
 	}

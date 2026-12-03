@@ -399,18 +399,16 @@ the looper then marks it `promoted` or `declined` here with the date.
   agree once each has the same entries, by version. A node whose Watch cannot connect keeps serving its last
   snapshot's entries; nothing reports how far behind it is. A `Cluster` status of the registry's revision per node
   would show it.
-- **Hold the sys root `tenantdeletion.TenantDeletions`, one row per tombstoned tid** (2026-11-28, #75; for
-  tacplus-dev/tacplus#475): a product service keeps tenants' data keyed by `caller_tid`, and its generated
-  `OnTenantDeleted` reads this root to delete a tenant's rows; nothing writes it until kernel does, so custodian
-  data outlives its tenant. Kernel would take the root through the tacplus pin (as `ServiceHealth`, via
-  `backendServers.sys()`; `kernel.proto` unchanged), put `{tid, deleted_at_ms = tombstoned_at_ms}` in
-  `TenantIds.tombstone`, write every tombstone again at start and after each DeleteTenant (the root is in memory,
-  the tombstones are the truth), never remove a row, and serve it read-only by a policy in `InfraStatePolicies`.
-  A registry Delete tombstones nothing, so writes no row. Waits on a tacplus release carrying
-  `sys/tenantdeletion.proto`; the readers (product services binding `caller_tid` only, or the platform's too, and
-  who computes them) are Jody's to decide (#75).
 
 ## Promoted / declined
+- **Hold the sys root `tenantdeletion.TenantDeletions`, one row per tombstoned tid** (2026-11-28, #75; for
+  tacplus-dev/tacplus#475): promoted 2026-11-30 (Jody: the kernel half of the product layer, first production
+  release), built in #75 on tacplus 2.8 (pinned 2.8.1) as proposed, with the readers settled by tacplus: kernel's codegen takes
+  them from the `auth_services` tacplus writes on the root's generated state service (the product services of the
+  merged tree binding `caller_tid`), refuses `*`, and serves them the rows as system entries (they are confined to
+  `/products/<name>`). Rows are written by `TenantIds.recordDeletions` at every start and after every DeleteTenant,
+  for every tombstone (a backfill race's loser too); a registry removal records nothing. Left: a product service
+  reads it only once kernel mints `/products` identities (#63) and the operator deploys a product (operator#33).
 - **Tenant-owned service identity carries the tid** (2026-10-28, #23): promoted 2026-10-28 (kernel ROADMAP.md, Next),
   built in #23 as proposed: the subject names the tid, and the namespace claim, delegate keys and grants stay on
   the name through `TenantIds.namespaceOfSubject`.

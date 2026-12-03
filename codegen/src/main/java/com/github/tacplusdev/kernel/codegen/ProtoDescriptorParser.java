@@ -41,6 +41,10 @@ public class ProtoDescriptorParser {
     // Pattern for parsing structured annotation values like {target: "foo", mode: BAR}
     private static final Pattern STRUCT_FIELD_PATTERN = Pattern.compile(
             "(\\w+)\\s*:\\s*(\"[^\"]*\"|\\w+)");
+    // auth_services: ["a", "b"] in a service_s2s annotation, and each quoted entry of it
+    private static final Pattern AUTH_SERVICES_PATTERN = Pattern.compile(
+            "auth_services\\s*:\\s*\\[([^\\]]*)\\]");
+    private static final Pattern QUOTED_PATTERN = Pattern.compile("\"([^\"]*)\"");
 
     public ProtoDescriptorParser(Path protoDir) throws IOException {
         this(protoDir, RegistryAuthExemptions.loadForProtoDir(protoDir));
@@ -203,6 +207,15 @@ public class ProtoDescriptorParser {
                         if ("auth_disabled".equals(key)) {
                             svc.setDisableAuth("true".equals(value));
                         }
+                    }
+                    Matcher authServices = AUTH_SERVICES_PATTERN.matcher(structBody);
+                    if (authServices.find()) {
+                        List<String> names = new ArrayList<>();
+                        Matcher quoted = QUOTED_PATTERN.matcher(authServices.group(1));
+                        while (quoted.find()) {
+                            names.add(quoted.group(1));
+                        }
+                        svc.setAuthServices(names);
                     }
                 }
             }

@@ -5,6 +5,22 @@ the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
 - **<title>** (<date>, <issue/run link>): <what and why>
+- **A rejoining pod's snapshot can still roll back the tenants map** (2026-12-06, #115): `rehydrateFromSnapshot` now
+  restores a tenant config only where the live cluster holds none, but it still puts each snapshot `Tenant` row
+  (status, constraints) and project config over the live one, and re-adds a tenant config the cluster deleted while
+  the pod was down. A pod whose last snapshot predates a tenant status or ceiling change would undo it on
+  rejoin. Proposed: the same live-wins rule (`putIfAbsent`) for the tenants and project maps, and skip entries of a
+  tombstoned tid. Not done here: outside the map #115 names, and the boot order of seeds and backfill needs a look.
+- **A workload key's public key is unique across tenants only by a read** (2026-12-06, #115): CreateWorkloadKey
+  refuses a public key any tenant holds by scanning every tenant's config, then writes one tenant's entry. The
+  compare-and-set re-checks the key's own tenant, but two registrations of one public key in two tenants at the
+  same moment can both land. Proposed: a `workload_key_by_thumbprint` claim map written with `putIfAbsent` first.
+- **Per-caller Mint limits behind a proxy, and the proto's wording** (2026-12-06, #117): a Mint RPC that
+  authenticates in its request (MintClientToken, and the bootstrap mints) is bucketed by the peer's address; behind
+  an L4/L7 proxy every client shares the proxy's address and one bucket. A per-client bound there needs an
+  address the proxy vouches for (PROXY protocol or a forwarded header from a trusted hop), which kernel has no
+  config for. `hazelcast.RateLimitConfig`'s comments still say "per peer per method"; they should say "per
+  caller (authenticated identity, else address) per method" (a proto comment change, left to a proto change).
 - **The token audience from `Config`, and `Bootstrap` reads the fixed config path** (2026-12-01, #93; design in
   #93's comment; parent tacplus-dev/operator#17, whose approval it does not inherit): a new
   `Kernel.Config.k8s_token_audience` (default `schematic-kernel`) replaces the `KERNEL_K8S_TOKEN_AUDIENCE` that

@@ -1632,8 +1632,11 @@ public class ClusterServer {
 						snapshot.getServiceCasCount());
 			}
 			// tenants/tenant_configs/project_configs are keyed by full namespace.
+			// A tenant config the live cluster holds is newer than this pod's
+			// snapshot, so it is kept: put back, the snapshot's copy undid a
+			// workload key revocation made while the pod was down (kernel#115).
 			for (Kernel.TenantConfigEntry e : snapshot.getTenantConfigsList()) {
-				configMap.putTenantConfigs(e.getTenantName(), e);
+				configMap.putIfAbsentTenantConfigs(e.getTenantName(), e);
 			}
 			for (Kernel.ProjectConfigEntry e : snapshot.getProjectConfigsList()) {
 				configMap.putProjectConfigs(e.getProjectNamespace(), e);

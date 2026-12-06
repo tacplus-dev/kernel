@@ -202,37 +202,35 @@ final class WorkloadKeys {
 	 * {@code nowSeconds}, unless it was recorded within the last
 	 * {@link #LAST_USED_RESOLUTION_SECONDS}. Returns whether it wrote.
 	 *
-	 * <p>The write replaces the tenant's whole config entry, as every config
-	 * write does, so a mint racing an UpdateTenantConfig on another node can
-	 * lose one of the two; at most an hour of {@code last_used_at} is lost that
-	 * way, and UpdateTenantConfig keeps the stored keys anyway.
+	 * <p>Only the key's {@code last_used_at} changes, set on the entry stored at
+	 * the write ({@link TenantConfigWrites}): a revocation or any other change
+	 * another node completes while the mint runs is kept (kernel#115).
 	 */
 	static boolean recordUse(ConfigMap configMap, String tenantNamespace, String id, long nowSeconds)
 			throws ProtoException {
-		Kernel.TenantConfigEntry entry = configMap.getTenantConfigs(tenantNamespace);
-		Credentials.KernelTenantConfig kernel = entry.getConfig().getKernel();
-		for (int i = 0; i < kernel.getWorkloadKeysCount(); i++) {
-			Credentials.WorkloadKey key = kernel.getWorkloadKeys(i);
-			if (!id.equals(key.getId())) {
-				continue;
+		return TenantConfigWrites.update(configMap, tenantNamespace, entry -> {
+			Credentials.KernelTenantConfig kernel = entry.getConfig().getKernel();
+			for (int i = 0; i < kernel.getWorkloadKeysCount(); i++) {
+				Credentials.WorkloadKey key = kernel.getWorkloadKeys(i);
+				if (!id.equals(key.getId())) {
+					continue;
+				}
+				if (key.hasLastUsedAt()
+						&& nowSeconds - key.getLastUsedAt().getSeconds() < LAST_USED_RESOLUTION_SECONDS) {
+					return null;
+				}
+				Credentials.WorkloadKey used = key.toBuilder()
+						.setLastUsedAt(Timestamp.newBuilder().setSeconds(nowSeconds))
+						.build();
+				return withKernel(entry, kernel.toBuilder().setWorkloadKeys(i, used).build());
 			}
-			if (key.hasLastUsedAt()
-					&& nowSeconds - key.getLastUsedAt().getSeconds() < LAST_USED_RESOLUTION_SECONDS) {
-				return false;
-			}
-			Credentials.WorkloadKey used = key.toBuilder()
-					.setLastUsedAt(Timestamp.newBuilder().setSeconds(nowSeconds))
-					.build();
-			putKernelConfig(configMap, entry, kernel.toBuilder().setWorkloadKeys(i, used).build());
-			return true;
-		}
-		return false;
+			return null;
+		}).wrote();
 	}
 
-	/** Writes {@code kernel} as the kernel slice of {@code entry}'s tenant config. */
-	static void putKernelConfig(ConfigMap configMap, Kernel.TenantConfigEntry entry,
-			Credentials.KernelTenantConfig kernel) throws ProtoException {
+	/** {@code entry} with {@code kernel} as the kernel slice of its tenant config. */
+	static Kernel.TenantConfigEntry withKernel(Kernel.TenantConfigEntry entry, Credentials.KernelTenantConfig kernel) {
 		TenantConfigOuterClass.TenantConfig config = entry.getConfig().toBuilder().setKernel(kernel).build();
-		configMap.putTenantConfigs(entry.getTenantName(), entry.toBuilder().setConfig(config).build());
+		return entry.toBuilder().setConfig(config).build();
 	}
 }

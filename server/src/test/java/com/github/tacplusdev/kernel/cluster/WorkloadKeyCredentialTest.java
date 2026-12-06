@@ -484,7 +484,7 @@ class WorkloadKeyCredentialTest {
 				change.accept(k);
 			}
 		}
-		WorkloadKeys.putKernelConfig(configMap, entry, kernel.build());
+		configMap.putTenantConfigs(ns, WorkloadKeys.withKernel(entry, kernel.build()));
 	}
 
 	private void setPolicy(String ns, Credentials.WorkloadKeyPolicy policy) throws ProtoException {

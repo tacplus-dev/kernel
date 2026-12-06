@@ -337,19 +337,8 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
             throw new ProtoException(ProtoException.INVALID_ARGUMENT,
                     "workload_key_policy durations must not be negative");
         }
-        List<Credentials.WorkloadKey> storedKeys =
-                configMap.getTenantConfigs(ns).getConfig().getKernel().getWorkloadKeysList();
-        TenantConfigOuterClass.TenantConfig.Builder merged = request.getConfig().toBuilder();
-        merged.getKernelBuilder().clearWorkloadKeys().addAllWorkloadKeys(storedKeys);
-        // The Stratum slice is the bootstrap's to write, at boot (kernel#34): keep
-        // the stored one.
-        TenantConfigOuterClass.TenantConfig stored = configMap.getTenantConfigs(ns).getConfig();
-        if (stored.hasStratum()) {
-            merged.setStratum(stored.getStratum());
-        } else {
-            merged.clearStratum();
-        }
-        TenantConfigOuterClass.TenantConfig newConfig = merged.build();
+        TenantConfigOuterClass.TenantConfig newConfig =
+                keepStoredSlices(request.getConfig(), configMap.getTenantConfigs(ns).getConfig());
         List<Credentials.CredPair> credPairs = newConfig.getKernel().getCredPairsList();
 
         Entitlements.TokenEntitlements ceiling = ceilingOf(ns, tenant);
@@ -396,14 +385,36 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
             }
         }
 
-        Kernel.TenantConfigEntry entry = Kernel.TenantConfigEntry.newBuilder()
-                .setTenantName(ns)
-                .setConfig(newConfig)
-                .build();
-        configMap.putTenantConfigs(ns, entry);
+        // Merged again with the entry stored at the write (kernel#115): a workload
+        // key registered, used or revoked meanwhile on another node is kept.
+        TenantConfigOuterClass.TenantConfig written = TenantConfigWrites.update(configMap, ns,
+                current -> Kernel.TenantConfigEntry.newBuilder()
+                        .setTenantName(ns)
+                        .setConfig(keepStoredSlices(request.getConfig(), current.getConfig()))
+                        .build())
+                .entry().getConfig();
         writeIdentitySnapshot.run();
         logger.info("SetTenantConfig ns={} cred_pairs={}", ns, credPairs.size());
-        return newConfig;
+        return written;
+    }
+
+    /**
+     * {@code requested} with the slices kernel writes itself taken from
+     * {@code stored}: the workload keys (CreateWorkloadKey, RevokeWorkloadKey,
+     * and the mint's last_used_at), so a config read before a mint or a
+     * revocation cannot write it back, and the Stratum slice, the bootstrap's
+     * to write at boot (kernel#34).
+     */
+    private static TenantConfigOuterClass.TenantConfig keepStoredSlices(
+            TenantConfigOuterClass.TenantConfig requested, TenantConfigOuterClass.TenantConfig stored) {
+        TenantConfigOuterClass.TenantConfig.Builder merged = requested.toBuilder();
+        merged.getKernelBuilder().clearWorkloadKeys().addAllWorkloadKeys(stored.getKernel().getWorkloadKeysList());
+        if (stored.hasStratum()) {
+            merged.setStratum(stored.getStratum());
+        } else {
+            merged.clearStratum();
+        }
+        return merged.build();
     }
 
     // ========================================================================
@@ -442,15 +453,6 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
             }
         }
 
-        Kernel.TenantConfigEntry entry = configMap.getTenantConfigs(ns);
-        if (entry.getTenantName().isEmpty()) {
-            entry = Kernel.TenantConfigEntry.newBuilder().setTenantName(ns).build();
-        }
-        Credentials.KernelTenantConfig kernel = entry.getConfig().getKernel();
-        if (kernel.getWorkloadKeysCount() >= MAX_WORKLOAD_KEYS) {
-            throw new ProtoException(ProtoException.RESOURCE_EXHAUSTED,
-                    ns + " already holds " + MAX_WORKLOAD_KEYS + " workload keys; revoked ones count too");
-        }
         Credentials.WorkloadKey key = Credentials.WorkloadKey.newBuilder()
                 .setId(id)
                 .setPublicKey(publicKey)
@@ -459,7 +461,25 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
                 .setDescription(request.getDescription())
                 .setCreatedAt(Timestamp.newBuilder().setSeconds(now))
                 .build();
-        WorkloadKeys.putKernelConfig(configMap, entry, kernel.toBuilder().addWorkloadKeys(key).build());
+        // Added to the entry stored at the write (kernel#115): a key revoked or
+        // registered meanwhile on another node is kept.
+        TenantConfigWrites.update(configMap, ns, current -> {
+            Kernel.TenantConfigEntry entry = current.getTenantName().isEmpty()
+                    ? Kernel.TenantConfigEntry.newBuilder().setTenantName(ns).build()
+                    : current;
+            Credentials.KernelTenantConfig kernel = entry.getConfig().getKernel();
+            if (kernel.getWorkloadKeysCount() >= MAX_WORKLOAD_KEYS) {
+                throw new ProtoException(ProtoException.RESOURCE_EXHAUSTED,
+                        ns + " already holds " + MAX_WORKLOAD_KEYS + " workload keys; revoked ones count too");
+            }
+            for (Credentials.WorkloadKey k : kernel.getWorkloadKeysList()) {
+                if (WorkloadKeys.samePublicKey(k.getPublicKey(), key.getPublicKey())) {
+                    throw new ProtoException(ProtoException.ALREADY_EXISTS,
+                            "this public key is already registered as a workload key");
+                }
+            }
+            return WorkloadKeys.withKernel(entry, kernel.toBuilder().addWorkloadKeys(key).build());
+        });
         writeIdentitySnapshot.run();
         logger.info("audit: workload key registered: tenant={} key={} sub={} audiences={}",
                 ns, id, key.getSubject(), key.getAudiencesList());
@@ -493,23 +513,29 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
             Caller caller, Kernel.RevokeWorkloadKeyRequest request) throws ProtoException {
         String ns = require(request.getTenantNamespace(), "tenant_namespace");
         String id = require(request.getId(), "id");
-        Kernel.TenantConfigEntry entry = configMap.getTenantConfigs(ns);
-        Credentials.KernelTenantConfig kernel = entry.getConfig().getKernel();
-        for (int i = 0; i < kernel.getWorkloadKeysCount(); i++) {
-            Credentials.WorkloadKey key = kernel.getWorkloadKeys(i);
-            if (!id.equals(key.getId())) {
-                continue;
+        Timestamp revokedAt = Timestamp.newBuilder().setSeconds(Instant.now().getEpochSecond()).build();
+        // Set on the entry stored at the write (kernel#115): a key registered or
+        // used meanwhile on another node is kept.
+        TenantConfigWrites.Written written = TenantConfigWrites.update(configMap, ns, current -> {
+            Credentials.KernelTenantConfig kernel = current.getConfig().getKernel();
+            for (int i = 0; i < kernel.getWorkloadKeysCount(); i++) {
+                Credentials.WorkloadKey key = kernel.getWorkloadKeys(i);
+                if (id.equals(key.getId()) && !key.hasRevokedAt()) {
+                    return WorkloadKeys.withKernel(current, kernel.toBuilder()
+                            .setWorkloadKeys(i, key.toBuilder().setRevokedAt(revokedAt).build())
+                            .build());
+                }
             }
-            if (key.hasRevokedAt()) {
+            return null;
+        });
+        for (Credentials.WorkloadKey key : written.entry().getConfig().getKernel().getWorkloadKeysList()) {
+            if (id.equals(key.getId())) {
+                if (written.wrote()) {
+                    writeIdentitySnapshot.run();
+                    logger.info("audit: workload key revoked: tenant={} key={} sub={}", ns, id, key.getSubject());
+                }
                 return key;
             }
-            Credentials.WorkloadKey revoked = key.toBuilder()
-                    .setRevokedAt(Timestamp.newBuilder().setSeconds(Instant.now().getEpochSecond()))
-                    .build();
-            WorkloadKeys.putKernelConfig(configMap, entry, kernel.toBuilder().setWorkloadKeys(i, revoked).build());
-            writeIdentitySnapshot.run();
-            logger.info("audit: workload key revoked: tenant={} key={} sub={}", ns, id, key.getSubject());
-            return revoked;
         }
         throw new ProtoException(ProtoException.NOT_FOUND, "no workload key " + id + " in " + ns);
     }
@@ -979,8 +1005,20 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         }
         Entitlements.TokenEntitlements fullEntitlements = buildFullEntitlements();
         Timestamp now = nowTs();
-        TenantConfigOuterClass.TenantConfig.Builder cfg =
-                configMap.getTenantConfigs(rootNamespace).getConfig().toBuilder();
+        // Merged into the entry stored at the write (kernel#115), so a change
+        // another node made meanwhile (its own boot seed, a revocation) is kept.
+        Kernel.TenantConfigEntry written = TenantConfigWrites.update(configMap, rootNamespace,
+                current -> mergeRootCredPairs(current, rootCredPairs, rootNamespace, fullEntitlements, now))
+                .entry();
+        logger.info("Seeded {} root cred_pair(s) into root namespace {} ({} cred_pair(s) total)",
+                rootCredPairs.size(), rootNamespace, written.getConfig().getKernel().getCredPairsCount());
+    }
+
+    /** {@code current} with {@code rootCredPairs} upserted by id, as {@link #seedRootCredPairs} describes. */
+    private static Kernel.TenantConfigEntry mergeRootCredPairs(Kernel.TenantConfigEntry current,
+            List<Credentials.CredPair> rootCredPairs, String rootNamespace,
+            Entitlements.TokenEntitlements fullEntitlements, Timestamp now) {
+        TenantConfigOuterClass.TenantConfig.Builder cfg = current.getConfig().toBuilder();
         Credentials.KernelTenantConfig.Builder kernelCfg = cfg.getKernelBuilder();
         for (Credentials.CredPair in : rootCredPairs) {
             int at = indexOfCredPair(kernelCfg.getCredPairsList(), in.getId());
@@ -1000,13 +1038,10 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
                 kernelCfg.setCredPairs(at, cp.build());
             }
         }
-        Kernel.TenantConfigEntry entry = Kernel.TenantConfigEntry.newBuilder()
+        return Kernel.TenantConfigEntry.newBuilder()
                 .setTenantName(rootNamespace)
                 .setConfig(cfg.build())
                 .build();
-        configMap.putTenantConfigs(rootNamespace, entry);
-        logger.info("Seeded {} root cred_pair(s) into root namespace {} ({} cred_pair(s) total)",
-                rootCredPairs.size(), rootNamespace, kernelCfg.getCredPairsCount());
     }
 
     /**
@@ -1074,18 +1109,24 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
      */
     private static void seedStratumSlice(ConfigMap configMap, String ns, Stratum.StratumTenantConfig stratum)
             throws ProtoException {
-        Kernel.TenantConfigEntry stored = configMap.getTenantConfigs(ns);
-        TenantConfigOuterClass.TenantConfig.Builder cfg = stored.getConfig().toBuilder();
-        if (stratum.equals(Stratum.StratumTenantConfig.getDefaultInstance())) {
-            cfg.clearStratum();
-        } else {
-            cfg.setStratum(stratum);
-        }
-        TenantConfigOuterClass.TenantConfig next = cfg.build();
-        if (next.equals(stored.getConfig())) {
+        // Set on the entry stored at the write (kernel#115): a revocation or any
+        // other change another node made meanwhile is kept.
+        TenantConfigWrites.Written written = TenantConfigWrites.update(configMap, ns, stored -> {
+            TenantConfigOuterClass.TenantConfig.Builder cfg = stored.getConfig().toBuilder();
+            if (stratum.equals(Stratum.StratumTenantConfig.getDefaultInstance())) {
+                cfg.clearStratum();
+            } else {
+                cfg.setStratum(stratum);
+            }
+            TenantConfigOuterClass.TenantConfig next = cfg.build();
+            if (next.equals(stored.getConfig())) {
+                return null;
+            }
+            return stored.toBuilder().setTenantName(ns).setConfig(next).build();
+        });
+        if (!written.wrote()) {
             return;
         }
-        configMap.putTenantConfigs(ns, stored.toBuilder().setTenantName(ns).setConfig(next).build());
         logger.info("Bootstrap tenant {}: {} Stratum seed member(s)", ns, stratum.getSeedMembersCount());
     }
 

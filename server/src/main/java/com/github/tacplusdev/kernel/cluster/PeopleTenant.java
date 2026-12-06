@@ -4,7 +4,6 @@
 package com.github.tacplusdev.kernel.cluster;
 
 import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
-import com.github.tacplusdev.kernel.model.types.generated.tenant_config.TenantConfigOuterClass;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.services.oauth.Oauth;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
@@ -198,12 +197,12 @@ final class PeopleTenant {
 				.setUpdatedAt(now)
 				.build());
 
-		TenantConfigOuterClass.TenantConfig.Builder cfg =
-				configMap.getTenantConfigs(NAMESPACE).getConfig().toBuilder();
-		cfg.setOauth(oauth.build());
-		configMap.putTenantConfigs(NAMESPACE, Kernel.TenantConfigEntry.newBuilder()
+		// Set on the entry stored at the write (kernel#115): a slice another node
+		// seeded meanwhile (its bootstrap Stratum seeds) is kept.
+		Oauth.OAuthTenantConfig fixed = oauth.build();
+		TenantConfigWrites.update(configMap, NAMESPACE, current -> Kernel.TenantConfigEntry.newBuilder()
 				.setTenantName(NAMESPACE)
-				.setConfig(cfg.build())
+				.setConfig(current.getConfig().toBuilder().setOauth(fixed))
 				.build());
 
 		logger.info("Seeded reserved tenant {} with {} fixed IdP provider(s)",

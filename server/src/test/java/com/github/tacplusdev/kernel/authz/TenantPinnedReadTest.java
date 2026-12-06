@@ -97,7 +97,7 @@ class TenantPinnedReadTest extends StateChrootTestBase {
 	private static Kernel.TenantConfigEntry entry(String t, int version) {
 		return Kernel.TenantConfigEntry.newBuilder()
 				.setTenantName(t)
-				.setTraceId("trace-" + t)
+				.setTraceId("Tn4Rk8Wd_P2sYh6Jc1Gv-Q")
 				.setConfig(TenantConfigOuterClass.TenantConfig.newBuilder()
 						.setOpa(Opa.OpaTenantConfig.newBuilder()
 								.setEntitlementsPolicy(Opalib.OpaPolicy.newBuilder()

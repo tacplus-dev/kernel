@@ -50,8 +50,10 @@ class OpaTracePropagationTest {
 	private static final String TENANT_ISSUER = "https://login.acme.example/oidc";
 	private static final String GRANT_ID = "grant-1";
 	private static final Caller CALLER = new Caller("", "test-req");
-	private static final String LOGIN_TRACE = "trace-login";
-	private static final String TRACE = "trace-0123456789abcdef";
+	// Trace ids as tacplus#265's generated validation takes them: 22 base64url
+	// characters of no low entropy.
+	private static final String LOGIN_TRACE = "Hq7Ve2Nc_K9tWb4Lm0Rx-g";
+	private static final String TRACE = "Px3k9QmZ_r2aT7vLc0Yh-w";
 	private static final String NONCE =
 			"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 

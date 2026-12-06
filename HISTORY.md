@@ -68,3 +68,4 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-12-01 looper issue The release build of release/0.1 is red at fa966c9 (#94)
 - 2026-12-01 looper issue Trace propagation: the Kubernetes TokenReview call MintServiceToken causes has no // trace: unrelated marker (#96)
 - 2026-12-06 looper issue A concurrent workload-key mint can undo a completed revocation (#115)
+- 2026-12-06 looper issue Fractional rate limits reject every request indefinitely (#116)

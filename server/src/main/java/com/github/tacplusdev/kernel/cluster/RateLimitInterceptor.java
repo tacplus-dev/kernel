@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -85,6 +86,8 @@ public class RateLimitInterceptor implements ServerInterceptor {
 	private final ConcurrentHashMap<String, Boolean> warnedKeys = new ConcurrentHashMap<>();
 	private final ScheduledExecutorService cleaner;
 	private final StateServer stateServer;
+	/** Nanoseconds, as {@link System#nanoTime()}; a test's own clock in tests. */
+	private final LongSupplier nanoClock;
 
 	private final AtomicLong totalRpcs = new AtomicLong();
 	private final AtomicLong rateLimitedCount = new AtomicLong();
@@ -105,9 +108,16 @@ public class RateLimitInterceptor implements ServerInterceptor {
 	 */
 	public RateLimitInterceptor(
 			double pollingRate, double unaryRate, List<ServerServiceDefinition> services, StateServer stateServer) {
+		this(pollingRate, unaryRate, services, stateServer, System::nanoTime);
+	}
+
+	/** As above, with the buckets timed by {@code nanoClock}. */
+	RateLimitInterceptor(double pollingRate, double unaryRate, List<ServerServiceDefinition> services,
+			StateServer stateServer, LongSupplier nanoClock) {
 		this.pollingRate = pollingRate;
 		this.unaryRate = unaryRate;
 		this.stateServer = stateServer;
+		this.nanoClock = nanoClock;
 		this.methodCategories = classifyMethods(services);
 		this.cleaner = Executors.newSingleThreadScheduledExecutor(r -> {
 			Thread t = new Thread(r, "RateLimitCleaner");
@@ -167,7 +177,7 @@ public class RateLimitInterceptor implements ServerInterceptor {
 		// and a user token cannot lend either rate to the other.
 		String bucketKey = peer + "|" + fullMethodName + (serviceStateRead ? "|service" : "");
 
-		TokenBucket bucket = buckets.computeIfAbsent(bucketKey, k -> new TokenBucket(rate));
+		TokenBucket bucket = buckets.computeIfAbsent(bucketKey, k -> new TokenBucket(rate, nanoClock));
 
 		if (!bucket.tryConsume()) {
 			rateLimitedCount.incrementAndGet();
@@ -441,16 +451,19 @@ public class RateLimitInterceptor implements ServerInterceptor {
 
 	/**
 	 * Remove buckets and warn-dedup entries that have been idle for over 60
-	 * seconds.
+	 * seconds, or for longer than their bucket takes to refill when that is
+	 * longer: a bucket dropped before then would come back fuller than its
+	 * rate refilled it (kernel#116).
 	 */
-	private void cleanupStale() {
-		long now = System.nanoTime();
+	final void cleanupStale() {
+		long now = nanoClock.getAsLong();
 		long staleThresholdNanos = TimeUnit.SECONDS.toNanos(60);
 
 		Iterator<Map.Entry<String, TokenBucket>> it = buckets.entrySet().iterator();
 		while (it.hasNext()) {
 			Map.Entry<String, TokenBucket> entry = it.next();
-			if (now - entry.getValue().lastRefillNanos > staleThresholdNanos) {
+			TokenBucket bucket = entry.getValue();
+			if (now - bucket.lastRefillNanos > Math.max(staleThresholdNanos, bucket.refillNanos())) {
 				it.remove();
 				warnedKeys.remove(entry.getKey());
 			}
@@ -463,25 +476,36 @@ public class RateLimitInterceptor implements ServerInterceptor {
 
 	/**
 	 * A simple token bucket that allows up to {@code rate} requests per second.
-	 * Thread-safe via synchronization.
+	 * It holds {@code rate} tokens, or one when the rate is below one a second:
+	 * a call spends a whole token, so a bucket capped below one never admitted
+	 * anything (kernel#116). Thread-safe via synchronization.
 	 */
 	static final class TokenBucket {
 		private final double rate;
+		private final double capacity;
+		private final LongSupplier nanoClock;
 		private double tokens;
 		volatile long lastRefillNanos;
 
-		TokenBucket(double rate) {
+		TokenBucket(double rate, LongSupplier nanoClock) {
 			this.rate = rate;
-			this.tokens = rate; // start with a full bucket
-			this.lastRefillNanos = System.nanoTime();
+			this.capacity = Math.max(1.0, rate);
+			this.nanoClock = nanoClock;
+			this.tokens = capacity; // start with a full bucket
+			this.lastRefillNanos = nanoClock.getAsLong();
+		}
+
+		/** How long an empty bucket takes to fill. */
+		long refillNanos() {
+			return (long) Math.ceil(capacity / rate * 1_000_000_000.0);
 		}
 
 		synchronized boolean tryConsume() {
-			long now = System.nanoTime();
+			long now = nanoClock.getAsLong();
 			double elapsed = (now - lastRefillNanos) / 1_000_000_000.0;
 			lastRefillNanos = now;
 
-			tokens = Math.min(rate, tokens + elapsed * rate);
+			tokens = Math.min(capacity, tokens + elapsed * rate);
 
 			if (tokens >= 1.0) {
 				tokens -= 1.0;

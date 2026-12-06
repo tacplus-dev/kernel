@@ -423,6 +423,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 * same fail-closed default as {@link #kubernetesTokenVerifier}.
 	 */
 	private final WebauthnProof.RelyingParty webauthnRelyingParty;
+	/** Trace tokens and the trace roles (kernel#113). */
+	private final TraceTokens traceTokens;
 
 	public IdentityServiceImpl(
 			long defaultTokenExpirySeconds,
@@ -484,11 +486,18 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		this.webauthnRelyingParty = webauthnRelyingParty != null
 				? webauthnRelyingParty
 				: WebauthnProof.RelyingParty.NONE;
+		this.traceTokens = new TraceTokens(keyRotator, verifyingKeysReader, configMap,
+				() -> Instant.now().getEpochSecond());
 	}
 
 	/** The identity graph this service writes through; XID ageing sweeps it ({@link XidAgeing}). */
 	IdentityGraph identityGraph() {
 		return identityGraph;
+	}
+
+	/** Wires {@code Config.trace_roles}; null (unset) is the Skipper and the Admiral. */
+	void setTraceRoles(@Nullable Kernel.TraceRoles roles) {
+		traceTokens.setRoles(roles);
 	}
 
 	/** Wires the sign-ups kill switch; see {@link IdentityGraph#resolveOrCreate}. */
@@ -5924,6 +5933,33 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			case WORKLOAD_KEY_STATE_DISABLED -> "disabled: unused for longer than its tenant's inactivity window";
 			default -> "not active";
 		};
+	}
+
+	// ========================================================================
+	// Event trace (kernel#113): trace tokens, and the watch check eventbus makes
+	// ========================================================================
+
+	/**
+	 * A trace token for the caller, a person (UserMint) or a service (Mint): its
+	 * own tenant's, or with the platform trace role another tenant's or the
+	 * platform's ({@link TraceTokens#issue}). Nothing is called: the token is
+	 * signed here.
+	 */
+	@Override
+	public Kernel.TraceTokenResponse mintTraceToken(Caller caller, Kernel.TraceTokenRequest request)
+			throws ProtoException {
+		return traceTokens.issue(caller.getSubject(), caller.getTid(), request.getScope());
+	}
+
+	/**
+	 * Eventbus's check before a WatchTrace streams: the token verifies and the
+	 * watcher holds a trace role covering its scope; audited either way
+	 * ({@link TraceTokens#authorizeWatch}). Nothing is called.
+	 */
+	@Override
+	public Kernel.AuthorizeTraceWatchResponse authorizeTraceWatch(Caller caller,
+			Kernel.AuthorizeTraceWatchRequest request) throws ProtoException {
+		return traceTokens.authorizeWatch(request.getTraceToken(), request.getWatcher(), request.getWatcherTid());
 	}
 
 	// ========================================================================

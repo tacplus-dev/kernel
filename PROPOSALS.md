@@ -415,6 +415,13 @@ the looper then marks it `promoted` or `declined` here with the date.
   agree once each has the same entries, by version. A node whose Watch cannot connect keeps serving its last
   snapshot's entries; nothing reports how far behind it is. A `Cluster` status of the registry's revision per node
   would show it.
+- **`Config.trace_roles` on reload** (2026-12-03, #113): the roles are read at boot (`ClusterServer`), like
+  `gce_identity_audience`; taking a service off the list takes effect at kernel's next start. Wiring it to the config
+  reload (as delegates are) would make a revocation immediate.
+- **A durable trace-watch audit** (2026-12-03, #113): every watch is audited on kernel's log (`audit: trace watch`),
+  as every other kernel audit is. When accounting is stored in the tenant's own Stratum (tacplus#273), the platform
+  role's watches, which cross tenants, could also be recorded where the watched tenant can read them (whether the
+  other user is told was an open question on tacplus#265).
 
 ## Promoted / declined
 - **Hold the sys root `tenantdeletion.TenantDeletions`, one row per tombstoned tid** (2026-11-28, #75; for

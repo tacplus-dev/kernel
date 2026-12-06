@@ -906,6 +906,8 @@ public class ClusterServer {
 						() -> System.currentTimeMillis() / 1000), gceIdentityAudience);
 				logger.info("Taking GCE instance identity tokens for audience {}", gceIdentityAudience);
 			}
+			// The trace roles (kernel#113): unset is the Skipper and the Admiral.
+			identityService.setTraceRoles(cfg.hasTraceRoles() ? cfg.getTraceRoles() : null);
 			this.xidAgeing = new XidAgeing(identityService.identityGraph(), cfg.getXidAgeingPeriodSeconds(),
 					System::currentTimeMillis);
 

@@ -15,6 +15,8 @@ import io.grpc.ServerInterceptor;
 import io.grpc.ServerMethodDefinition;
 import io.grpc.ServerServiceDefinition;
 import io.grpc.Status;
+import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -55,7 +57,10 @@ import org.slf4j.LoggerFactory;
  * </ul>
  *
  * <p>
- * Rate limiting uses a per-(peer, method) token bucket. Rejected calls receive
+ * Rate limiting uses a per-(caller, method) token bucket. The caller is the
+ * authenticated one where the call carried a verified token (its principal, and
+ * its instance when the token names one), else the peer's address without its
+ * port: a new connection is not a new caller (kernel#117). Rejected calls receive
  * {@link Status#RESOURCE_EXHAUSTED} with a descriptive message.
  */
 public class RateLimitInterceptor implements ServerInterceptor {
@@ -175,7 +180,7 @@ public class RateLimitInterceptor implements ServerInterceptor {
 		String peer = remote != null ? remote.toString() : "unknown";
 		// Separate buckets per rate class so one peer speaking with both a service
 		// and a user token cannot lend either rate to the other.
-		String bucketKey = peer + "|" + fullMethodName + (serviceStateRead ? "|service" : "");
+		String bucketKey = callerKey(remote) + "|" + fullMethodName + (serviceStateRead ? "|service" : "");
 
 		TokenBucket bucket = buckets.computeIfAbsent(bucketKey, k -> new TokenBucket(rate, nanoClock));
 
@@ -227,6 +232,27 @@ public class RateLimitInterceptor implements ServerInterceptor {
 	private static boolean callerIsService() {
 		String servicePath = SecurityAuthenticator.CALLER_SERVICE_PATH_KEY.get();
 		return servicePath != null && !servicePath.isEmpty();
+	}
+
+	/**
+	 * Who the current call's bucket belongs to (kernel#117). Keyed on the
+	 * transport address with its source port, a caller that opened another
+	 * connection got a fresh bucket. With a verified token (the caller
+	 * interceptor runs immediately outside this one) it is the token's principal,
+	 * and its instance when it names one, so the replicas of one service keep
+	 * their own buckets; without one (the Mint RPCs that authenticate in their
+	 * request) it is the peer's host address, the port dropped.
+	 */
+	static String callerKey(SocketAddress remote) {
+		String principal = SecurityAuthenticator.CALLER_SERVICE_KEY.get();
+		if (principal != null && !principal.isEmpty()) {
+			String instance = SecurityAuthenticator.CALLER_INSTANCE_ID_KEY.get();
+			return "caller:" + principal + (instance != null && !instance.isEmpty() ? "#" + instance : "");
+		}
+		if (remote instanceof InetSocketAddress inet) {
+			return "peer:" + (inet.getAddress() != null ? inet.getAddress().getHostAddress() : inet.getHostString());
+		}
+		return "peer:" + (remote != null ? remote.toString() : "unknown");
 	}
 
 	/**

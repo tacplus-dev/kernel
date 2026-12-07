@@ -1028,7 +1028,9 @@ message TraceTokenRequest {
   // for its own tenant's; another tenant's, and "platform", need the platform
   // trace role (TraceRoles).
   string scope = 1 [(spec.assert_max_size) = 16];
-  string trace_id = 200;
+  // No trace_id here: tacplus injects field 200 (and the noop flag), and only
+  // then does the generated wrapper trace the call; a message that declares
+  // trace_id itself is skipped, and its rpc's hops never reach a watch.
 }
 
 // TraceTokenResponse carries the trace token and, for the caller's
@@ -1055,7 +1057,7 @@ message AuthorizeTraceWatchRequest {
   string watcher = 2 [(spec.assert_required) = true, (spec.assert_max_size) = 1024];
   // watcher_tid is the tid claim of that token; empty when it carries none.
   string watcher_tid = 3 [(spec.assert_max_size) = 8];
-  string trace_id = 200;
+  // No trace_id here: tacplus injects field 200, see TraceTokenRequest.
 }
 
 // AuthorizeTraceWatchResponse is the watch kernel allowed and audited: the

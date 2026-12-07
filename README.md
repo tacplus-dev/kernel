@@ -128,7 +128,8 @@ full). Each event's `tid` and `peer` are the verified caller's, filled by the ge
 tenant's person or service calling `MintTraceToken` carries its tenant's tid; `AuthorizeTraceWatch` carries none,
 its caller being eventbus (`TraceHopTidTest`). Not traced yet: the token exchange (`minter.Minter/MintToken`,
 `Mint/MintClientToken`), whose sys request types tacplus's generators do not trace; and a person's `peer` is empty
-(PROPOSALS.md).
+(PROPOSALS.md). Eventbus's trace topic takes eventbus's own publishes only today, so it refuses kernel's
+(PERMISSION_DENIED): kernel drops a refused event, and its hops reach a watch once eventbus admits trace publishers.
 
 **The roles** (`Config.trace_roles`, kernel policy; tacplus-dev/roadmap `decisions/skipper-and-admiral-2026-11-01.md`):
 

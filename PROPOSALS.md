@@ -443,6 +443,14 @@ the looper then marks it `promoted` or `declined` here with the date.
   RevokeCredentialProof) declare `trace_id = 200` themselves, so tacplus skips them and their wrappers trace
   nothing, as MintTraceToken's did. Dropping the declaration also injects `noop` (field 201), which skips the
   handler after auth; left for a change that looks at each.
+- **Eventbus must admit trace publishers** (2026-12-07, #113; eventbus, tacplus): `PublishToTraceEvents`'s
+  `auth_services` is `["eventbus"]` (eventbus's `TopicAuthorizationTest.publishToTraceTopic_withoutEntitlement_isDenied`
+  pins it), so eventbus refuses every other service's trace events, kernel's included: no hop but eventbus's own
+  reaches a watch. Kernel declares `event_publish` on the topic with `auth_services: ["kernel"]`, which nothing reads
+  for the broker's auth yet. Admitting publishers is the same decision as eventbus's open "only trace-topic
+  publishers' events are trusted": whoever may publish there can write any `tid`, and a tenant watch shows a hop
+  whole by its `tid`. Proposed: eventbus admits the services that declare `event_publish` on its trace topic, or
+  stamps each event's `tid`/`peer` from the publisher's own verified token where the event carries none.
 - **The trace state wrappers** (2026-12-07, #113): `ClusterServer` wires the trace publisher into the wrappers it
   builds (Mint, Minter, UserMint, TenantAdmin, PersonalIdentity, FencedLock, CliTokenBroker), not into the state
   services the generated `BackendServers` builds; their hops are not published.

@@ -122,6 +122,14 @@ eventbus calls `kernel.Mint/AuthorizeTraceWatch` (eventbus alone may) with the t
 verified `sub` and `tid`, and kernel answers with the token's claims and the role, or UNAUTHENTICATED (the token does
 not verify) or PERMISSION_DENIED (no role).
 
+**Kernel's own hops.** Kernel publishes its hops of a traced call to eventbus's trace topic
+(`eventbus.TraceEventBus.trace_events`, `KernelTracePublisher`: a bounded queue the call never waits on, dropped when
+full). Each event's `tid` and `peer` are the verified caller's, filled by the generated wrapper (tacplus#265): a
+tenant's person or service calling `MintTraceToken` carries its tenant's tid; `AuthorizeTraceWatch` carries none,
+its caller being eventbus (`TraceHopTidTest`). Not traced yet: the token exchange (`minter.Minter/MintToken`,
+`Mint/MintClientToken`), whose sys request types tacplus's generators do not trace; and a person's `peer` is empty
+(PROPOSALS.md).
+
 **The roles** (`Config.trace_roles`, kernel policy; tacplus-dev/roadmap `decisions/skipper-and-admiral-2026-11-01.md`):
 
 - the **tenant trace role**: a tenant-owned instance of a service in `tenant_services`

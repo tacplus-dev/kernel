@@ -422,6 +422,30 @@ the looper then marks it `promoted` or `declined` here with the date.
   as every other kernel audit is. When accounting is stored in the tenant's own Stratum (tacplus#273), the platform
   role's watches, which cross tenants, could also be recorded where the watched tenant can read them (whether the
   other user is told was an open question on tacplus#265).
+- **Trace the token exchange with the tid of the identity it proves** (2026-12-07, #113; fleet-seatrials#132;
+  tacplus): a tenant client's traced call reaches kernel as `minter.Minter/MintToken` (the generated client_im's
+  exchange, field 200 set) and, signing in, `Mint/MintClientToken`. Neither is traced: tacplus's Go and Java
+  generators never trace an rpc whose request is a sys type (`javaTypeHasTraceFields`/`typeHasTraceFields`:
+  `!strings.HasPrefix(dir, "sys")`, unchanged since the initial commit, though sys messages carry field 200 now), and
+  both self-authenticate, so their wrappers verify no caller to take a tid from. Proposed, in tacplus: trace sys
+  request types that carry field 200, and give a self-authenticating handler a way to hand its wrapper the
+  identity it verified (the input token, the proof), from which the response event takes tid and peer; the
+  request event, before the handler, carries none. Until then seatrials' `trace/two-terminal` finds no kernel hop
+  with the caller's tid for a traced ping. `TraceHopTidTest.mintToken_isNotTracedYet_aTacplusGap` fails when a
+  re-pin starts tracing it.
+- **A person's trace peer is empty** (2026-12-07, #113; tacplus): the chassis's `TraceTokens.caller` derives a
+  person's peer from a bare `sub` (`subjectSpiffeId`: `userSpiffeId(td, namespace, sub)`), and kernel signs a
+  person's `sub` as `spiffe://<td>/users/<xid>`, which it refuses, so the peer is `""`. Proposed, in tacplus: a
+  `sub` that is a SPIFFE id gives its path (`/users/<xid>`, kernel's own compact subject), with a vector for it in
+  `cross-test/fixtures/trace_token_vectors.json`. `TraceHopTidTest`'s `ALPHA_USER_PEER` fails when it lands.
+- **Trace the rest of UserMint** (2026-12-07, #113): eight more UserMint requests (GetLinkedAccounts,
+  MergeCredentials, MergePeople, DeleteIdentityLink, DeleteAccount, RevokeSessions, RevokeDeviceCredential,
+  RevokeCredentialProof) declare `trace_id = 200` themselves, so tacplus skips them and their wrappers trace
+  nothing, as MintTraceToken's did. Dropping the declaration also injects `noop` (field 201), which skips the
+  handler after auth; left for a change that looks at each.
+- **The trace state wrappers** (2026-12-07, #113): `ClusterServer` wires the trace publisher into the wrappers it
+  builds (Mint, Minter, UserMint, TenantAdmin, PersonalIdentity, FencedLock, CliTokenBroker), not into the state
+  services the generated `BackendServers` builds; their hops are not published.
 
 ## Promoted / declined
 - **Hold the sys root `tenantdeletion.TenantDeletions`, one row per tombstoned tid** (2026-11-28, #75; for

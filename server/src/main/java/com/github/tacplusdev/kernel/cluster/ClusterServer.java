@@ -759,6 +759,9 @@ public class ClusterServer {
 			// Stratum is one instance per tenant: its connections are pooled by tid,
 			// and the tenant registry's Watch goes to the system tenant's.
 			var stratumConns = new com.github.tacplusdev.kernel.model.chassis.serviceconnection.TenantConnections("stratum", s2sChannelFactory);
+			// Eventbus takes kernel's hops of a traced call (kernel#113): the
+			// generated wrappers' TraceEvents, through tracePublisher below.
+			var eventbusConn = new com.github.tacplusdev.kernel.model.chassis.serviceconnection.ServiceConnection("eventbus", s2sChannelFactory);
 
 			// Feed ServiceHealthState into the OPA ServiceConnection.
 			var healthMap = backendServers.sys().getServiceHealthMap(); // the health root is the sys contract's now
@@ -785,6 +788,7 @@ public class ClusterServer {
 						var instances = new java.util.ArrayList<>(healthMap.proto().getInstancesList());
 						var relevant = new java.util.ArrayList<com.github.tacplusdev.kernel.model.types.sys.healthreport.Healthreport.ServiceInstanceHealth>();
 						var stratumInstances = new java.util.ArrayList<com.github.tacplusdev.kernel.model.types.sys.healthreport.Healthreport.ServiceInstanceHealth>();
+						var eventbusInstances = new java.util.ArrayList<com.github.tacplusdev.kernel.model.types.sys.healthreport.Healthreport.ServiceInstanceHealth>();
 						for (var inst : instances) {
 							var ep = inst.getGrpcEndpoint();
 							if (ep == null || ep.getHost().isEmpty() || ep.getPort() <= 0) continue;
@@ -792,10 +796,13 @@ public class ClusterServer {
 								relevant.add(inst);
 							} else if (inst.getServiceId().equals(stratumConns.serviceId())) {
 								stratumInstances.add(inst);
+							} else if (inst.getServiceId().equals(eventbusConn.serviceId())) {
+								eventbusInstances.add(inst);
 							}
 						}
 						opaConn.reconcileFromHealth(relevant);
 						stratumConns.reconcileFromHealth(stratumInstances);
+						eventbusConn.reconcileFromHealth(eventbusInstances);
 					} catch (Exception e) {
 						logger.warn("Health update failed: {}", e.getMessage());
 					}
@@ -823,6 +830,25 @@ public class ClusterServer {
 					});
 
 			healthPoller.start();
+
+			// The trace topic's publisher (kernel#113, tacplus#265): what every
+			// generated ServiceManager wires into its wrappers, wired here because
+			// kernel builds its wrappers itself. Kernel's own service token for
+			// eventbus, self-minted as for OPA.
+			// trace: unrelated: each publish carries the hop's TraceEvent, whose
+			// trace_id (field 1) is the trace; the publish itself is not a hop.
+			var traceBus = new com.github.tacplusdev.kernel.model.s2sm.internal.state.services.eventbus.traceeventbus.StateClient();
+			traceBus.setChannel(
+					new com.github.tacplusdev.kernel.model.chassis.serviceconnection.ServiceConnection.ChannelProvider(eventbusConn),
+					selfBearer(() -> {
+						try {
+							return mintSelfToken(keyRotator, tokenIssuer, "eventbus", () -> spiffeTrustDomain);
+						} catch (Exception e) {
+							throw new RuntimeException("failed to self-mint token for eventbus", e);
+						}
+					}));
+			var tracePublisher = new KernelTracePublisher(traceBus::publishToTraceEvents);
+			tracePublisher.start();
 
 			// The tenant registry's Watch, on the system tenant's Stratum. Stratum
 			// takes its own tokens from kernel, so the first streams fail until
@@ -937,6 +963,8 @@ public class ClusterServer {
 					}
 				}
 			};
+			var userMintWrapper = new UserMint(identityService, kernelAuthorizer);
+			traceMints(instanceName, tracePublisher::publish, mintWrapper, minterWrapper, userMintWrapper);
 			ServerServiceDefinition mintServiceDefinition = mintWrapper.bindService();
 			serverBuilder.addService(mintServiceDefinition);
 			ServerServiceDefinition minterServiceDefinition =
@@ -965,7 +993,6 @@ public class ClusterServer {
 			// at-or-below rule would refuse the ordinary user callers this RPC
 			// exists for. The handler re-reads and re-verifies the caller's token
 			// itself (verifiedCallerToken) to get the subject it mints against.
-			var userMintWrapper = new UserMint(identityService, kernelAuthorizer);
 			userMintWrapper.setAuthenticateFunc((UserMint.Authenticator) targetNamespace ->
 					com.github.tacplusdev.kernel.model.chassis.grpcserver.Authorizer
 							.identityClaims(kernelAuthorizer.authenticateWithToken(
@@ -1009,6 +1036,8 @@ public class ClusterServer {
 			// CLI token broker — mediates nonce matching between oauth instances.
 			var cliTokenBroker = new CliTokenBrokerServiceImpl(identityService, hazelcast);
 			var cliTokenBrokerWrapper = new com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.CliTokenBroker(cliTokenBroker, kernelAuthorizer);
+			cliTokenBrokerWrapper.setInstanceId(instanceName);
+			cliTokenBrokerWrapper.setTracePublisher(tracePublisher::publish);
 			serverBuilder.addService(cliTokenBrokerWrapper);
 			logger.info("CliTokenBrokerService registered on gRPC server");
 
@@ -1025,6 +1054,8 @@ public class ClusterServer {
 					identityService::purgeDeletedTenant,
 					() -> TenantIds.recordDeletions(kernelConfigMap, tenantDeletionsMap));
 			var tenantAdminWrapper = new TenantAdmin(tenantAdminImpl, kernelAuthorizer);
+			tenantAdminWrapper.setInstanceId(instanceName);
+			tenantAdminWrapper.setTracePublisher(tracePublisher::publish);
 			serverBuilder.addService(tenantAdminWrapper);
 			logger.info("TenantAdminService registered on gRPC server");
 
@@ -1041,6 +1072,8 @@ public class ClusterServer {
 			var personalIdentityImpl = new PersonalIdentityServiceImpl(
 					backendServers.services().getPrincipalMap());
 			var personalIdentityWrapper = new PersonalIdentity(personalIdentityImpl, kernelAuthorizer);
+			personalIdentityWrapper.setInstanceId(instanceName);
+			personalIdentityWrapper.setTracePublisher(tracePublisher::publish);
 			personalIdentityWrapper.setAuthenticateFunc((PersonalIdentity.Authenticator) targetNamespace ->
 					com.github.tacplusdev.kernel.model.chassis.grpcserver.Authorizer
 							.identityClaims(kernelAuthorizer.authenticateWithToken(
@@ -1066,6 +1099,8 @@ public class ClusterServer {
 				throw new IllegalStateException("failed to start the FencedLock Ratis peer", e);
 			}
 			var fencedLockWrapper = new FencedLock(new FencedLockServiceImpl(fencedLock), kernelAuthorizer);
+			fencedLockWrapper.setInstanceId(instanceName);
+			fencedLockWrapper.setTracePublisher(tracePublisher::publish);
 			serverBuilder.addService(fencedLockWrapper);
 			logger.info("FencedLockService registered on gRPC server (ratisPort={}, peers={})",
 					ratisPort, ratisGroup.getPeers().size());
@@ -1750,6 +1785,41 @@ public class ClusterServer {
 	 * kernel's outgoing S2S calls (e.g. to OPA) where kernel cannot exchange a
 	 * token because kernel IS the token issuer.
 	 */
+	/**
+	 * The mint surfaces' trace wiring (kernel#113): each wrapper publishes its
+	 * hops to sink, its rounds naming this instance. The wrapper fills each
+	 * event's tid and peer from the caller it verified (tacplus#265).
+	 */
+	static void traceMints(String instanceId, java.util.function.Consumer<com.github.tacplusdev.kernel.model.types.sys.trace.Trace.TraceEvent> sink,
+			Mint mint, Minter minter, UserMint userMint) {
+		mint.setInstanceId(instanceId);
+		mint.setTracePublisher(sink::accept);
+		minter.setInstanceId(instanceId);
+		minter.setTracePublisher(sink::accept);
+		userMint.setInstanceId(instanceId);
+		userMint.setTracePublisher(sink::accept);
+	}
+
+	/** Call credentials that send token's current value as the bearer. */
+	private static io.grpc.CallCredentials selfBearer(Supplier<String> token) {
+		return new io.grpc.CallCredentials() {
+			@Override
+			public void applyRequestMetadata(RequestInfo requestInfo, java.util.concurrent.Executor appExecutor,
+					MetadataApplier applier) {
+				appExecutor.execute(() -> {
+					try {
+						Metadata headers = new Metadata();
+						headers.put(Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER),
+								"Bearer " + token.get());
+						applier.apply(headers);
+					} catch (RuntimeException e) {
+						applier.fail(Status.UNAUTHENTICATED.withCause(e));
+					}
+				});
+			}
+		};
+	}
+
 	private static String mintSelfToken(KeyRotator keyRotator, String tokenIssuer,
 			String audience, Supplier<String> trustDomainReader) throws Exception {
 		long now = java.time.Instant.now().getEpochSecond();

@@ -68,6 +68,12 @@ option (spec.string_const) = {name: "SIGNING_KEY_FILE", value: "signing_key.json
 // entitlements, rate limits, token lifetimes) can be updated by
 // re-reading the file on signal; topology and TLS changes require restart.
 message Config {
+  // Kernel publishes its hops of a traced call (kernel#113, tacplus#265): the
+  // generated wrappers' TraceEvents go to eventbus's ephemeral trace topic.
+  option (spec.event_publish) = {
+    topic_ref: "eventbus.TraceEventBus.trace_events"
+    method_s2s: {auth_services: ["kernel"]}
+  };
 
   // --- Cluster topology (immutable after boot) ---
 

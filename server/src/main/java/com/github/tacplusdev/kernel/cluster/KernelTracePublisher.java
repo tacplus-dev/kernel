@@ -22,7 +22,9 @@ import org.slf4j.LoggerFactory;
  * and never waits on eventbus, and one daemon thread drains the queue, sending
  * each event and retrying it with backoff while eventbus is not there. A full
  * queue drops the event: a trace is a troubleshooting session, never a record.
- * Nothing logged names a trace id.
+ * An event eventbus refuses (PERMISSION_DENIED: today its trace topic takes
+ * eventbus's own publishes only) is dropped too, not retried, so a refusal
+ * never holds the queue. Nothing logged names a trace id.
  */
 final class KernelTracePublisher {
 
@@ -42,6 +44,7 @@ final class KernelTracePublisher {
 
 	private final BlockingQueue<Trace.TraceEvent> queue = new ArrayBlockingQueue<>(CAPACITY);
 	private final AtomicLong dropped = new AtomicLong();
+	private final AtomicLong refused = new AtomicLong();
 	private final Sender sender;
 
 	KernelTracePublisher(Sender sender) {
@@ -61,6 +64,11 @@ final class KernelTracePublisher {
 	/** Events dropped because the queue was full. */
 	long dropped() {
 		return dropped.get();
+	}
+
+	/** Events eventbus refused, dropped without a retry. */
+	long refused() {
+		return refused.get();
 	}
 
 	/** Starts the daemon thread that drains the queue to eventbus. */
@@ -89,6 +97,15 @@ final class KernelTracePublisher {
 				Thread.currentThread().interrupt();
 				return;
 			} catch (Exception e) {
+				if (io.grpc.Status.fromThrowable(e).getCode() == io.grpc.Status.Code.PERMISSION_DENIED) {
+					pending = null;
+					long n = refused.incrementAndGet();
+					if (n == 1 || n % CAPACITY == 0) {
+						logger.warn("Trace publisher: eventbus refuses kernel's trace events (PERMISSION_DENIED): "
+								+ "{} dropped so far", n);
+					}
+					continue;
+				}
 				logger.warn("Trace publisher: eventbus did not take a trace event ({}), retrying in {} ms",
 						e.getClass().getSimpleName(), backoff);
 				try {

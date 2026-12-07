@@ -20,8 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * kernel#113: kernel's hops go to eventbus through a bounded queue the wrapper
- * never waits on; a send eventbus does not take is retried, in order; a full
- * queue drops; no log line names a trace id.
+ * never waits on; a send eventbus does not take is retried, in order; one it
+ * refuses is dropped; a full queue drops; no log line names a trace id.
  */
 class KernelTracePublisherTest {
 
@@ -79,6 +79,34 @@ class KernelTracePublisherTest {
         assertEquals(List.of(0L, 1L, 2L), sent, "each event once, in order, the failed one retried");
         assertEquals(4, attempts.get());
         assertTrue(log.list.stream().anyMatch(e -> e.getFormattedMessage().contains("IllegalStateException")));
+    }
+
+    @Test
+    void anEventEventbusRefusesIsDropped_notRetried() throws Exception {
+        List<Long> sent = new CopyOnWriteArrayList<>();
+        AtomicInteger attempts = new AtomicInteger();
+        KernelTracePublisher pub = new KernelTracePublisher(e -> {
+            attempts.incrementAndGet();
+            if (e.getDurationMs() == 0) {
+                // As the generated client reports eventbus's refusal: wrapped.
+                throw new RuntimeException("publishToTraceEvents failed",
+                        io.grpc.Status.PERMISSION_DENIED.withDescription("PublishToTraceEvents").asRuntimeException());
+            }
+            sent.add(e.getDurationMs());
+        });
+        pub.publish(event(0));
+        pub.publish(event(1));
+        Thread t = pub.start();
+        try {
+            await(() -> sent.size() == 1);
+        } finally {
+            t.interrupt();
+            t.join(5000);
+        }
+        assertEquals(List.of(1L), sent, "the refused event is dropped and the next one goes");
+        assertEquals(2, attempts.get(), "a refusal is not retried");
+        assertEquals(1, pub.refused());
+        assertTrue(log.list.stream().anyMatch(e -> e.getFormattedMessage().contains("PERMISSION_DENIED")));
     }
 
     @Test

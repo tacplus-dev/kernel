@@ -766,14 +766,13 @@ public class ClusterServer {
 
 			// Feed ServiceHealthState into the OPA ServiceConnection.
 			var healthMap = backendServers.sys().getServiceHealthMap(); // the health root is the sys contract's now
-			final String selfGrpcHost = (hostname != null && !hostname.isEmpty()
-					&& !hostname.equals("0.0.0.0")) ? hostname : "kernel-0";
+			final String selfGrpcHost = selfAdvertisedHost(members, hostname);
 			Thread healthPoller = new Thread(() -> {
 				while (!Thread.currentThread().isInterrupted()) {
 					// Self-register the kernel as a resolvable backend so the gateway
 					// can proxy /kernel.* RPCs (Mint / TenantAdmin / CliTokenBroker)
-					// to it. Endpoint is the headless "kernel" service on the gRPC
-					// port (server-TLS, no client cert).
+					// to it. Endpoint is this node's member FQDN (selfAdvertisedHost)
+					// on the gRPC port (server-TLS, no client cert).
 					try {
 						var ib = com.github.tacplusdev.kernel.model.types.sys.healthreport.Healthreport.ServiceInstanceHealth.newBuilder()
 								.setId("kernel@" + instanceName)
@@ -1242,6 +1241,34 @@ public class ClusterServer {
 		throw new IllegalStateException(
 				"none of the configured members resolves to a local address; "
 						+ "this node cannot tell which FencedLock Raft peer it is");
+	}
+
+	/**
+	 * selfAdvertisedHost is the host kernel registers as its own gRPC endpoint
+	 * in the service-health state, the one every ServiceConnection("kernel")
+	 * dials.
+	 *
+	 * <p>It is the host of this node's own member, matched by name the way
+	 * {@link #selfRatisPeerId} matches it, when that host is a DNS name and not
+	 * a bare label: the pod name {@code kernel-0} resolves only inside kernel's
+	 * own namespace, while a tenant service runs in its own and reaches kernel
+	 * only by the member's cluster FQDN (tacplus-dev/operator#87). Otherwise it
+	 * is the hostname, else {@code kernel-0}, as before.
+	 */
+	static String selfAdvertisedHost(List<com.github.tacplusdev.kernel.model.types.sys.host.HostOuterClass.Host> members, String hostname) {
+		if (hostname == null || hostname.isEmpty() || hostname.equals("0.0.0.0")) {
+			return "kernel-0";
+		}
+		for (var member : members) {
+			String host = Objects.requireNonNull(member.getHost(), "member.host");
+			if (host.startsWith(hostname + ".")) {
+				return host;
+			}
+			if (host.equals(hostname)) {
+				return hostname;
+			}
+		}
+		return hostname;
 	}
 
 	/**

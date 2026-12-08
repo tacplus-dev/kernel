@@ -70,3 +70,4 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-12-06 looper issue A concurrent workload-key mint can undo a completed revocation (#115)
 - 2026-12-06 looper issue Fractional rate limits reject every request indefinitely (#116)
 - 2026-12-06 looper issue Reconnecting resets the per-caller credential issuance limit (#117)
+- 2026-12-08 project looper ClusterServer: kernel registers its own service-health gRPC endpoint as its members entry's host (its cluster FQDN kernel-<i>.kernel.<ns>.svc.cluster.local), not its bare pod name, which a tenant namespace cannot resolve; unchanged where no member matches (tacplus-dev/operator#87, the first deploy of the mains in fleet-seatrials)

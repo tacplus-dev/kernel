@@ -56,9 +56,6 @@ the looper then marks it `promoted` or `declined` here with the date.
     at most). A cluster-local index fed by the table's Watch, once there are enough people to measure.
   - *The old fields.* `KernelDiskState.people` (11) and `identity_links` (13) are read once at boot and copied;
     reserve them once every deployed snapshot has been written by a kernel with #2 (one minor).
-  - *A snapshot that cannot read the table.* `ClusterServer`'s snapshot reader writes an empty `PeopleState` when
-    the table cannot be read (as it did for `PrincipalState`, and does for the CA and config), so the next boot
-    would mint new XIDs; `IdentitySnapshot.save()` should fail closed instead, keeping the last good file.
   - *Two people made in the same millisecond.* The copy of a pre-#2 merge keeps the generated merge's survivor
     (ties broken by XID), which may not be the one the old Link chose; it logs it. None is known.
 - **The token audience from `Config`, and `Bootstrap` reads the fixed config path** (2026-12-01, #93; design in

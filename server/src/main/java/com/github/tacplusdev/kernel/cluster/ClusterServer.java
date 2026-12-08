@@ -434,8 +434,7 @@ public class ClusterServer {
 					try {
 						return peopleState.proto();
 					} catch (Exception e) {
-						logger.warn("Failed to read the people table for snapshot: {}", e.getMessage());
-						return Kernel.PeopleState.getDefaultInstance();
+						throw new IllegalStateException("Failed to read the people table for snapshot", e);
 					}
 				},
 				tenantRegistry::entries);

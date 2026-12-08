@@ -16,6 +16,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The one-time copy of kernel#2: a snapshot written before it holds the people
@@ -204,6 +205,18 @@ class PeopleTableCopyTest {
 	 * The restart half: the next snapshot carries the people table and none of
 	 * the old rows, and booting it is the same people.
 	 */
+	@Test
+	void failedPeopleReadKeepsTheLastSnapshot(@TempDir Path dir) throws Exception {
+		PeopleMap copied = boot(oldSnapshot());
+		IdentitySnapshot good = new IdentitySnapshot(dir.toString(), null, null, null, null, null, null, copied::proto);
+		good.save();
+		Kernel.KernelDiskState before = good.load();
+		IdentitySnapshot failing = new IdentitySnapshot(dir.toString(), null, null, null, null, null, null,
+				() -> { throw new IllegalStateException("people unavailable"); });
+		assertThrows(IllegalStateException.class, failing::save);
+		assertEquals(before, good.load());
+	}
+
 	@Test
 	void theNextSnapshotCarriesTheTableAndNoOldRows(@TempDir Path dir) throws Exception {
 		PeopleMap copied = boot(oldSnapshot());

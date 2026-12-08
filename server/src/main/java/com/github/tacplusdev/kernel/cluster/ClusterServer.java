@@ -1569,7 +1569,7 @@ public class ClusterServer {
 	static void restorePeople(
 			Kernel.KernelDiskState snapshot,
 			com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap peopleState) {
-		if (snapshot == null || (snapshot.getPersonEntriesCount() == 0 && snapshot.getPeopleCount() == 0)) {
+		if (snapshot == null || (snapshot.getPersonEntriesCount() == 0 && snapshot.getPeopleCount() == 0 && snapshot.getIdentityLinksCount() == 0)) {
 			return;
 		}
 		try {
@@ -1578,12 +1578,21 @@ public class ClusterServer {
 			}
 			int copied = 0;
 			int merges = 0;
-			if (snapshot.getPeopleCount() > 0) {
+			if (snapshot.getPeopleCount() > 0 || snapshot.getIdentityLinksCount() > 0) {
 				// Writes nothing to disk: the snapshot is not whole until the boot is.
 				KernelIdentityGraph graph = new KernelIdentityGraph(peopleState, () -> { }, () -> false);
 				java.util.Map<String, String> index = new java.util.HashMap<>();
 				for (Kernel.IdentityLinkRow link : snapshot.getIdentityLinksList()) {
 					index.put(link.getLinkKey(), link.getXid());
+				}
+				for (Kernel.IdentityLinkRow binding : snapshot.getIdentityLinksList()) {
+					boolean found = snapshot.getPeopleList().stream().anyMatch(person ->
+							person.getXid().equals(binding.getXid()) && person.getLinksList().stream().anyMatch(link ->
+									KernelIdentityGraph.linkKey(link.getIdpId(), link.getProviderSubject())
+											.equals(binding.getLinkKey())));
+					if (!found || !binding.getXid().equals(index.get(binding.getLinkKey()))) {
+						throw new IllegalStateException("legacy identity index has an inconsistent binding");
+					}
 				}
 				for (Kernel.Person person : snapshot.getPeopleList()) {
 					List<Kernel.IdentityLink> links = new java.util.ArrayList<>();

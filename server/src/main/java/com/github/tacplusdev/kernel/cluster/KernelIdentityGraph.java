@@ -23,7 +23,6 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
@@ -40,11 +39,8 @@ import org.slf4j.LoggerFactory;
  * only code that touches the root. The identity snapshot makes it durable.
  *
  * <p>Writes are serialized on one node-local lock, like the other guards in
- * kernel that want a cluster lock and have none: two concurrent first logins
- * for one link must not mint two XIDs. The link lookup every login and every
- * mint makes is a node-local cache of the table's live links, each hit checked
- * against the person it names, so a link moved or removed elsewhere is never
- * served stale.
+ * kernel that want a cluster lock and have none. Concurrent writes on different
+ * nodes can create duplicate links; lookup detects them and fails closed.
  */
 final class KernelIdentityGraph implements IdentityGraph {
 
@@ -80,7 +76,6 @@ final class KernelIdentityGraph implements IdentityGraph {
 	private final FlockClock flockClock;
 	private final Object lock = new Object();
 	/** Link key to the XID it was last seen live on; a hint, checked on every read. */
-	private final Map<String, String> linkIndex = new ConcurrentHashMap<>();
 
 	/**
 	 * @param peopleMap     kernel's people table (PeopleState)
@@ -222,12 +217,7 @@ final class KernelIdentityGraph implements IdentityGraph {
 	@Override
 	public String xidForLink(String idpId, String providerSubject) {
 		String key = linkKey(idpId, providerSubject);
-		String hint = linkIndex.get(key);
-		if (hint != null && holdsLink(peopleMap.getPeople(hint), idpId, providerSubject)) {
-			return hint;
-		}
-		// A miss, or a hint the table no longer bears out: read the table's live
-		// links afresh. An unavailable table is not evidence that a link is absent.
+		// Read all live links to detect duplicate owners, and fail closed if unavailable.
 		Map<String, String> live = new HashMap<>();
 		try {
 			for (Kernel.PersonEntry person : peopleMap.proto().getPeopleList()) {
@@ -235,14 +225,15 @@ final class KernelIdentityGraph implements IdentityGraph {
 					continue;
 				}
 				for (Kernel.XidLink link : person.getLinksList()) {
-					live.put(linkKey(link.getIdpId(), link.getProviderSubject()), person.getXid());
+					String previous = live.putIfAbsent(linkKey(link.getIdpId(), link.getProviderSubject()), person.getXid());
+					if (previous != null && !previous.equals(person.getXid())) {
+						throw Status.FAILED_PRECONDITION.withDescription("duplicate identity link").asRuntimeException();
+					}
 				}
 			}
 		} catch (ProtoException e) {
 			throw Status.UNAVAILABLE.withDescription("people table unavailable").withCause(e).asRuntimeException();
 		}
-		linkIndex.keySet().retainAll(live.keySet());
-		linkIndex.putAll(live);
 		return live.getOrDefault(key, "");
 	}
 
@@ -295,7 +286,6 @@ final class KernelIdentityGraph implements IdentityGraph {
 			FlockHelpers.flockRemovePersonEntryLinks(updated, Kernel.XidLink.newBuilder()
 					.setIdpId(idpId).setProviderSubject(providerSubject).build(), stamp(person));
 			Kernel.PersonEntry written = put(updated, "unlink");
-			linkIndex.remove(linkKey(idpId, providerSubject));
 			logger.info("Unlinked: xid={} idp_id={}", xid, idpId);
 			return view(written);
 		}
@@ -360,7 +350,6 @@ final class KernelIdentityGraph implements IdentityGraph {
 		Kernel.PersonEntry.Builder tombstone = person.toBuilder();
 		for (Kernel.XidLink link : person.getLinksList()) {
 			FlockHelpers.flockRemovePersonEntryLinks(tombstone, link, stamp(tombstone.build()));
-			linkIndex.remove(linkKey(link.getIdpId(), link.getProviderSubject()));
 		}
 		for (Kernel.XidDevice device : person.getDevicesList()) {
 			FlockHelpers.flockRemovePersonEntryDevices(tombstone, device, stamp(tombstone.build()));
@@ -527,7 +516,10 @@ final class KernelIdentityGraph implements IdentityGraph {
 		synchronized (lock) {
 			Kernel.PersonEntry loser = peopleMap.getPeople(loserXid);
 			Kernel.PersonEntry survivor = peopleMap.getPeople(survivorXid);
-			if (loser.getXid().isEmpty() || survivor.getXid().isEmpty() || marked(loser)) {
+			if (loser.getXid().isEmpty() || survivor.getXid().isEmpty()) {
+				throw new StatusException(Status.FAILED_PRECONDITION, "the copy of a merge is missing a person");
+			}
+			if (marked(loser)) {
 				return false;
 			}
 			FlockEntries<Kernel.PersonEntry> merged;
@@ -608,11 +600,6 @@ final class KernelIdentityGraph implements IdentityGraph {
 				throw new StatusException(Status.ALREADY_EXISTS, what + " refused: " + e.getMessage());
 			}
 			throw new StatusException(Status.INTERNAL, what + " could not be recorded: " + e.getMessage());
-		}
-		if (!marked(built)) {
-			for (Kernel.XidLink link : built.getLinksList()) {
-				linkIndex.put(linkKey(link.getIdpId(), link.getProviderSubject()), built.getXid());
-			}
 		}
 		return built;
 	}

@@ -328,8 +328,8 @@ class PeopleTenantMintTest {
 		assertEquals(SpiffeIds.userSubject(TRUST_DOMAIN, person.getXid()), refresh.getSubject());
 		assertEquals(ORG_NAMESPACE,
 				TokenWrapper.parse(resp.getAccessToken().getBase64()).getNamespace());
-		assertEquals(java.util.Set.of(PeopleTenant.NAMESPACE, ORG_NAMESPACE), person.getMembershipsList().stream()
-				.map(Kernel.PersonMembership::getTenantNamespace).collect(java.util.stream.Collectors.toSet()));
+		assertEquals(java.util.List.of(PeopleTenant.NAMESPACE, ORG_NAMESPACE), person.getMembershipsList().stream()
+				.map(Kernel.PersonMembership::getTenantNamespace).toList());
 
 		login(GOOGLE_ISSUER, GOOGLE_SUB, "");
 		assertEquals(person, person("google", GOOGLE_SUB), "a repeat org login writes nothing");

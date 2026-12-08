@@ -216,6 +216,33 @@ class PeopleTableCopyTest {
 	}
 
 	@Test
+	void duplicateLiveLinkFailsClosedEvenAfterCachedLookup() throws Exception {
+		PeopleMap people = boot(Kernel.KernelDiskState.newBuilder().addPeople(ALICE_ROW)
+				.addIdentityLinks(index(ALICE_GOOGLE, ALICE)).build());
+		KernelIdentityGraph graph = new KernelIdentityGraph(people, () -> { }, () -> false);
+		assertEquals(ALICE, graph.xidForLink("google", "alice-g"));
+		PeopleMap other = boot(Kernel.KernelDiskState.newBuilder()
+				.addPeople(ALICE_ROW.toBuilder().setXid(BOB))
+				.addIdentityLinks(index(ALICE_GOOGLE, BOB)).build());
+		people.putPeople(BOB, other.getPeople(BOB));
+		assertThrows(io.grpc.StatusRuntimeException.class, () -> graph.xidForLink("google", "alice-g"));
+	}
+
+	@Test
+	void migrationRejectsIndexWithoutMatchingPersonLink() {
+		Kernel.KernelDiskState snapshot = Kernel.KernelDiskState.newBuilder()
+				.addPeople(ALICE_ROW.toBuilder().clearLinks())
+				.addIdentityLinks(index(ALICE_GOOGLE, ALICE)).build();
+		assertThrows(IllegalStateException.class, () -> boot(snapshot));
+	}
+
+	@Test
+	void migrationRejectsMissingMergeSurvivor() {
+		Kernel.KernelDiskState snapshot = Kernel.KernelDiskState.newBuilder().addPeople(BOB_ROW).build();
+		assertThrows(IllegalStateException.class, () -> boot(snapshot));
+	}
+
+	@Test
 	void migrationRefusesToReverseAnExistingMergeWhenCreationTimesTie() {
 		Kernel.KernelDiskState snapshot = oldSnapshot().toBuilder()
 				.setPeople(0, ALICE_ROW.toBuilder().setXid(BOB))

@@ -2,9 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.github.tacplusdev.kernel.cluster;
 
+import com.github.tacplusdev.kernel.model.types.common.credentials.Credentials;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
+import com.github.tacplusdev.kernel.model.types.sys.signin.Signin;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+
+import java.util.List;
+import java.util.function.Function;
 
 /**
  * Makes a test's tenants the way kernel makes them: a top-level tenant as the
@@ -15,7 +20,30 @@ final class TestTenants {
 
 	private static final String TENANTS_PREFIX = "/tenants/";
 
+	/**
+	 * Every tenant's sign-in settings offering every provider: what a test that
+	 * signs people in to a tenant, about something else, wires
+	 * ({@link IdentityServiceImpl#setTenantSettings}), since kernel refuses a
+	 * sign-in into a tenant it holds no settings for (kernel#70).
+	 */
+	static final Function<String, Credentials.KernelTenantSettings> ANY_SIGN_IN = namespace -> signInSettings(
+			Signin.Provider.PROVIDER_APPLE, Signin.Provider.PROVIDER_GOOGLE,
+			Signin.Provider.PROVIDER_MICROSOFT, Signin.Provider.PROVIDER_CUSTOM);
+
 	private TestTenants() {
+	}
+
+	/** A tenant's sign-in settings offering {@code providers}, valid as the receiver validates them. */
+	static Credentials.KernelTenantSettings signInSettings(Signin.Provider... providers) {
+		return Credentials.KernelTenantSettings.newBuilder()
+				.setSignin(Signin.Tenant.newBuilder()
+						.addAllProviders(List.of(providers))
+						.setJoinMode(Signin.JoinMode.JOIN_MODE_AUTOMATIC)
+						.setMergeRedirectSeconds(2_592_000)
+						.setRegistrationGraceSeconds(2_592_000)
+						.setMaxProofAgeSeconds(86_400)
+						.setDnsLapseGraceSeconds(604_800))
+				.build();
 	}
 
 	/** The tenant at {@code ns}, made as kernel makes it. */

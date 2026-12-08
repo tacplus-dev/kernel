@@ -123,6 +123,8 @@ class PeopleTenantMintTest {
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
 				null);           // webauthnRelyingParty (fail closed)
+		// kernel#70: these sign-ins are about something else; every tenant has settings.
+		svc.setTenantSettings(TestTenants.ANY_SIGN_IN);
 	}
 
 	// ------------------------------------------------------------------

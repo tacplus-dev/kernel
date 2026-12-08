@@ -30,6 +30,7 @@ import com.github.tacplusdev.kernel.model.types.generated.entitlements.Entitleme
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.clients.vservices.userentitlements.OpaEvalGrpcClient;
 import com.github.tacplusdev.kernel.model.types.vservices.proxypolicy.Proxypolicy;
 import com.github.tacplusdev.kernel.model.types.common.credentials.Credentials;
+import com.github.tacplusdev.kernel.model.types.sys.signin.Signin;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
@@ -350,6 +351,12 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 * runtime override ({@code ConfigOverrides}).
 	 */
 	private volatile java.util.function.BooleanSupplier peopleSignupsPaused = () -> false;
+	/**
+	 * A tenant's pushed sign-in settings by namespace, null while kernel holds
+	 * none ({@link #setTenantSettings}): none until wired, so a sign-in into a
+	 * tenant fails closed.
+	 */
+	private volatile Function<String, Credentials.KernelTenantSettings> tenantSettings = namespace -> null;
 
 	private final long defaultTokenExpirySeconds;
 	private final long accessTokenLifetimeSeconds;
@@ -503,6 +510,15 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	/** Wires the sign-ups kill switch; see {@link IdentityGraph#resolveOrCreate}. */
 	void setPeopleSignupsPaused(java.util.function.BooleanSupplier peopleSignupsPaused) {
 		this.peopleSignupsPaused = peopleSignupsPaused;
+	}
+
+	/**
+	 * Wires the tenants' pushed sign-in settings ({@link TenantSettings#byNamespace},
+	 * kernel#70). Until it is, kernel holds none, and every sign-in into a tenant
+	 * is refused.
+	 */
+	void setTenantSettings(Function<String, Credentials.KernelTenantSettings> byNamespace) {
+		this.tenantSettings = byNamespace;
 	}
 
 	// ========================================================================
@@ -1017,8 +1033,11 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		String routedTenant = opaResult.getNamespace();
 		String namespace = routedTenant.isEmpty() ? PeopleTenant.NAMESPACE : routedTenant;
 		// Before any write: a login routed into a deleted tenant (a claim matcher
-		// left behind in policy) creates no person and no membership.
+		// left behind in policy) creates no person and no membership, nor does one
+		// into a tenant whose settings kernel does not hold or do not offer this
+		// provider (kernel#70).
 		refuseDeletedTenant(routedTenant);
+		requireSignInSettings(routedTenant, provider);
 
 		IdentityGraph.Resolved resolved = identityGraph.resolveOrCreate(idpId, providerSubject);
 		Kernel.Person person = resolved.person();
@@ -1123,7 +1142,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 						"requested exp " + exp + " exceeds max token lifetime ceiling " + maxExp);
 			}
 		} else {
-			exp = now + (offline ? offlineTokenLifetimeSeconds : refreshTokenLifetimeSeconds);
+			exp = now + (offline ? offlineTokenLifetimeSeconds : refreshLifetimeFor(firstTenant));
 		}
 		long authTime = claimLong(claims, "origin_auth_time", claimLong(claims, "origin_iat", now));
 		SessionCredential.Proof proof = new SessionCredential.Proof(
@@ -1136,7 +1155,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		TokenWrapper credential = signCredential(
 				SpiffeIds.userSubject(trustDomainReader.get(), person.getXid()), person.getGeneration(),
 				delegate.getName(), offline, List.of(proof), now, exp, signingKey);
-		long accessExp = Math.min(exp, now + accessTokenLifetimeSeconds);
+		long accessExp = Math.min(exp, now + accessLifetimeFor(firstTenant));
 		TokenOuterClass.Token accessToken = accessTokenFromProof(
 				credential, proof, firstTenant, opaResult, now, accessExp, signingKey);
 
@@ -1221,6 +1240,75 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			throw new StatusException(Status.PERMISSION_DENIED,
 					"tenant " + deleted + " was deleted: it mints no tokens");
 		}
+	}
+
+	/**
+	 * The sign-in settings of the tenant a login into {@code namespace} signs in
+	 * to (kernel#70), or null when the namespace is in no tenant that has them:
+	 * the root, {@code /system} and the reserved {@code people} tenant, whose
+	 * providers are kernel's fixed table. A sign-in into a tenant kernel holds no
+	 * settings for is refused: none arrive until the tenant's Stratum pushes them,
+	 * after every restart of kernel too. So is one through a people provider the
+	 * settings do not offer.
+	 *
+	 * @param provider the people provider the login came through, or null for any
+	 *                 other login (the tenant's own IdP, the CLI broker)
+	 */
+	@Nullable
+	private Credentials.KernelTenantSettings requireSignInSettings(String namespace,
+			@Nullable Kernel.PeopleIdpProvider provider) throws StatusException {
+		String tenant = TenantIds.topTenantOf(namespace);
+		if (tenant == null || tenant.equals(PeopleTenant.NAMESPACE)) {
+			return null;
+		}
+		Credentials.KernelTenantSettings settings = tenantSettings.apply(namespace);
+		if (settings == null) {
+			logger.info("Refused a sign-in into {}: kernel holds no settings for it yet", tenant);
+			throw new StatusException(Status.PERMISSION_DENIED, "tenant " + tenant
+					+ " has no sign-in settings yet: kernel holds none until the tenant's Stratum pushes them");
+		}
+		if (provider != null && !settings.getSignin().getProvidersList().contains(signinProvider(provider))) {
+			logger.info("Refused a sign-in into {} through {}: the tenant does not offer it", tenant, provider);
+			throw new StatusException(Status.PERMISSION_DENIED,
+					"tenant " + tenant + " does not offer sign-in with " + provider.name());
+		}
+		return settings;
+	}
+
+	/** The sign-in page's provider a people provider is. */
+	private static Signin.Provider signinProvider(Kernel.PeopleIdpProvider provider) {
+		return switch (provider) {
+			case PEOPLE_IDP_PROVIDER_APPLE -> Signin.Provider.PROVIDER_APPLE;
+			case PEOPLE_IDP_PROVIDER_GOOGLE -> Signin.Provider.PROVIDER_GOOGLE;
+			case PEOPLE_IDP_PROVIDER_MICROSOFT -> Signin.Provider.PROVIDER_MICROSOFT;
+			default -> Signin.Provider.PROVIDER_UNSPECIFIED;
+		};
+	}
+
+	/** A user access token's lifetime in {@code namespace}; see {@link #tenantLifetime}. */
+	private long accessLifetimeFor(@Nullable String namespace) {
+		return tenantLifetime(namespace, Credentials.KernelTenantSettings::getAccessTokenLifetimeSeconds,
+				accessTokenLifetimeSeconds);
+	}
+
+	/** A sign-in's refresh token (session) lifetime in {@code namespace}; see {@link #tenantLifetime}. */
+	private long refreshLifetimeFor(@Nullable String namespace) {
+		return tenantLifetime(namespace, Credentials.KernelTenantSettings::getRefreshTokenLifetimeSeconds,
+				refreshTokenLifetimeSeconds);
+	}
+
+	/**
+	 * The lifetime the settings of the tenant at the top of {@code namespace}
+	 * set, capped at max_token_lifetime_seconds; {@code deployment} when kernel
+	 * holds none for it or they set none.
+	 */
+	private long tenantLifetime(@Nullable String namespace,
+			java.util.function.ToLongFunction<Credentials.KernelTenantSettings> lifetime, long deployment) {
+		String tenant = TenantIds.topTenantOf(namespace);
+		Credentials.KernelTenantSettings settings = tenant == null || tenant.equals(PeopleTenant.NAMESPACE)
+				? null : tenantSettings.apply(namespace);
+		long seconds = settings == null ? 0 : lifetime.applyAsLong(settings);
+		return seconds > 0 ? Math.min(seconds, maxTokenLifetimeSeconds) : deployment;
 	}
 
 	/** The namespace {@code subject} acts in; see {@link #namespaceOfSubject(ConfigMap, String)}. */
@@ -1371,7 +1459,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 						"requested exp " + exp + " exceeds max token lifetime ceiling " + (now + maxTokenLifetimeSeconds));
 			}
 		} else {
-			exp = now + accessTokenLifetimeSeconds;
+			exp = now + accessLifetimeFor(tenantNamespace);
 		}
 		// The AT never outlives the proof that vouched for it, nor the credential.
 		exp = Math.min(exp, Math.min(proof.exp(), credential.getExpiration()));
@@ -2426,12 +2514,27 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 
 		Entitlements.TokenEntitlements expanded = expandEntitlements(opaResult);
 
+		// Namespace: OPA maps the caller's IdP (issuer/claims) to the tenant subtree
+		// they belong to. A policy that cannot name one refuses the mint.
+		//
+		// A stampedNamespace short-circuits that entirely, and must: it is set only
+		// where kernel authorized the identity itself (the device arm's person, in
+		// /tenants/people), and there OPA sees no IdP claims at all, so asking it for
+		// a namespace would be asking it to guess. OPA still supplies the
+		// entitlements below — it remains the sole entitlement authority — it just
+		// does not get to name the subtree kernel already resolved.
+		String namespace = stampedNamespace != null ? stampedNamespace : requireNamespaceFromOpa(opaResult);
+		// A sign-in into a tenant needs the tenant's settings (kernel#70).
+		if (stampedNamespace == null) {
+			requireSignInSettings(namespace, null);
+		}
+
 		// Mint the token.
 		long now = Instant.now().getEpochSecond();
 		// Long-lived token: an Offline Token (OT) when offline_access is requested
 		// (months), otherwise a refresh token (RT). The OT is exempt from the
 		// short-lived max_token_lifetime ceiling and uses the offline ceiling.
-		long longLivedDefault = offlineAccess ? offlineTokenLifetimeSeconds : refreshTokenLifetimeSeconds;
+		long longLivedDefault = offlineAccess ? offlineTokenLifetimeSeconds : refreshLifetimeFor(namespace);
 		long maxExp = now + (offlineAccess ? offlineTokenLifetimeSeconds : maxTokenLifetimeSeconds);
 		long exp;
 		if (requestedExp > 0) {
@@ -2469,17 +2572,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			newToken.setCustomField("typ", TOKEN_TYPE_REFRESH);
 		}
 		newToken.setSubType(SUB_TYPE_USER);
-		// Namespace: OPA maps the caller's IdP (issuer/claims) to the tenant subtree
-		// they belong to. A policy that cannot name one refuses the mint.
-		//
-		// A stampedNamespace short-circuits that entirely, and must: it is set only
-		// where kernel authorized the identity itself (the device arm's person, in
-		// /tenants/people), and there OPA sees no IdP claims at all, so asking it for
-		// a namespace would be asking it to guess. OPA still supplies the
-		// entitlements below — it remains the sole entitlement authority — it just
-		// does not get to name the subtree kernel already resolved.
-		newToken.setNamespace(
-				stampedNamespace != null ? stampedNamespace : requireNamespaceFromOpa(opaResult));
+		newToken.setNamespace(namespace);
 
 		if (claims != null) {
 			newToken.setClaimsFromStruct(claims, STANDARD_JWT_CLAIMS, WELL_KNOWN_JWT_CLAIMS);
@@ -2502,7 +2595,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 
 		// The access token is always short-lived and never outlives its parent.
 		// A long-lived OT must not be mirrored into a long-lived AT.
-		long accessExp = Math.min(exp, now + accessTokenLifetimeSeconds);
+		long accessExp = Math.min(exp, now + accessLifetimeFor(namespace));
 		TokenOuterClass.Token accessProto = mintAccessFromRefresh(
 				newToken, signingKey, now, accessExp, null, expanded);
 		return Tokenrequest.TokenMintResponse.newBuilder()
@@ -3622,7 +3715,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			// other exchange (service/workload refresh, access → service) keeps the
 			// default.
 			boolean userAccess = isRefresh && SUB_TYPE_USER.equals(inputToken.getSubType());
-			exp = now + (userAccess ? accessTokenLifetimeSeconds : defaultTokenExpirySeconds);
+			exp = now + (userAccess ? accessLifetimeFor(inputToken.getNamespace()) : defaultTokenExpirySeconds);
 		} else {
 			exp = request.getExp();
 			if (exp <= now) {

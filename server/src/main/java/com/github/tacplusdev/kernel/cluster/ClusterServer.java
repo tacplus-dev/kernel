@@ -925,6 +925,24 @@ public class ClusterServer {
 					kubernetesTokenAudience,
 					webauthnRelyingParty());
 			identityService.setPeopleSignupsPaused(configOverrides::peopleSignupsPaused);
+			// The tenants' sign-in settings (kernel#70): each tenant's Stratum pushes
+			// its KernelTenantSettings over configpush.ConfigPush, admitted only from
+			// spiffe://<td>/tenants/<tid>/services/stratum for a tid the tenant
+			// registry holds, and kernel holds them in memory only. tacplus generates
+			// the receiver; kernel serves it, as it runs no generated ServiceManager.
+			var tenantSettings = new TenantSettings(kernelConfigMap, tenantRegistry::holdsTenant,
+					spiffeTrustDomain, () -> {
+						try {
+							return kernelAuthorizer.authenticateWithToken(
+									com.github.tacplusdev.kernel.model.chassis.grpcserver.Authorizer.AUTH_HEADER_CTX_KEY
+											.get()).getSubject();
+						} catch (com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException e) {
+							throw io.grpc.Status.fromCodeValue(e.getCode()).asException();
+						}
+					});
+			identityService.setTenantSettings(tenantSettings::byNamespace);
+			serverBuilder.addService(tenantSettings.receiver());
+			logger.info("configpush.ConfigPush registered: tenants' sign-in settings, pushed by their Stratum");
 			// GCE instance identity tokens (kernel#80): only with an audience
 			// configured does kernel take them, or read Google's JWKS at all.
 			String gceIdentityAudience = cfg.getGceIdentityAudience();

@@ -143,6 +143,8 @@ class DeviceWebauthnLinkTest {
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
 				RELYING_PARTY);
+		// kernel#70: these sign-ins are about something else; every tenant has settings.
+		svc.setTenantSettings(TestTenants.ANY_SIGN_IN);
 		passkey = Passkey.generate();
 	}
 

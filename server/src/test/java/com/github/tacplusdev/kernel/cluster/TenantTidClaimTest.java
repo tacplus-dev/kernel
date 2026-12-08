@@ -153,6 +153,8 @@ class TenantTidClaimTest {
 						ACME_K8S_NS, SERVICE_NAME, List.of(KERNEL_AUDIENCE))),
 				KERNEL_AUDIENCE,
 				null);           // webauthnRelyingParty (fail closed)
+		// kernel#70: these sign-ins are about something else; every tenant has settings.
+		svc.setTenantSettings(TestTenants.ANY_SIGN_IN);
 		admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { },
 				svc::purgeDeletedTenant);
 		// A top-level tenant comes from the tenant registry, which seeds it as a

@@ -68,7 +68,7 @@ class UserMintNamespaceFailClosedTest {
 				.setName(DELEGATE_NAME)
 				.addAuthBrokerKinds(Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP)
 				.build());
-		return new IdentityServiceImpl(
+		IdentityServiceImpl signIn = new IdentityServiceImpl(
 				3600, 900, 86_400, 86_400, 86_400,
 				keyRotator,
 				() -> verifyingKeys,
@@ -90,6 +90,9 @@ class UserMintNamespaceFailClosedTest {
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
 				null);           // webauthnRelyingParty (fail closed)
+		// kernel#70: these sign-ins are about something else; every tenant has settings.
+		signIn.setTenantSettings(TestTenants.ANY_SIGN_IN);
+		return signIn;
 	}
 
 	/** The delegate's own S2S token, which is what authenticates a MintUserToken call. */

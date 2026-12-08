@@ -109,6 +109,16 @@ final class PeopleTenant {
 		return null;
 	}
 
+	/** The Microsoft directory named by a verified per-directory issuer. */
+	@Nullable
+	static String microsoftDirectory(@Nullable String issuer) {
+		if (issuer == null) {
+			return null;
+		}
+		java.util.regex.Matcher m = MICROSOFT_ISSUER.matcher(issuer);
+		return m.matches() ? m.group(1).toLowerCase(java.util.Locale.ROOT) : null;
+	}
+
 	/**
 	 * The {@code provider_subject} half of a link, from the verified claims, or
 	 * null when they carry none. Apple and Google: the IdP's own {@code sub}

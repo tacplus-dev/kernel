@@ -1604,7 +1604,7 @@ public class ClusterServer {
 							links.add(link);
 						}
 					}
-					if (graph.copyLegacyPerson(person, links)) {
+					if (graph.copyLegacyPerson(person, links, legacyCreationOrder(person, snapshot.getPeopleList()))) {
 						copied++;
 					}
 				}
@@ -1624,6 +1624,26 @@ public class ClusterServer {
 			throw new IllegalStateException(
 					"kernel refuses to start: people could not be restored from the disk snapshot", e);
 		}
+	}
+
+
+	/** Order equal-time legacy entries so the recorded merge survivor remains older. */
+	private static int legacyCreationOrder(Kernel.Person person, List<Kernel.Person> people) {
+		java.util.Set<String> seen = new java.util.HashSet<>();
+		int order = 0;
+		while (!person.getMergedIntoXid().isEmpty()) {
+			if (!seen.add(person.getXid())) {
+				throw new IllegalStateException("legacy merge cycle");
+			}
+			String target = person.getMergedIntoXid();
+			Kernel.Person survivor = people.stream().filter(p -> p.getXid().equals(target)).findFirst()
+					.orElseThrow(() -> new IllegalStateException("legacy merge is missing its survivor"));
+			if (person.getCreatedAtMs() == survivor.getCreatedAtMs()) {
+				order++;
+			}
+			person = survivor;
+		}
+		return order;
 	}
 
 	/**

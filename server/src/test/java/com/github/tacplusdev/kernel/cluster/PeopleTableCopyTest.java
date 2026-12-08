@@ -254,14 +254,47 @@ class PeopleTableCopyTest {
 	}
 
 	@Test
-	void migrationRefusesToReverseAnExistingMergeWhenCreationTimesTie() {
+	void migrationRefusesToReverseAnExistingMergeWhenLoserIsOlder() {
 		Kernel.KernelDiskState snapshot = oldSnapshot().toBuilder()
 				.setPeople(0, ALICE_ROW.toBuilder().setXid(BOB))
-				.setPeople(1, BOB_ROW.toBuilder().setXid(ALICE).setCreatedAtMs(T0).setMergedIntoXid(BOB))
+				.setPeople(1, BOB_ROW.toBuilder().setXid(ALICE).setCreatedAtMs(T0 - 1).setMergedIntoXid(BOB))
 				.clearIdentityLinks()
 				.build();
 
 		assertThrows(IllegalStateException.class, () -> boot(snapshot));
+	}
+
+	@Test
+	void equalTimeLegacyMergePreservesRecordedSurvivor() throws Exception {
+		Kernel.Person survivor = ALICE_ROW.toBuilder().setXid(BOB).clearLinks().addLinks(ALICE_GOOGLE).build();
+		Kernel.Person loser = BOB_ROW.toBuilder().setXid(ALICE).setCreatedAtMs(T0)
+				.clearLinks().setMergedIntoXid(BOB).build();
+		Kernel.KernelDiskState snapshot = Kernel.KernelDiskState.newBuilder()
+				.addPeople(survivor).addPeople(loser).addIdentityLinks(index(ALICE_GOOGLE, BOB)).build();
+		PeopleMap people = boot(snapshot);
+		assertEquals(BOB, PeopleTables.person(people, ALICE).getMergedIntoXid());
+		assertEquals(BOB, PeopleTables.xidForLink(people, "google", "alice-g"));
+	}
+
+	@Test
+	void failedSurvivorWriteLeavesLoserLinkAvailable() throws Exception {
+		class FailingPeopleMap extends PeopleMap {
+			boolean fail;
+			int writes;
+			FailingPeopleMap() { super(new InMemoryManager()); }
+			@Override public void putPeople(String xid, Kernel.PersonEntry person) {
+				if (fail && ++writes == 2) throw new ProtoException(ProtoException.INTERNAL, "write failed");
+				super.putPeople(xid, person);
+			}
+		}
+		FailingPeopleMap people = new FailingPeopleMap();
+		KernelIdentityGraph graph = new KernelIdentityGraph(people, () -> { }, () -> false);
+		String first = graph.resolveOrCreate("google", "first").person().getXid();
+		String second = graph.resolveOrCreate("google", "second").person().getXid();
+		people.fail = true;
+		assertThrows(IdentityServiceImpl.StatusException.class, () -> graph.mergePeople(first, second, person -> true));
+		assertEquals(first, graph.xidForLink("google", "first"));
+		assertEquals(second, graph.xidForLink("google", "second"));
 	}
 
 	@Test

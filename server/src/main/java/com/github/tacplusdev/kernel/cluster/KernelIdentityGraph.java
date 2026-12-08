@@ -456,16 +456,17 @@ final class KernelIdentityGraph implements IdentityGraph {
 	 * at the person's creation stamp, as a first login writes it. Returns
 	 * whether it copied the person.
 	 */
-	boolean copyLegacyPerson(Kernel.Person legacy, List<Kernel.IdentityLink> links) throws StatusException {
+	boolean copyLegacyPerson(Kernel.Person legacy, List<Kernel.IdentityLink> links, int creationOrder) throws StatusException {
 		synchronized (lock) {
 			if (legacy.getXid().isEmpty() || !peopleMap.getPeople(legacy.getXid()).getXid().isEmpty()) {
 				return false;
 			}
-			flockClock.observe(Flock.Hlc.newBuilder().setWallMs(legacy.getCreatedAtMs()).build());
 			Flock.Hlc created = Flock.Hlc.newBuilder()
 					.setWallMs(legacy.getCreatedAtMs())
+					.setCounter(creationOrder)
 					.setNode(copyName())
 					.build();
+			flockClock.observe(created);
 			Kernel.PersonEntry.Builder person = FlockHelpers.flockNewPersonEntry(legacy.getXid(), created).toBuilder();
 			FlockHelpers.flockSetPersonEntryCreatedAtMs(person, legacy.getCreatedAtMs(), created);
 			FlockHelpers.flockSetPersonEntryDisabledAtMs(person, legacy.getDisabledAtMs(), created);

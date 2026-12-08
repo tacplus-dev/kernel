@@ -1600,6 +1600,10 @@ public class ClusterServer {
 						// The index is the old lookup: a link is the person's it binds it to
 						// (a merged person's links moved to its survivor).
 						String key = KernelIdentityGraph.linkKey(link.getIdpId(), link.getProviderSubject());
+						if (person.getDeletedAtMs() == 0 && person.getMergedIntoXid().isEmpty()
+								&& !person.getXid().equals(index.get(key))) {
+							throw new IllegalStateException("legacy live person has an inconsistent identity binding");
+						}
 						if (person.getXid().equals(index.get(key))) {
 							links.add(link);
 						}

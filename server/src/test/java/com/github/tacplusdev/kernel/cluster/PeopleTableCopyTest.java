@@ -194,19 +194,16 @@ class PeopleTableCopyTest {
 		assertEquals(current, people.getPeople(ALICE));
 	}
 
-	/** The index is the old lookup: a link a row lists that the index binds elsewhere is not the row's. */
+	/** A live link missing from the old lookup must not silently disappear. */
 	@Test
-	void onlyTheLinksTheIndexBindsToAPersonComeAcross() {
+	void migrationRejectsLiveLinkMissingFromIndex() {
 		Kernel.IdentityLink stale = link("apple", "moved-on", T0 + 1);
 		Kernel.KernelDiskState snapshot = Kernel.KernelDiskState.newBuilder()
 				.addPeople(ALICE_ROW.toBuilder().clearLinks().addLinks(ALICE_GOOGLE).addLinks(stale))
 				.addIdentityLinks(index(ALICE_GOOGLE, ALICE))
 				.build();
 
-		PeopleMap people = boot(snapshot);
-
-		assertEquals(List.of(ALICE_GOOGLE), PeopleTables.person(people, ALICE).getLinksList());
-		assertEquals("", PeopleTables.xidForLink(people, "apple", "moved-on"));
+		assertThrows(IllegalStateException.class, () -> boot(snapshot));
 	}
 
 	/**
@@ -228,12 +225,12 @@ class PeopleTableCopyTest {
 
 	@Test
 	void duplicateLiveLinkFailsClosedEvenAfterCachedLookup() throws Exception {
-		PeopleMap people = boot(Kernel.KernelDiskState.newBuilder().addPeople(ALICE_ROW)
+		PeopleMap people = boot(Kernel.KernelDiskState.newBuilder().addPeople(ALICE_ROW.toBuilder().clearLinks().addLinks(ALICE_GOOGLE))
 				.addIdentityLinks(index(ALICE_GOOGLE, ALICE)).build());
 		KernelIdentityGraph graph = new KernelIdentityGraph(people, () -> { }, () -> false);
 		assertEquals(ALICE, graph.xidForLink("google", "alice-g"));
 		PeopleMap other = boot(Kernel.KernelDiskState.newBuilder()
-				.addPeople(ALICE_ROW.toBuilder().setXid(BOB))
+				.addPeople(ALICE_ROW.toBuilder().setXid(BOB).clearLinks().addLinks(ALICE_GOOGLE))
 				.addIdentityLinks(index(ALICE_GOOGLE, BOB)).build());
 		people.putPeople(BOB, other.getPeople(BOB));
 		assertThrows(io.grpc.StatusRuntimeException.class, () -> graph.xidForLink("google", "alice-g"));

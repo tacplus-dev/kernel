@@ -124,6 +124,17 @@ class PeopleTableCopyTest {
 	}
 
 	@Test
+	void peopleMembershipLeadsWhenCreationTimesTie() {
+		Kernel.PersonEntry person = Kernel.PersonEntry.newBuilder().setXid(ALICE)
+				.addMemberships(Kernel.XidMembership.newBuilder().setTenantNamespace(ORG).setCreatedAtMs(T0))
+				.addMemberships(Kernel.XidMembership.newBuilder()
+						.setTenantNamespace(PeopleTenant.NAMESPACE).setCreatedAtMs(T0))
+				.build();
+		assertEquals(List.of(PeopleTenant.NAMESPACE, ORG), KernelIdentityGraph.view(person).getMembershipsList()
+				.stream().map(Kernel.PersonMembership::getTenantNamespace).toList());
+	}
+
+	@Test
 	void everyOldPersonIsInThePeopleTableAsTheGraphReadsThem() {
 		PeopleMap people = boot(oldSnapshot());
 

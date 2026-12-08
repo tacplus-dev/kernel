@@ -660,8 +660,10 @@ final class KernelIdentityGraph implements IdentityGraph {
 					.setProviderSubject(link.getProviderSubject())
 					.setCreatedAtMs(link.getCreatedAtMs()));
 		}
-		for (Kernel.XidMembership membership
-				: byCreation(entry.getMembershipsList(), Kernel.XidMembership::getCreatedAtMs)) {
+		List<Kernel.XidMembership> memberships = new ArrayList<>(entry.getMembershipsList());
+		memberships.sort(java.util.Comparator.comparingLong(Kernel.XidMembership::getCreatedAtMs)
+				.thenComparing(membership -> !membership.getTenantNamespace().equals(PeopleTenant.NAMESPACE)));
+		for (Kernel.XidMembership membership : memberships) {
 			person.addMemberships(Kernel.PersonMembership.newBuilder()
 					.setTenantNamespace(membership.getTenantNamespace())
 					.setCreatedAtMs(membership.getCreatedAtMs())

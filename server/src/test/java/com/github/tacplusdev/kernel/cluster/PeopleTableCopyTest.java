@@ -7,6 +7,7 @@ import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.key.KeyOuterClass;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
+import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -212,6 +213,31 @@ class PeopleTableCopyTest {
 		assertEquals(List.of("cred-1", "cred-bob"), PeopleTables.person(people, ALICE).getDevicesList().stream()
 				.map(Kernel.PersonalCredential::getCredentialId).sorted().toList());
 		assertEquals(ALICE, PeopleTables.person(people, BOB).getMergedIntoXid());
+	}
+
+	@Test
+	void migrationRefusesToReverseAnExistingMergeWhenCreationTimesTie() {
+		Kernel.KernelDiskState snapshot = oldSnapshot().toBuilder()
+				.setPeople(0, ALICE_ROW.toBuilder().setXid(BOB))
+				.setPeople(1, BOB_ROW.toBuilder().setXid(ALICE).setCreatedAtMs(T0).setMergedIntoXid(BOB))
+				.clearIdentityLinks()
+				.build();
+
+		assertThrows(IllegalStateException.class, () -> boot(snapshot));
+	}
+
+	@Test
+	void deviceOwnerFailsClosedWhenPeopleTableCannotBeRead() {
+		PeopleMap people = new PeopleMap(new InMemoryManager()) {
+			@Override
+			public Kernel.PeopleState proto() {
+				throw new ProtoException(ProtoException.INTERNAL, "people table unavailable");
+			}
+		};
+		KernelIdentityGraph graph = new KernelIdentityGraph(people, () -> { }, () -> false);
+		assertEquals(io.grpc.Status.Code.UNAVAILABLE,
+				assertThrows(io.grpc.StatusRuntimeException.class, () -> graph.deviceOwner("credential"))
+						.getStatus().getCode());
 	}
 
 	/**

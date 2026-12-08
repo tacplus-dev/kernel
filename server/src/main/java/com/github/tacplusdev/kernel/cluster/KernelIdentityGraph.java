@@ -396,7 +396,7 @@ final class KernelIdentityGraph implements IdentityGraph {
 				}
 			}
 		} catch (ProtoException e) {
-			logger.warn("people registry unavailable: {}", e.getMessage());
+			throw Status.UNAVAILABLE.withDescription("people table unavailable").withCause(e).asRuntimeException();
 		}
 		return Kernel.Person.getDefaultInstance();
 	}
@@ -537,9 +537,8 @@ final class KernelIdentityGraph implements IdentityGraph {
 				throw new StatusException(Status.INTERNAL, "the copy of a merge failed: " + e.getMessage());
 			}
 			if (!merged.survivor().getXid().equals(survivorXid)) {
-				// Both were made in the same millisecond: the generated merge breaks the
-				// tie by XID, and the table keeps its choice.
-				logger.warn("the copy of a merge: xid={} survives, not xid={}", merged.survivor().getXid(), survivorXid);
+				throw new StatusException(Status.FAILED_PRECONDITION,
+						"the copy would reverse the existing merge into " + survivorXid);
 			}
 			putMerged(merged.survivor().toBuilder(), merged.loser(), "the copy of a merge");
 			return true;

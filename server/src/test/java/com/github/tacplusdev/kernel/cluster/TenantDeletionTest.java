@@ -268,8 +268,8 @@ class TenantDeletionTest {
 				"ConfigState still names the deleted tenant: " + withoutTombstone.build());
 		assertFalse(principalMap.proto().toString().contains(ACME_NS),
 				"PrincipalState still names the deleted tenant: " + principalMap.proto());
-		assertFalse(PeopleTables.people(peopleMap).toString().contains(ACME_NS),
-				"a person still names the deleted tenant: " + PeopleTables.people(peopleMap));
+		assertFalse(peopleMap.proto().toString().contains(ACME_NS),
+				"PeopleState still names the deleted tenant: " + peopleMap.proto());
 		assertEquals(betaBefore, only(configMap.proto(), BETA_NS));
 
 		assertEquals(0, workloadMap.proto().getLocalitiesCount(), "the tenant's localities are deleted");

@@ -378,6 +378,7 @@ class TenantConfigConcurrentWriteTest {
 				tenantConfigs,
 				new WorkloadMap(new InMemoryManager()),
 				new PrincipalMap(new InMemoryManager()),
+				new com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap(new InMemoryManager()),
 				null,            // writeIdentitySnapshot
 				null,            // kubernetesTokenVerifier
 				null,            // kubernetesTokenAudience

@@ -111,6 +111,7 @@ class TraceHopTidTest {
                 configMap,
                 new WorkloadMap(new InMemoryManager()),
                 new PrincipalMap(new InMemoryManager()),
+                new com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap(new InMemoryManager()),
                 null, null, null, null);
         authorizer = new Authorizer(new LocalJwkSource(() -> verifyingKeys));
         Mint.registerMethodAuth(authorizer);

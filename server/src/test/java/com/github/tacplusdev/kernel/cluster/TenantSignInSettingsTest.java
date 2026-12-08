@@ -23,6 +23,7 @@ import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.model.types.vservices.userentitlements.Userentitlements;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Struct;
@@ -74,6 +75,7 @@ class TenantSignInSettingsTest {
 	private String opaNamespace = ORG_NAMESPACE;
 	private KeyRotator keyRotator;
 	private PrincipalMap principalMap;
+	private PeopleMap peopleMap;
 	private ConfigMap configMap;
 	private TenantRegistry registry;
 	private IdentityServiceImpl svc;
@@ -93,6 +95,7 @@ class TenantSignInSettingsTest {
 				.addAuthBrokerKinds(Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP)
 				.build());
 		principalMap = new PrincipalMap(new InMemoryManager());
+		peopleMap = new PeopleMap(new InMemoryManager());
 		configMap = new ConfigMap(new InMemoryManager());
 		registry = new TenantRegistry(configMap, () -> { });
 		registry.apply(Kernel.TenantRegistryEntry.newBuilder()
@@ -124,6 +127,7 @@ class TenantSignInSettingsTest {
 				configMap,
 				new WorkloadMap(new InMemoryManager()),
 				principalMap,
+				peopleMap,
 				null,            // writeIdentitySnapshot
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
@@ -169,8 +173,8 @@ class TenantSignInSettingsTest {
 		ProtoException ex = assertThrows(ProtoException.class, () -> login(GOOGLE_ISSUER, GOOGLE_SUB));
 
 		assertEquals(ProtoException.PERMISSION_DENIED, ex.getCode());
-		assertEquals(0, principalMap.proto().getPeopleCount(), "no person is created");
-		assertEquals(0, principalMap.proto().getIdentityLinksCount(), "and no link");
+		assertEquals(0, peopleMap.proto().getPeopleCount(), "no person is created");
+		assertEquals(0, PeopleTables.linkCount(peopleMap), "and no link");
 	}
 
 	@Test
@@ -190,7 +194,7 @@ class TenantSignInSettingsTest {
 
 		assertEquals(ProtoException.PERMISSION_DENIED, ex.getCode());
 		assertTrue(ex.getMessage().contains("PEOPLE_IDP_PROVIDER_GOOGLE"), ex.getMessage());
-		assertEquals(0, principalMap.proto().getPeopleCount(), "no person is created");
+		assertEquals(0, peopleMap.proto().getPeopleCount(), "no person is created");
 	}
 
 	@Test

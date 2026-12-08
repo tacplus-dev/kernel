@@ -113,6 +113,8 @@ class SessionCredentialTest {
 				null, null,
 				KERNEL_AUDIENCE,
 				null);
+		// kernel#70: these sign-ins are about something else; every tenant has settings.
+		svc.setTenantSettings(TestTenants.ANY_SIGN_IN);
 	}
 
 	// ------------------------------------------------------------------

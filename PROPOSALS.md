@@ -21,6 +21,23 @@ the looper then marks it `promoted` or `declined` here with the date.
   address the proxy vouches for (PROXY protocol or a forwarded header from a trusted hop), which kernel has no
   config for. `hazelcast.RateLimitConfig`'s comments still say "per peer per method"; they should say "per
   caller (authenticated identity, else address) per method" (a proto comment change, left to a proto change).
+- **Enforce the rest of a tenant's pushed sign-in settings** (2026-12-01, #70; the login flow is #26): kernel now
+  holds each tenant's `KernelTenantSettings`. It refuses a sign-in into a tenant with none, refuses a people provider
+  the settings do not offer, and applies the tenant's token lifetimes. It does not yet act on `signin.Tenant`'s
+  `idp` (a tenant-IdP login's `origin_iss` and, for a multi-tenant IdP, `origin_tid` against the authorized IdP),
+  `domains`, `join_mode` (ADMIN_APPROVAL for a first membership), `max_proof_age_seconds` or the merge and grace
+  durations. Those are #26's binding step, mappings, refuse rule and proof age. #26 should read them from
+  `IdentityServiceImpl`'s `tenantSettings` rather than add a second source.
+- **A tenant's sign-in settings across a kernel restart** (2026-12-01, #70): as the addendum decided, kernel holds
+  the pushed settings in memory only. After a restart, every sign-in into a tenant is refused until its Stratum
+  reconnects (0.5 s doubling to 30 s, jittered). Exchanges of an existing session are not sign-ins and keep
+  working, on the deployment's lifetimes until the settings arrive. If that window shows in practice, the fix is on
+  the publisher's side (reconnect on kernel's readiness), not a kernel-side cache.
+- **Stratum pushes the settings** (2026-12-01, #70, tacplus-dev/stratum#62): until a tenant's Stratum is on tacplus
+  2.8 with `(spec.record_store).config_push`, and something writes its `TenantSliceRecord` field 1 (Skipper, the
+  per-field config write of #35), no one can sign in to a tenant on a kernel with #70. No deployment runs kernel
+  from main yet. Before the next minor is deployed, the operator's render must give each tenant's Stratum its
+  settings, or the release notes must say tenant sign-in waits on it.
 - **The token audience from `Config`, and `Bootstrap` reads the fixed config path** (2026-12-01, #93; design in
   #93's comment; parent tacplus-dev/operator#17, whose approval it does not inherit): a new
   `Kernel.Config.k8s_token_audience` (default `schematic-kernel`) replaces the `KERNEL_K8S_TOKEN_AUDIENCE` that

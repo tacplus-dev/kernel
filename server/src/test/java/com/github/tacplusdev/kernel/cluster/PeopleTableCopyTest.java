@@ -294,6 +294,50 @@ class PeopleTableCopyTest {
 		assertEquals(second, graph.xidForLink("google", "second"));
 	}
 
+
+	private static class FailingPeopleMap extends PeopleMap {
+		boolean fail;
+		int writes;
+		FailingPeopleMap() { super(new InMemoryManager()); }
+		@Override public void putPeople(String xid, Kernel.PersonEntry person) {
+			if (fail && ++writes == 2) throw new ProtoException(ProtoException.INTERNAL, "write failed");
+			super.putPeople(xid, person);
+		}
+	}
+
+	@Test
+	void failedSecondMergeWriteKeepsEveryLoserIdentityResolvable() throws Exception {
+		FailingPeopleMap people = new FailingPeopleMap();
+		java.util.concurrent.atomic.AtomicLong time = new java.util.concurrent.atomic.AtomicLong(T0);
+		KernelIdentityGraph graph = new KernelIdentityGraph(people, () -> { }, () -> false, time::getAndIncrement);
+		String survivor = graph.resolveOrCreate("google", "first").person().getXid();
+		String loser = graph.resolveOrCreate("google", "second").person().getXid();
+		PeopleTables.write(people, loser, (entry, at) ->
+				com.github.tacplusdev.kernel.model.types.services.kernel.FlockHelpers.flockAddPersonEntryLinks(
+						entry, PeopleTables.link("apple", "second"), at));
+		people.fail = true;
+		assertThrows(IdentityServiceImpl.StatusException.class, () -> graph.mergePeople(survivor, loser, person -> true));
+		assertFalse(KernelIdentityGraph.marked(people.getPeople(loser)));
+		assertEquals(survivor, graph.resolveOrCreate("google", "first").person().getXid());
+		assertEquals(survivor, graph.resolveOrCreate("google", "second").person().getXid());
+		assertEquals(survivor, graph.resolveOrCreate("apple", "second").person().getXid());
+	}
+
+	@Test
+	void interruptedMergeCanBeRepeated() throws Exception {
+		FailingPeopleMap people = new FailingPeopleMap();
+		java.util.concurrent.atomic.AtomicLong time = new java.util.concurrent.atomic.AtomicLong(T0);
+		KernelIdentityGraph graph = new KernelIdentityGraph(people, () -> { }, () -> false, time::getAndIncrement);
+		String survivor = graph.resolveOrCreate("google", "first").person().getXid();
+		String loser = graph.resolveOrCreate("google", "second").person().getXid();
+		people.fail = true;
+		assertThrows(IdentityServiceImpl.StatusException.class, () -> graph.mergePeople(survivor, loser, person -> true));
+		people.fail = false;
+		assertEquals(survivor, graph.mergePeople(survivor, loser, person -> true).getXid());
+		assertEquals(survivor, graph.xidForLink("google", "second"));
+		assertEquals(survivor, graph.person(loser).getMergedIntoXid());
+	}
+
 	@Test
 	void deviceOwnerFailsClosedWhenPeopleTableCannotBeRead() {
 		PeopleMap people = new PeopleMap(new InMemoryManager()) {

@@ -227,7 +227,7 @@ final class KernelIdentityGraph implements IdentityGraph {
 			return hint;
 		}
 		// A miss, or a hint the table no longer bears out: read the table's live
-		// links afresh. Fails closed: a table that cannot be read binds no link.
+		// links afresh. An unavailable table is not evidence that a link is absent.
 		Map<String, String> live = new HashMap<>();
 		try {
 			for (Kernel.PersonEntry person : peopleMap.proto().getPeopleList()) {
@@ -239,8 +239,7 @@ final class KernelIdentityGraph implements IdentityGraph {
 				}
 			}
 		} catch (ProtoException e) {
-			logger.warn("people table unavailable: {}", e.getMessage());
-			return "";
+			throw Status.UNAVAILABLE.withDescription("people table unavailable").withCause(e).asRuntimeException();
 		}
 		linkIndex.keySet().retainAll(live.keySet());
 		linkIndex.putAll(live);

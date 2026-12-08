@@ -169,6 +169,19 @@ class PeopleTableCopyTest {
 		assertEquals(4, PeopleTables.person(people, ALICE).getGeneration());
 	}
 
+	@Test
+	void olderTableSnapshotDoesNotOverwriteLivePerson() throws Exception {
+		PeopleMap people = boot(oldSnapshot());
+		Kernel.PersonEntry older = people.getPeople(ALICE);
+		KernelIdentityGraph graph = new KernelIdentityGraph(people, () -> { }, () -> false);
+		graph.bumpGeneration(ALICE);
+		Kernel.PersonEntry current = people.getPeople(ALICE);
+
+		ClusterServer.restorePeople(Kernel.KernelDiskState.newBuilder().addPersonEntries(older).build(), people);
+
+		assertEquals(current, people.getPeople(ALICE));
+	}
+
 	/** The index is the old lookup: a link a row lists that the index binds elsewhere is not the row's. */
 	@Test
 	void onlyTheLinksTheIndexBindsToAPersonComeAcross() {

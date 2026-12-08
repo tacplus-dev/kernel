@@ -1574,7 +1574,7 @@ public class ClusterServer {
 		}
 		try {
 			for (Kernel.PersonEntry person : snapshot.getPersonEntriesList()) {
-				peopleState.putPeople(Objects.requireNonNull(person.getXid(), "person_entries.xid"), person);
+				peopleState.putIfAbsentPeople(Objects.requireNonNull(person.getXid(), "person_entries.xid"), person);
 			}
 			int copied = 0;
 			int merges = 0;

@@ -75,3 +75,4 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 
 - 2026-12-09: FencedLock's Raft traffic rides kernel's authenticated member port, in code (kernel#42, tacplus#1222): `(spec.member_port)` on FencedLock, `Config.member_listener` (default 0.0.0.0:5003), a kernel-owned Ratis RpcType over the generated MemberPort's byte sessions (ratis-proto's Netty envelope, length-delimited; exceptions by name, never Java-serialized), ratis-grpc dropped, `ratis_listener` retired (nothing listens on it); the operator admits the member port next.
 - 2026-12-09: CVE-2026-136270 (glibc, fixed in Debian trixie-security, not yet in a distroless build) accepted until 2026-12-16 on the distroless base digest 2b69a4e2 alone (unreachable: no setuid/setgid program in the base); move the FROM to the rebuilt base and drop it.
+- 2026-12-09: the glibc CVE-2026-136270 exception's decided_by names Jody's approval (tacplus#1169).

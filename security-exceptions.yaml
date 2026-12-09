@@ -27,9 +27,8 @@
 # build 2b69a4e2 (gcr.io/distroless/java25-debian13:latest still names that build on 2026-12-09). Debian fixed it in
 # trixie-security 2.41-12+deb13u6 (DSA-6693-1) the same day; distroless has not rebuilt, and the base has no package
 # manager to upgrade from. Not reachable: AT_SECURE applies only to setuid/setgid programs, and the base's 2541
-# entries hold none (listed from its arm64 layers, 2026-12-09); kernel runs as nonroot 65532. Applied by the project
-# looper under Jody's standing rule of 2026-11-20 (a short, scoped exception for a blocking finding with no fixed
-# release of the thing shipped and no reachable path; he can reverse it), scoped to that base digest alone, so it
+# entries hold none (listed from its arm64 layers, 2026-12-09); kernel runs as nonroot 65532. Proposed by the project
+# looper, approved by Jody for the shipped image (2026-12-09, tacplus-dev/tacplus#1169), scoped to that base digest alone, so it
 # matches nothing once the Dockerfile's digest moves to the rebuilt base: move it then and drop the entry.
 exceptions:
   - id: CVE-2026-54512
@@ -71,5 +70,5 @@ exceptions:
   - id: CVE-2026-136270
     where: "image gcr.io/distroless/java25-debian13@sha256:2b69a4e2c905ec18cdf267f4b3821ac9feaf737dae588a190f918079b380e434**"
     reason: "glibc 2.41-12+deb13u5 in the distroless base build 2b69a4e2: fixed in Debian trixie-security 2.41-12+deb13u6 (DSA-6693-1), not yet in a distroless build; unreachable: the base holds no setuid/setgid program, kernel runs as nonroot."
-    decided_by: "the project looper under jodydadescott's standing rule of 2026-11-20 (2026-12-09; Jody can reverse it)"
+    decided_by: "jodydadescott (2026-12-09, tacplus-dev/tacplus#1169: the hub's 22:52Z comment, \"Approve, deploy\"; proposed by the project looper)"
     expires: 2026-12-16

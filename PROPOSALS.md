@@ -5,6 +5,21 @@ the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
 - **<title>** (<date>, <issue/run link>): <what and why>
+- **The operator admits `member_listener`, not `ratis_listener`** (2026-12-09, #42): kernel's Raft now rides the
+  member port on `Config.member_listener` (kernel.proto field 46, default `0.0.0.0:5003`); nothing listens on
+  `ratis_listener` (field 37, 5002) any more. The operator's `kernelRaftNetworkPolicy` (pkg/helm/generator.go,
+  `KernelRaftPort`) default-denies kernel: it must drop 5002 from its kernel-pods-only ports (Hazelcast's 5001 stays
+  there until kernel#47) and admit the member port from every source, as gRPC is (the token is the door), and the
+  chart must expose the container port; its pinned generated Go must carry field 46 to read or set it. Until the
+  operator and kernel move together, a kernel on this change behind the old NetworkPolicy cannot form its Raft
+  group. tacplus-dev/operator, then the fleet's pins.
+- **Hazelcast's member traffic onto the same member port** (2026-12-09, #42; kernel#47; roadmap
+  `items/fenced-lock-consensus.md`, "Still open"): Hazelcast's members still talk on `hazelcast_listener` (5001)
+  with their own transport. The same pattern applies: Hazelcast's `NodeContext`/`Server` swap, its bytes on
+  `MemberPort` byte sessions in code (the port `cluster.KernelMemberPort` already builds), then `hazelcast_listener`
+  retired the way `ratis_listener` was.
+- **Remove `ratis_listener` from kernel.proto** (2026-12-09, #42): retired, kept only so older readers parse it;
+  remove (reserve 37) once the operator no longer sets or reads it.
 - **A rejoining pod's snapshot can still roll back the tenants map** (2026-12-06, #115): `rehydrateFromSnapshot` now
   restores a tenant config only where the live cluster holds none, but it still puts each snapshot `Tenant` row
   (status, constraints) and project config over the live one, and re-adds a tenant config the cluster deleted while

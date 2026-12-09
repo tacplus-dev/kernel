@@ -4,12 +4,20 @@ package com.github.tacplusdev.kernel.fencedlock;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.github.tacplusdev.kernel.model.chassis.memberport.MemberPort;
+import com.github.tacplusdev.kernel.model.types.services.kernel.Helpers;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.ConnectException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -20,11 +28,13 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import org.apache.ratis.RaftConfigKeys;
 import org.apache.ratis.protocol.RaftGroup;
 import org.apache.ratis.protocol.RaftPeer;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.util.NetUtils;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -34,10 +44,19 @@ import org.junit.jupiter.api.io.TempDir;
  * group on loopback — not a stub. Every assertion here is about what the
  * replicated state machine actually decided after the operation was committed
  * to the Raft log.
+ *
+ * <p>The peers talk over kernel's member-port transport (kernel#42): each has
+ * its own generated {@link MemberPort} on 127.0.0.1, a serving certificate the
+ * test CA issued for {@code spiffe://test.local/system/services/kernel}, and
+ * {@code member:kernel} tokens signed by the one test key every port's JWKS
+ * lookup serves ({@link MemberPortFixture}).
  */
 class RatisFencedLockTest {
 
 	private static final int PEERS = 3;
+
+	/** Member tokens' lifetime here: production's MEMBER_TOKEN_MAX_TTL_SECONDS. */
+	private static final long TOKEN_TTL_SECONDS = 300;
 
 	/**
 	 * How long startPeers waits for a cold group to commit its first write: well
@@ -53,9 +72,13 @@ class RatisFencedLockTest {
 
 	private RaftGroup group;
 	private RatisFencedLock lock;
+	private MemberPortFixture fleet;
+	/** The member tokens' lifetime of the peers startPeers brings up. */
+	private long tokenTtlSeconds = TOKEN_TTL_SECONDS;
 
 	@BeforeEach
 	void startCluster() throws Exception {
+		fleet = new MemberPortFixture();
 		final List<RaftPeer> peers = new ArrayList<>(PEERS);
 		for (int i = 0; i < PEERS; i++) {
 			int port = NetUtils.getFreePort();
@@ -69,7 +92,8 @@ class RatisFencedLockTest {
 	private void startPeers() throws Exception {
 		for (RaftPeer peer : group.getPeers()) {
 			File storage = storageRoot.resolve(peer.getId().toString().replace(':', '-')).toFile();
-			nodes.add(RatisFencedLock.start(RaftPeerId.valueOf(peer.getId().toString()), group, storage));
+			nodes.add(RatisFencedLock.start(RaftPeerId.valueOf(peer.getId().toString()), group, storage,
+					fleet.kernelPort(tokenTtlSeconds), memberAddress(peer)));
 		}
 		// Any peer's client routes to the leader; use the first.
 		lock = nodes.get(0);
@@ -104,6 +128,12 @@ class RatisFencedLockTest {
 	@AfterEach
 	void stopCluster() {
 		stopPeers();
+		fleet.close();
+	}
+
+	/** memberAddress is where a peer's member port listens: its address in the group. */
+	private static InetSocketAddress memberAddress(RaftPeer peer) {
+		return NetUtils.createSocketAddr(peer.getAddress());
 	}
 
 	private void stopPeers() {
@@ -315,5 +345,218 @@ class RatisFencedLockTest {
 		try (java.util.stream.Stream<Path> walk = java.nio.file.Files.walk(storageRoot)) {
 			return walk.filter(p -> p.getFileName().toString().startsWith("snapshot.")).toList();
 		}
+	}
+
+	// ---- The member-port transport (kernel#42) ----
+
+	/** The peer that leads the group now. */
+	private RatisFencedLock leader() throws Exception {
+		final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(LEADER_DEADLINE_SECONDS);
+		while (System.nanoTime() < deadline) {
+			for (RatisFencedLock node : nodes) {
+				if (node.isLeader()) {
+					return node;
+				}
+			}
+			Thread.sleep(50);
+		}
+		throw new AssertionError("no leader within " + LEADER_DEADLINE_SECONDS + " s");
+	}
+
+	/**
+	 * The issue's first test: over the member port the group grants, elects a
+	 * new leader and grants again when the leader goes away, and fences the
+	 * holder whose token a later grant superseded.
+	 */
+	@Test
+	void overTheMemberPortItGrantsReGrantsOnLeaderLossAndFencesAStaleHolder() throws Exception {
+		Kernel.FencedLockAcquireResponse held = acquire("workspace/failover", "holder-1");
+		assertTrue(held.getGranted(), "the group grants over the member port");
+
+		RatisFencedLock gone = leader();
+		gone.close();
+		nodes.remove(gone);
+		lock = nodes.get(0);
+
+		// The hold was committed, so it survives the leader: a contender is refused
+		// by whichever peer the remaining two elect.
+		assertFalse(acquireOnceElected("workspace/failover", "holder-2").getGranted(),
+				"a hold committed before the leader went away must survive it");
+		assertTrue(release("workspace/failover", "holder-1", held.getFencingToken()).getOk(),
+				"the holder releases through the new leader");
+		Kernel.FencedLockAcquireResponse regranted = acquire("workspace/failover", "holder-2");
+		assertTrue(regranted.getGranted(), "the new leader re-grants the released key");
+		assertTrue(regranted.getFencingToken() > held.getFencingToken(),
+				"the re-grant's token (" + regranted.getFencingToken() + ") exceeds the old one ("
+						+ held.getFencingToken() + ")");
+
+		assertFalse(release("workspace/failover", "holder-1", held.getFencingToken()).getOk(),
+				"the stale holder's old token must not release the re-granted lock");
+		assertFalse(acquire("workspace/failover", "holder-3").getGranted(),
+				"the re-granted hold stands after the stale release");
+	}
+
+	/** acquireOnceElected retries an acquire until the remaining peers have a leader. */
+	private Kernel.FencedLockAcquireResponse acquireOnceElected(String key, String holder) throws Exception {
+		final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(LEADER_DEADLINE_SECONDS);
+		IOException last = null;
+		while (System.nanoTime() < deadline) {
+			try {
+				return acquire(key, holder);
+			} catch (IOException e) {
+				last = e;
+			}
+		}
+		throw new AssertionError("the remaining peers elected no leader within " + LEADER_DEADLINE_SECONDS + " s", last);
+	}
+
+	/**
+	 * The issue's second test: a member port without a valid member:kernel token
+	 * (another audience, a key kernel never published, another service's
+	 * identity, an expired token) opens no session to a peer, and the group is
+	 * untouched: it still serves locks, and its peers are the three it had.
+	 */
+	@Test
+	void aPeerWithoutAValidMemberTokenIsRefusedAndTheGroupIsUntouched() throws Exception {
+		final InetSocketAddress member = memberAddress(group.getPeers().iterator().next());
+		final var serving = fleet.servingChain(MemberPortFixture.KERNEL_ID);
+		final List<MemberPort.TokenSource> refused = List.of(
+				fleet.tokens(MemberPortFixture.KERNEL_ID, MemberPort.audienceFor("stratum"), 300, false),
+				fleet.tokens(MemberPortFixture.KERNEL_ID, MemberPortFixture.KERNEL_AUDIENCE, 300, true),
+				fleet.tokens("spiffe://test.local/system/services/stratum", MemberPortFixture.KERNEL_AUDIENCE, 300, false),
+				fleet.tokens(MemberPortFixture.KERNEL_ID, MemberPortFixture.KERNEL_AUDIENCE, -60, false));
+		final int servedBefore = sessionsServed();
+		for (MemberPort.TokenSource minter : refused) {
+			try (MemberPort stranger = fleet.port(serving, minter)) {
+				assertThrows(IOException.class, () -> stranger.open(member),
+						"a member port without a valid member:kernel token must open no session");
+			}
+		}
+		assertEquals(servedBefore, sessionsServed(), "no refused session reached a Raft server");
+
+		Kernel.FencedLockAcquireResponse after = acquire("workspace/after-refusals", "holder-1");
+		assertTrue(after.getGranted(), "the group still serves locks");
+		for (RatisFencedLock node : nodes) {
+			final var peers = node.server().getDivision(RatisFencedLock.GROUP_ID).getGroup().getPeers();
+			assertEquals(PEERS, peers.size(), "the group's peers are the three it started with");
+			for (RaftPeer p : peers) {
+				assertTrue(group.getPeer(p.getId()) != null, "a peer the group never had: " + p);
+			}
+		}
+	}
+
+	/**
+	 * A kernel whose certificate does not chain to the fleet bundle is not
+	 * dialled into: the opener refuses the receiver, whatever its token.
+	 */
+	@Test
+	void aMemberWhoseCertificateIsNotTheFleetsIsRefused() throws Exception {
+		final int port = NetUtils.getFreePort();
+		try (MemberPort impostor = fleet.port(fleet.servingChainFromAnotherCa(MemberPortFixture.KERNEL_ID),
+				fleet.kernelTokens(300))) {
+			impostor.listen(new InetSocketAddress("127.0.0.1", port), MemberPort.ByteSession::close);
+			assertThrows(IOException.class, () -> nodes.get(0).memberPort().open(
+					new InetSocketAddress("127.0.0.1", port)),
+					"a receiver whose certificate the fleet CA did not issue must not be admitted");
+		}
+	}
+
+	/**
+	 * The issue's third test, at runtime: the transport is the member port's and
+	 * nothing listens on the retired ratis_listener port. Kernel's default
+	 * ratis_listener (5002) is checked free before the group starts (skipped
+	 * when something else on this machine holds it) and refused after.
+	 */
+	@Test
+	void nothingListensOnTheRetiredRatisPort() throws Exception {
+		final int ratisPort = Helpers.configDefaults(Kernel.Config.getDefaultInstance()).build().getRatisListener().getPort();
+		stopPeers();
+		Assumptions.assumeFalse(accepts(ratisPort), "port " + ratisPort + " is in use on this machine already");
+		startPeers();
+		assertFalse(accepts(ratisPort), "nothing may listen on the retired ratis_listener port " + ratisPort);
+		for (RatisFencedLock node : nodes) {
+			assertTrue(node.server().getFactory().getRpcType() instanceof MemberPortRpcType,
+					"the running server's transport is the member port's, not " + node.server().getFactory().getRpcType());
+		}
+	}
+
+	private static boolean accepts(int port) {
+		try (Socket s = new Socket()) {
+			s.connect(new InetSocketAddress("127.0.0.1", port), 1000);
+			return true;
+		} catch (ConnectException e) {
+			return false;
+		} catch (IOException e) {
+			return false;
+		}
+	}
+
+	/**
+	 * The issue's third test, at the source: RatisFencedLock configures the
+	 * member-port RpcType and references neither Ratis's gRPC transport
+	 * (SupportedRpcType.GRPC, GrpcConfigKeys) nor its Netty one, which are not
+	 * even on the classpath any more.
+	 */
+	@Test
+	void theTransportIsTheMemberPortsAndRatisGrpcIsGone() throws Exception {
+		assertTrue(RaftConfigKeys.Rpc.type(RatisFencedLock.properties(storageRoot.toFile()), s -> {})
+				instanceof MemberPortRpcType, "RaftConfigKeys.Rpc.type must be kernel's MemberPortRpcType");
+		final String constantPool;
+		try (InputStream in = RatisFencedLock.class.getResourceAsStream("RatisFencedLock.class")) {
+			constantPool = new String(in.readAllBytes(), StandardCharsets.ISO_8859_1);
+		}
+		for (String banned : List.of("org/apache/ratis/rpc/SupportedRpcType", "org/apache/ratis/grpc/",
+				"GrpcConfigKeys", "org/apache/ratis/netty/")) {
+			assertFalse(constantPool.contains(banned), "RatisFencedLock references " + banned);
+		}
+		assertThrows(ClassNotFoundException.class, () -> Class.forName("org.apache.ratis.grpc.GrpcFactory"),
+				"ratis-grpc must not be on the classpath: nothing uses it since #42");
+	}
+
+	/**
+	 * Raft sees no reset across token rotations: with member tokens living 4 s,
+	 * a lock loop of 10 s crosses at least two rotations of every session, and
+	 * every operation succeeds with no session opened after the warm-up (a
+	 * rotation that dropped a session would make Ratis open a new one).
+	 */
+	@Test
+	void bytesCrossTokenRotationsWithoutARaftReset() throws Exception {
+		stopPeers();
+		tokenTtlSeconds = 4;
+		startPeers();
+		// Warm-up: every peer's sessions (votes, appends, the client's) are open.
+		for (int i = 0; i < 20; i++) {
+			Kernel.FencedLockAcquireResponse r = acquire("workspace/warm", "holder-1");
+			assertTrue(r.getGranted());
+			assertTrue(release("workspace/warm", "holder-1", r.getFencingToken()).getOk());
+		}
+		final int mintsBefore = fleet.mints.get();
+		final int servedBefore = sessionsServed();
+		final long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+		long last = 0;
+		int ops = 0;
+		while (System.nanoTime() < end) {
+			Kernel.FencedLockAcquireResponse r = acquire("workspace/rotating", "holder-1");
+			assertTrue(r.getGranted(), "an acquire failed mid-rotation");
+			assertTrue(r.getFencingToken() > last, "tokens stay monotonic across rotations");
+			last = r.getFencingToken();
+			assertTrue(release("workspace/rotating", "holder-1", r.getFencingToken()).getOk(),
+					"a release failed mid-rotation");
+			ops++;
+			Thread.sleep(20);
+		}
+		assertTrue(ops > 20, "the loop ran: " + ops + " operations");
+		assertTrue(fleet.mints.get() > mintsBefore, "the member ports rotated onto new tokens");
+		assertEquals(servedBefore, sessionsServed(),
+				"no Raft session was opened during the rotations: Raft saw no reset");
+	}
+
+	/** Sessions every running peer's Raft server has been handed, in total. */
+	private int sessionsServed() throws Exception {
+		int n = 0;
+		for (RatisFencedLock node : nodes) {
+			n += ((MemberPortServerRpc) node.server().getServerRpc()).sessionsServed();
+		}
+		return n;
 	}
 }

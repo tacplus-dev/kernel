@@ -39,6 +39,10 @@
 		<hazelcast.version>5.7.0</hazelcast.version>
 		<!-- Javalin 7 is on Jetty 12: no fixed Jetty 11 is published (#16). -->
 		<javalin.version>7.2.4</javalin.version>
+		<!-- Pinned exactly: kernel's Raft transport (fencedlock.MemberPortRpcType, #42) is
+		     written against Ratis 3.3.1's RPC SPI (RpcType/ServerFactory/ClientFactory,
+		     RaftServerRpcWithProxy, PeerProxyMap, ratis-proto's Netty.proto envelope), so a
+		     Ratis upgrade is a reviewed change: docs/fenced-lock-transport.md. -->
 		<ratis.version>3.3.1</ratis.version>
 		<!-- ratis-thirdparty shades its own Netty, which neither mvn dependency:tree nor an
 		     io.netty pin can see. Ratis 3.3.1 is built on 1.1.0 (Netty 4.1.136.Final, still
@@ -150,7 +154,8 @@
 				<version>${hazelcast.version}</version>
 			</dependency>
 			<!-- Apache Ratis — kernel is the ONE service that embeds Raft, for
-			     the FencedLock primitive every other service calls over s2s. -->
+			     the FencedLock primitive every other service calls over s2s. No
+			     ratis-grpc or ratis-netty: Raft rides kernel's member port (#42). -->
 			<dependency>
 				<groupId>org.apache.ratis</groupId>
 				<artifactId>ratis-server</artifactId>
@@ -159,11 +164,6 @@
 			<dependency>
 				<groupId>org.apache.ratis</groupId>
 				<artifactId>ratis-client</artifactId>
-				<version>${ratis.version}</version>
-			</dependency>
-			<dependency>
-				<groupId>org.apache.ratis</groupId>
-				<artifactId>ratis-grpc</artifactId>
 				<version>${ratis.version}</version>
 			</dependency>
 			<dependency>

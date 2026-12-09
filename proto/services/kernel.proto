@@ -260,12 +260,12 @@ message Config {
   // today.
   repeated Grant grants = 36 [(spec.assert_max_size) = 4096];
 
-  // ratis_listener is the bind address for the embedded Apache Ratis peer
-  // group that backs the FencedLock service. Kernel is the only service in the
-  // fleet that runs Ratis. Peers are derived from `members` above (same hosts,
-  // this port) so lock membership tracks cluster membership and there is no
-  // second topology to keep in sync. Default port 5002 — the next one after
-  // hazelcast_listener's 5001.
+  // ratis_listener is RETIRED: nothing listens on it since kernel#42. It was
+  // the bind address of the embedded Apache Ratis peer's own unauthenticated
+  // gRPC transport; the FencedLock Raft traffic now rides the member port
+  // (member_listener, below). The field stays only so older readers (the
+  // operator's generated Go, pinned separately) still parse a Config that
+  // carries it; its removal is a later tacplus-side change. Kernel ignores it.
   host.Host ratis_listener = 37 [(spec.default_host) = {host: "0.0.0.0", port: 5002}];
 
   // people_idp_credentials are the OAuth client credentials for the RESERVED
@@ -343,6 +343,18 @@ message Config {
   // platform's, and a requester does not watch its own trace. Set, it is
   // exactly what it lists.
   TraceRoles trace_roles = 45;
+
+  // member_listener is the bind address of this kernel's member port
+  // (kernel#42, tacplus#1222): the authenticated gRPC listener (server TLS with
+  // kernel's own certificate, `tls` above, plus a kernel-signed
+  // `member:kernel` token, never mTLS) that carries the FencedLock Raft
+  // traffic between kernel instances, in code, with no loopback. It is the
+  // address the other kernels dial: Raft peers are derived from `members`
+  // above (same hosts, this port) so lock membership tracks cluster membership
+  // and there is no second topology to keep in sync. Default port 5003. It
+  // must be reachable from every kernel pod; the token, not the network, is
+  // the door. See docs/fenced-lock-transport.md.
+  host.Host member_listener = 46 [(spec.default_host) = {host: "0.0.0.0", port: 5003}];
 }
 
 // TraceRoles says who holds the trace roles. A role is held by a service, by
@@ -1097,6 +1109,12 @@ message AuthorizeTraceWatchResponse {
 // it.
 service FencedLock {
   option (spec.service_s2s) = {};
+  // The FencedLock's Raft traffic between kernel instances rides kernel's
+  // member port (kernel#42): Config.member_listener. Kernel, the certificate
+  // authority, declares it without auto_tls (tacplus#1222), so its generated
+  // ServiceManager owns no member port and kernel's bootstrap (ClusterServer)
+  // constructs the generated MemberPort itself.
+  option (spec.member_port) = {};
 
   // Acquire attempts to take the lock named by key on behalf of holder_id.
   // Non-blocking: a key already held by a DIFFERENT holder returns

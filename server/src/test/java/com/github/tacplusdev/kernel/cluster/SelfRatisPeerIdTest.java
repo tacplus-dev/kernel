@@ -25,27 +25,27 @@ class SelfRatisPeerIdTest {
 
 	@Test
 	void statefulSetPodIsItsMemberWhileDnsStillNamesTheReplacedPod() {
-		assertEquals("kernel-1.kernel:5002",
-				ClusterServer.selfRatisPeerId(STATEFULSET_MEMBERS, 5002, "kernel-1").toString());
+		assertEquals("kernel-1.kernel:5003",
+				ClusterServer.selfRatisPeerId(STATEFULSET_MEMBERS, 5003, "kernel-1").toString());
 	}
 
 	@Test
 	void hostnameMatchesWholeFirstLabelOnly() {
-		assertEquals("kernel-1.kernel:5002",
-				ClusterServer.selfRatisPeerId(members("kernel-10.kernel", "kernel-1.kernel"), 5002, "kernel-1")
+		assertEquals("kernel-1.kernel:5003",
+				ClusterServer.selfRatisPeerId(members("kernel-10.kernel", "kernel-1.kernel"), 5003, "kernel-1")
 						.toString());
 	}
 
 	@Test
 	void withoutAHostnameMatchALocalAddressStillIdentifiesTheNode() {
-		assertEquals("127.0.0.1:5002",
-				ClusterServer.selfRatisPeerId(members("192.0.2.10", "127.0.0.1"), 5002, "").toString());
+		assertEquals("127.0.0.1:5003",
+				ClusterServer.selfRatisPeerId(members("192.0.2.10", "127.0.0.1"), 5003, "").toString());
 	}
 
 	@Test
 	void noMatchingNameOrAddressStillRefusesToStart() {
 		assertThrows(IllegalStateException.class,
-				() -> ClusterServer.selfRatisPeerId(members("192.0.2.10", "192.0.2.11"), 5002, "kernel-1"));
+				() -> ClusterServer.selfRatisPeerId(members("192.0.2.10", "192.0.2.11"), 5003, "kernel-1"));
 	}
 
 	private static List<HostOuterClass.Host> members(String... hosts) {

@@ -172,6 +172,21 @@ requester=<…> trace=<fingerprint> exp=<…>` (`audit: trace watch refused: …
 `audit: trace token: …` for an issue). A trace is named by its fingerprint, the first 16 hex characters of the
 SHA-256 of its id: whoever holds the id can match the record, and no log line carries the id or the token.
 
+## FencedLock's Raft traffic
+
+Kernel's FencedLock Raft group talks only over kernel's member port, `Config.member_listener` (default 5003):
+server TLS with kernel's certificate plus a kernel-signed `member:kernel` token, attached to Ratis in code, with
+no loopback (#42). `ratis_listener` (5002) is retired: nothing listens on it. See
+[docs/fenced-lock-transport.md](docs/fenced-lock-transport.md).
+
+| Port (default) | Config field | Carries |
+|---|---|---|
+| 5000 | `listener` | gRPC (TLS, bearer tokens) |
+| 5001 | `hazelcast_listener` | Hazelcast members (kernel#47 moves it onto the member port) |
+| 5003 | `member_listener` | the member port: FencedLock's Raft |
+| 5002 | `ratis_listener` | retired since #42: nothing listens |
+| 8444 | `health_probe_port` | plaintext health probe |
+
 ## Releasing
 
 Releases are tags `vMAJOR.MINOR.PATCH` on main (on a `release/MAJOR.MINOR` branch for a patch to an older

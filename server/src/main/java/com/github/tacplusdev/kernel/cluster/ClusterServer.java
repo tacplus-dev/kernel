@@ -1102,26 +1102,33 @@ public class ClusterServer {
 
 			// FencedLock — kernel is the ONE service that embeds Ratis; every other
 			// service calls this s2s surface instead of running its own Raft group.
-			// Peers are the configured cluster members on ratis_listener's port, so
+			// Peers are the configured cluster members on member_listener's port, so
 			// lock membership tracks cluster membership rather than a second topology.
-			int ratisPort = cfg.getRatisListener().getPort();
-			var ratisGroup = RaftGroup.valueOf(RatisFencedLock.GROUP_ID, ratisPeers(members, ratisPort));
+			// Raft's bytes cross the network only on kernel's member port (#42):
+			// server TLS with Config.tls plus a member:kernel token, never the old
+			// unauthenticated ratis_listener, which nothing binds any more.
+			var memberListener = cfg.getMemberListener();
+			int memberPort = memberListener.getPort();
+			var ratisGroup = RaftGroup.valueOf(RatisFencedLock.GROUP_ID, ratisPeers(members, memberPort));
 			// The Raft log, under kernel's on-disk directory (Config.disk_dir).
 			// Raft-log durability is what makes a fence token monotonic; it is not the
 			// generic state durability kernel does not do.
 			var ratisStorage = new java.io.File(cfg.getDiskDir(), "fencedlock");
 			try {
+				var kernelMemberPort = KernelMemberPort.create(cfg, spiffeTrustDomain,
+						KernelMemberPort.tokenSource(keyRotator, tokenIssuer, () -> spiffeTrustDomain), keysByKid);
 				this.fencedLock = RatisFencedLock.start(
-						selfRatisPeerId(members, ratisPort, hostname), ratisGroup, ratisStorage);
-			} catch (java.io.IOException e) {
-				throw new IllegalStateException("failed to start the FencedLock Ratis peer", e);
+						selfRatisPeerId(members, memberPort, hostname), ratisGroup, ratisStorage,
+						kernelMemberPort, new java.net.InetSocketAddress(memberListener.getHost(), memberPort));
+			} catch (Exception e) {
+				throw new IllegalStateException("failed to start the FencedLock Ratis peer on the member port", e);
 			}
 			var fencedLockWrapper = new FencedLock(new FencedLockServiceImpl(fencedLock), kernelAuthorizer);
 			fencedLockWrapper.setInstanceId(instanceName);
 			fencedLockWrapper.setTracePublisher(tracePublisher::publish);
 			serverBuilder.addService(fencedLockWrapper);
-			logger.info("FencedLockService registered on gRPC server (ratisPort={}, peers={})",
-					ratisPort, ratisGroup.getPeers().size());
+			logger.info("FencedLockService registered on gRPC server (member port={}, peers={})",
+					memberPort, ratisGroup.getPeers().size());
 		}
 
 		this.grpcServer = serverBuilder.build();
@@ -1190,7 +1197,7 @@ public class ClusterServer {
 
 	/**
 	 * ratisPeers maps the configured cluster members onto Raft peers on the
-	 * FencedLock port. The peer id IS the "host:port" string, so every kernel
+	 * member port (member_listener's port). The peer id IS the "host:port" string, so every kernel
 	 * instance derives the same ids from the same config without a second
 	 * identity to keep in sync.
 	 */
@@ -1874,8 +1881,18 @@ public class ClusterServer {
 
 	private static String mintSelfToken(KeyRotator keyRotator, String tokenIssuer,
 			String audience, Supplier<String> trustDomainReader) throws Exception {
+		return mintSelfToken(keyRotator, tokenIssuer, audience, trustDomainReader, 3600); // 1 hour
+	}
+
+	/**
+	 * mintSelfToken mints kernel's own service token for {@code audience},
+	 * living {@code ttlSeconds}: kernel IS the issuer, so it signs in process
+	 * with its active ED25519 key rather than asking itself over RPC.
+	 */
+	static String mintSelfToken(KeyRotator keyRotator, String tokenIssuer,
+			String audience, Supplier<String> trustDomainReader, long ttlSeconds) throws Exception {
 		long now = java.time.Instant.now().getEpochSecond();
-		long exp = now + 3600; // 1 hour
+		long exp = now + ttlSeconds;
 		com.github.tacplusdev.kernel.model.chassis.key.ImmutableKey signingKey =
 				keyRotator.reserve(KeyRotator.SigAlg.ED25519, exp);
 		if (signingKey == null) {

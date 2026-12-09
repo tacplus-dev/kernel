@@ -88,7 +88,7 @@
 			<groupId>com.hazelcast</groupId>
 			<artifactId>hazelcast</artifactId>
 		</dependency>
-		<!-- Apache Ratis (FencedLock) -->
+		<!-- Apache Ratis (FencedLock); its transport is kernel's member port (#42) -->
 		<dependency>
 			<groupId>org.apache.ratis</groupId>
 			<artifactId>ratis-server</artifactId>
@@ -96,10 +96,6 @@
 		<dependency>
 			<groupId>org.apache.ratis</groupId>
 			<artifactId>ratis-client</artifactId>
-		</dependency>
-		<dependency>
-			<groupId>org.apache.ratis</groupId>
-			<artifactId>ratis-grpc</artifactId>
 		</dependency>
 		<dependency>
 			<groupId>org.apache.ratis</groupId>

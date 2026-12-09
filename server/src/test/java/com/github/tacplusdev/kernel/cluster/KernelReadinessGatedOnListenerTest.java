@@ -92,6 +92,11 @@ class KernelReadinessGatedOnListenerTest {
 				.addMembers(host(0))
 				.setHazelcastListener(host(HazelcastTestMembers.freePort()))
 				.setRatisListener(host(HazelcastTestMembers.freePort()))
+				// The FencedLock's member port (#42): its own free port, and the
+				// trust bundle it verifies peers against (it refuses to start
+				// without one, as a production kernel's always carries).
+				.setMemberListener(host(HazelcastTestMembers.freePort()))
+				.addTrustedCas(chain.getChain(0))
 				.setHealthProbePort(healthPort)
 				.setDiskDir(disk.resolve("kernel").toString())
 				.setConfigOverridePath(disk.resolve("override.json").toString())

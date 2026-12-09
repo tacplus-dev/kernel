@@ -7,11 +7,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.github.tacplusdev.kernel.fencedlock.MemberPortFixture;
 import com.github.tacplusdev.kernel.fencedlock.RatisFencedLock;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 
+import java.net.InetSocketAddress;
 import java.nio.file.Path;
 
 import org.apache.ratis.protocol.RaftGroup;
@@ -26,7 +28,8 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * Drives the s2s handler kernel actually registers, against a real single-peer
  * Ratis group — the same path a calling service reaches over gRPC, minus the
- * transport. Multi-peer replication is covered by
+ * transport. The peer's Raft traffic rides its member port (kernel#42), as in
+ * production. Multi-peer replication is covered by
  * {@code RatisFencedLockTest}; what this pins is that the handler returns the
  * state machine's answer unaltered (including the two "no" answers that are
  * ordinary replies rather than errors), and that the holder it records and
@@ -47,19 +50,23 @@ class FencedLockServiceImplTest {
 
 	private RatisFencedLock lock;
 	private FencedLockServiceImpl service;
+	private MemberPortFixture fleet;
 
 	@BeforeEach
 	void start() throws Exception {
 		int port = NetUtils.getFreePort();
 		RaftPeer peer = RatisFencedLock.peer("127.0.0.1:" + port, "127.0.0.1", port);
 		RaftGroup group = RaftGroup.valueOf(RatisFencedLock.GROUP_ID, peer);
-		lock = RatisFencedLock.start(RaftPeerId.valueOf(peer.getId().toString()), group, storage.toFile());
+		fleet = new MemberPortFixture();
+		lock = RatisFencedLock.start(RaftPeerId.valueOf(peer.getId().toString()), group, storage.toFile(),
+				fleet.kernelPort(300), new InetSocketAddress("127.0.0.1", port));
 		service = new FencedLockServiceImpl(lock);
 	}
 
 	@AfterEach
 	void stop() throws Exception {
 		lock.close();
+		fleet.close();
 	}
 
 	private Kernel.FencedLockAcquireResponse acquire(Caller caller, String key, String statedHolder) throws Exception {

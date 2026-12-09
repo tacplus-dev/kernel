@@ -4298,7 +4298,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 * service, a workload below one say, has no member-port audience. A bare
 	 * name is a /system delegate's label ({@link #findDelegateBySubject}).
 	 */
-	private static void assertOwnMemberAudience(String subject, String aud) throws StatusException {
+	static void assertOwnMemberAudience(String subject, String aud) throws StatusException {
 		String label = subject;
 		if (SpiffeIds.isSpiffeUri(subject)) {
 			try {

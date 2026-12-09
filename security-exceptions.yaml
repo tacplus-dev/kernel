@@ -22,7 +22,15 @@
 # HEALTHCHECK and probes the launcher (HEALTH_PORT=8444) instead, and the distroless base has no shell to run a
 # HEALTHCHECK CMD. Decided on #67 (Jody, 2026-11-17), until 2027-05-17. The base image's unfixed Debian
 # advisories of the same report get no exception (same decision): they are non-blocking by policy, and clear when
-# the Dockerfile's digest moves to a base rebuilt on the fixed packages.
+# the Dockerfile's digest moves to a base rebuilt on the fixed packages.#
+# CVE-2026-136270 (glibc 2.41-12+deb13u5, HIGH: OUTPUT_CHARSET passed to AT_SECURE programs) in the distroless base
+# build 2b69a4e2 (gcr.io/distroless/java25-debian13:latest still names that build on 2026-12-09). Debian fixed it in
+# trixie-security 2.41-12+deb13u6 (DSA-6693-1) the same day; distroless has not rebuilt, and the base has no package
+# manager to upgrade from. Not reachable: AT_SECURE applies only to setuid/setgid programs, and the base's 2541
+# entries hold none (listed from its arm64 layers, 2026-12-09); kernel runs as nonroot 65532. Applied by the project
+# looper under Jody's standing rule of 2026-11-20 (a short, scoped exception for a blocking finding with no fixed
+# release of the thing shipped and no reachable path; he can reverse it), scoped to that base digest alone, so it
+# matches nothing once the Dockerfile's digest moves to the rebuilt base: move it then and drop the entry.
 exceptions:
   - id: CVE-2026-54512
     reason: "jackson-databind 2.21.2 and 3.1.2 shaded in Hazelcast 5.7.0: no class calls either shaded databind (decisions/2026-11-04-hazelcast-shaded-jackson.md). No Hazelcast release with a fixed copy yet; #59 tracks the bump."
@@ -60,3 +68,8 @@ exceptions:
     reason: "No HEALTHCHECK in the Dockerfile: kernel runs under Kubernetes, which ignores Docker's HEALTHCHECK and probes the launcher's HEALTH_PORT (8444), and the distroless base has no shell for a HEALTHCHECK CMD."
     decided_by: "jodydadescott (tacplus-dev/kernel#67, 2026-11-17)"
     expires: 2027-05-17
+  - id: CVE-2026-136270
+    where: "image gcr.io/distroless/java25-debian13@sha256:2b69a4e2c905ec18cdf267f4b3821ac9feaf737dae588a190f918079b380e434*"
+    reason: "glibc 2.41-12+deb13u5 in the distroless base build 2b69a4e2: fixed in Debian trixie-security 2.41-12+deb13u6 (DSA-6693-1), not yet in a distroless build; unreachable: the base holds no setuid/setgid program, kernel runs as nonroot."
+    decided_by: "the project looper under jodydadescott's standing rule of 2026-11-20 (2026-12-09; Jody can reverse it)"
+    expires: 2026-12-16

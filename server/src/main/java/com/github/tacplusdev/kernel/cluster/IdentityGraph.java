@@ -53,8 +53,9 @@ interface IdentityGraph {
 	/**
 	 * A deleted tenant's memberships (kernel#19): removed from every person who
 	 * holds one, at or below {@code tenantNamespace}, tombstoned people
-	 * included. The people stay; a person exists outside every tenant. Returns
-	 * how many people held one.
+	 * included, with the tenants' company mappings and pairwise identifiers
+	 * (kernel#26). The people stay; a person exists outside every tenant.
+	 * Returns how many people held one.
 	 */
 	int removeTenantMemberships(String tenantNamespace) throws IdentityServiceImpl.StatusException;
 
@@ -72,6 +73,41 @@ interface IdentityGraph {
 	 */
 	Kernel.Person mergePeople(String survivorXid, String loserXid, Predicate<Kernel.Person> mayAbsorb)
 			throws IdentityServiceImpl.StatusException;
+
+	/**
+	 * A company tenant's mapping of {@code subject} (kernel#26), disabled or
+	 * not, or the default (empty) instance when the tenant has none.
+	 */
+	Kernel.CompanyMapping companyMapping(String tenantNamespace, String subject);
+
+	/** The pairwise identifier's row, or the default (empty) instance when there is none. */
+	Kernel.PairwiseIdRow pairwiseId(String pairwiseId);
+
+	/** What {@link #bindCompanySubject} bound: the person, the mapping, and whether the person began here. */
+	record BoundCompany(Kernel.Person person, Kernel.CompanyMapping mapping, boolean created) {
+	}
+
+	/**
+	 * The binding step's write (kernel#26), the only one that sets what a
+	 * company mapping points at: {@code subject} in {@code tenantNamespace}
+	 * is bound to the person the personal link resolves to, created with that
+	 * link when it has none, or, with no personal link, to a new person with
+	 * none (a company-born XID). Without {@code mayCreatePerson} (a re-bind)
+	 * the personal link must resolve to a person kernel holds already, and
+	 * nothing is made (FAILED_PRECONDITION). The tenant's pairwise identifier for the
+	 * person is made on its first mapping there, and the membership with it.
+	 * All of it under one lock, so concurrent first sign-ins are serialized: a
+	 * subject the tenant has mapped already is refused (ALREADY_EXISTS) and
+	 * nothing is written, unless {@code mayReplace}, evaluated on the mapping
+	 * as stored at the moment of the write, allows a re-bind of one that fails
+	 * closed.
+	 */
+	BoundCompany bindCompanySubject(String tenantNamespace, String subject,
+			@javax.annotation.Nullable String personalIdpId,
+			@javax.annotation.Nullable String personalSubject,
+			boolean mayCreatePerson,
+			Predicate<Kernel.CompanyMapping> mayReplace) throws IdentityServiceImpl.StatusException;
+
 
 	/** Unlink: removes one link from the person; the next login with it starts a new person. */
 	Kernel.Person removeLink(String xid, String idpId, String providerSubject) throws IdentityServiceImpl.StatusException;

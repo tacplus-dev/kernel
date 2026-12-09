@@ -1612,7 +1612,8 @@ public class ClusterServer {
 	static void restorePeople(
 			Kernel.KernelDiskState snapshot,
 			com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap principalState) {
-		if (snapshot == null || (snapshot.getPeopleCount() == 0 && snapshot.getIdentityLinksCount() == 0)) {
+		if (snapshot == null || (snapshot.getPeopleCount() == 0 && snapshot.getIdentityLinksCount() == 0
+				&& snapshot.getCompanyMappingsCount() == 0 && snapshot.getPairwiseIdsCount() == 0)) {
 			return;
 		}
 		try {
@@ -1624,8 +1625,18 @@ public class ClusterServer {
 				principalState.putIdentityLinks(
 						Objects.requireNonNull(link.getLinkKey(), "identity_links.link_key"), link);
 			}
-			logger.info("Restored {} person row(s) and {} identity link(s) from the disk snapshot",
-					snapshot.getPeopleCount(), snapshot.getIdentityLinksCount());
+			for (Kernel.CompanyMapping mapping : snapshot.getCompanyMappingsList()) {
+				principalState.putCompanyMappings(
+						Objects.requireNonNull(mapping.getMappingKey(), "company_mappings.mapping_key"), mapping);
+			}
+			for (Kernel.PairwiseIdRow row : snapshot.getPairwiseIdsList()) {
+				principalState.putPairwiseIds(
+						Objects.requireNonNull(row.getPairwiseId(), "pairwise_ids.pairwise_id"), row);
+			}
+			logger.info("Restored {} person row(s), {} identity link(s), {} company mapping(s) and {} "
+					+ "pairwise identifier(s) from the disk snapshot",
+					snapshot.getPeopleCount(), snapshot.getIdentityLinksCount(),
+					snapshot.getCompanyMappingsCount(), snapshot.getPairwiseIdsCount());
 		} catch (Exception e) {
 			logger.error("Failed to restore people from the disk snapshot — refusing to start with "
 					+ "a partial restore: {}", e.getMessage(), e);

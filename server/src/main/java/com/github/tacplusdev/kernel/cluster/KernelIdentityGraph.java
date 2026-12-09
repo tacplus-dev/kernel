@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
+import javax.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -196,12 +197,34 @@ final class KernelIdentityGraph implements IdentityGraph {
 			} catch (ProtoException e) {
 				throw new StatusException(Status.INTERNAL, "principal registry unavailable");
 			}
-			if (updated.isEmpty()) {
+			List<String> mappings = new ArrayList<>();
+			List<String> pairwise = new ArrayList<>();
+			try {
+				for (Kernel.CompanyMapping mapping : principalMap.proto().getCompanyMappingsList()) {
+					if (TenantIds.isWithin(mapping.getTenantNamespace(), tenantNamespace)) {
+						mappings.add(mapping.getMappingKey());
+					}
+				}
+				for (Kernel.PairwiseIdRow row : principalMap.proto().getPairwiseIdsList()) {
+					if (TenantIds.isWithin(row.getTenantNamespace(), tenantNamespace)) {
+						pairwise.add(row.getPairwiseId());
+					}
+				}
+			} catch (ProtoException e) {
+				throw new StatusException(Status.INTERNAL, "principal registry unavailable");
+			}
+			if (updated.isEmpty() && mappings.isEmpty() && pairwise.isEmpty()) {
 				return 0;
 			}
 			write(() -> {
 				for (Kernel.Person person : updated) {
 					principalMap.putPeople(person.getXid(), person);
+				}
+				for (String key : mappings) {
+					principalMap.deleteCompanyMappings(key);
+				}
+				for (String id : pairwise) {
+					principalMap.deletePairwiseIds(id);
 				}
 			}, "membership removal");
 			logger.info("Removed the memberships of deleted tenant {} from {} person(s)",
@@ -264,13 +287,142 @@ final class KernelIdentityGraph implements IdentityGraph {
 					principalMap.putIdentityLinks(key, Kernel.IdentityLinkRow.newBuilder()
 							.setLinkKey(key).setXid(survivorXid).build());
 				}
-				principalMap.putPeople(loserXid,
-						loser.toBuilder().clearDevices().setMergedIntoXid(survivorXid).build());
+				principalMap.putPeople(loserXid, loser.toBuilder().clearDevices()
+						.setMergedIntoXid(survivorXid).setMergedAtMs(clock.getAsLong()).build());
 			}, "merge");
 			logger.info("MergePeople: xid={} absorbed into xid={} ({} link(s) moved)",
 					loserXid, survivorXid, loser.getLinksCount());
 			return result;
 		}
+	}
+
+	/** The company mapping key: {@code <tenant_namespace>|<subject>}. */
+	static String mappingKey(String tenantNamespace, String subject) {
+		return tenantNamespace + LINK_KEY_SEPARATOR + subject;
+	}
+
+	@Override
+	public Kernel.CompanyMapping companyMapping(String tenantNamespace, String subject) {
+		return principalMap.getCompanyMappings(mappingKey(tenantNamespace, subject));
+	}
+
+	@Override
+	public Kernel.PairwiseIdRow pairwiseId(String pairwiseId) {
+		return principalMap.getPairwiseIds(pairwiseId);
+	}
+
+	@Override
+	public BoundCompany bindCompanySubject(String tenantNamespace, String subject,
+			@Nullable String personalIdpId, @Nullable String personalSubject,
+			boolean mayCreatePerson, Predicate<Kernel.CompanyMapping> mayReplace) throws StatusException {
+		synchronized (lock) {
+			String key = mappingKey(tenantNamespace, subject);
+			Kernel.CompanyMapping existing = principalMap.getCompanyMappings(key);
+			if (!existing.getMappingKey().isEmpty() && !mayReplace.test(existing)) {
+				// Bound already, by a sign-in that got here first, or disabled by
+				// the tenant: a subject is never re-pointed and never reused. Only
+				// a re-bind of a mapping that fails closed replaces it.
+				throw new StatusException(Status.ALREADY_EXISTS,
+						"this account is already bound in " + tenantNamespace + ": sign in again");
+			}
+			boolean linked = personalIdpId != null && personalSubject != null;
+			if (!mayCreatePerson && (!linked || xidForLink(personalIdpId, personalSubject).isEmpty())) {
+				throw new StatusException(Status.FAILED_PRECONDITION,
+						"re-linking needs a personal account that already has an account here: "
+								+ "it never makes a new one");
+			}
+			Kernel.Person person;
+			boolean created;
+			if (linked) {
+				Resolved resolved = resolveOrCreate(personalIdpId, personalSubject);
+				person = resolved.person();
+				created = resolved.created();
+			} else {
+				person = createUnlinkedPerson();
+				created = true;
+			}
+			String xid = person.getXid();
+			String pairwiseId = pairwiseIdOf(tenantNamespace, xid);
+			boolean newPairwise = pairwiseId == null;
+			if (newPairwise) {
+				pairwiseId = newIdentifier();
+				while (!principalMap.getPairwiseIds(pairwiseId).getPairwiseId().isEmpty()
+						|| !principalMap.getPeople(pairwiseId).getXid().isEmpty()) {
+					pairwiseId = newIdentifier();
+				}
+			}
+			long nowMs = clock.getAsLong();
+			Kernel.CompanyMapping mapping = Kernel.CompanyMapping.newBuilder()
+					.setMappingKey(key)
+					.setTenantNamespace(tenantNamespace)
+					.setSubject(subject)
+					.setPairwiseId(pairwiseId)
+					.setFirstSeenMs(nowMs)
+					.build();
+			String id = pairwiseId;
+			write(() -> {
+				if (newPairwise) {
+					principalMap.putPairwiseIds(id, Kernel.PairwiseIdRow.newBuilder()
+							.setPairwiseId(id).setTenantNamespace(tenantNamespace).setXid(xid).build());
+				}
+				principalMap.putCompanyMappings(key, mapping);
+			}, "company mapping");
+			person = addMembership(xid, tenantNamespace);
+			logger.info("Bound a subject of {} to xid={} (new person: {}, personal link: {})",
+					tenantNamespace, xid, created, personalIdpId != null);
+			return new BoundCompany(person, mapping, created);
+		}
+	}
+
+	/** The tenant's pairwise identifier for the person, or null before its first mapping there. */
+	@Nullable
+	private String pairwiseIdOf(String tenantNamespace, String xid) throws StatusException {
+		try {
+			for (Kernel.PairwiseIdRow row : principalMap.proto().getPairwiseIdsList()) {
+				if (row.getTenantNamespace().equals(tenantNamespace) && row.getXid().equals(xid)) {
+					return row.getPairwiseId();
+				}
+			}
+		} catch (ProtoException e) {
+			throw new StatusException(Status.INTERNAL, "principal registry unavailable");
+		}
+		return null;
+	}
+
+	/**
+	 * A new person with no link and the {@code people} membership: the
+	 * company-born XID of a binding that linked no personal account. It never
+	 * gains a personal link; a personal account joins it only by a proven merge.
+	 */
+	private Kernel.Person createUnlinkedPerson() throws StatusException {
+		if (signupsPaused.getAsBoolean()) {
+			throw new StatusException(Status.PERMISSION_DENIED, "sign-ups are paused: no new person is created");
+		}
+		try {
+			if (principalMap.proto().getPeopleCount() >= MAX_PEOPLE) {
+				throw new StatusException(Status.RESOURCE_EXHAUSTED, "people registry is full");
+			}
+		} catch (ProtoException e) {
+			throw new StatusException(Status.INTERNAL, "principal registry unavailable");
+		}
+		String candidate = newXid();
+		while (!principalMap.getPeople(candidate).getXid().isEmpty()
+				|| !principalMap.getPairwiseIds(candidate).getPairwiseId().isEmpty()) {
+			candidate = newXid();
+		}
+		String xid = candidate;
+		long nowMs = clock.getAsLong();
+		Kernel.Person person = Kernel.Person.newBuilder()
+				.setXid(xid)
+				.setCreatedAtMs(nowMs)
+				.setLastSignedInAtMs(nowMs)
+				.addMemberships(Kernel.PersonMembership.newBuilder()
+						.setTenantNamespace(PeopleTenant.NAMESPACE)
+						.setCreatedAtMs(nowMs))
+				.build();
+		write(() -> principalMap.putPeople(xid, person), "person");
+		logger.info("Created person with no personal link: xid={}", xid);
+		return person;
 	}
 
 	@Override
@@ -489,6 +641,14 @@ final class KernelIdentityGraph implements IdentityGraph {
 	 * cluster or IdP and survives every change to all three.
 	 */
 	private static String newXid() {
+		return newIdentifier();
+	}
+
+	/**
+	 * 128 random bits as lower-case hex: an XID, or a tenant's pairwise
+	 * identifier, which is shaped as one so a token's user reveals neither.
+	 */
+	private static String newIdentifier() {
 		byte[] bytes = new byte[16];
 		XID_RANDOM.nextBytes(bytes);
 		return HexFormat.of().formatHex(bytes);

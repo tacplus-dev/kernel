@@ -208,6 +208,8 @@ public final class IdentitySnapshot {
                 // migration (kernel#4).
                 b.addAllPeople(principals.getPeopleList());
                 b.addAllIdentityLinks(principals.getIdentityLinksList());
+                b.addAllCompanyMappings(principals.getCompanyMappingsList());
+                b.addAllPairwiseIds(principals.getPairwiseIdsList());
             }
             if (tenantRegistryReader != null) {
                 b.addAllTenantRegistry(tenantRegistryReader.get());

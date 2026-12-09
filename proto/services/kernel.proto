@@ -695,6 +695,26 @@ service Mint {
     option (spec.rpc) = {principal: RPC_PRINCIPAL_SERVICE, auth_services: ["*"]};
   }
 
+  // MintBoundSignIn — the binding step's last part (kernel#26; roadmap
+  // decisions/login-flow-panel-2026-10-29/SYNTHESIS.md, point 1): a first
+  // company sign-in binds the company's subject to a person only here.
+  //
+  // The legs come first, through MintUserToken: the company leg (a sign-in
+  // through the tenant's authorized IdP, `signin_tenant` set) whose subject the
+  // tenant has no mapping for opens the binding under its
+  // `signin_transaction_id` and mints nothing; the personal leg
+  // (`signin_leg: "binding"`, the same transaction id, a fresh sign-in at a
+  // personal account) records the person and mints nothing. This call then
+  // names both identities, for the confirmation screen, and with `confirm`
+  // writes the mapping and mints the session.
+  //
+  // The caller is the broker that brokered both legs: an AUTH_BROKER_KIND_IDP
+  // delegate, the same one, checked in the handler as MintUserToken checks it.
+  rpc MintBoundSignIn(MintBoundSignInRequest)
+      returns (MintBoundSignInResponse) {
+    option (spec.rpc) = {principal: RPC_PRINCIPAL_SERVICE, auth_services: ["*"]};
+  }
+
   // --------------------------------------------------------------------------
   // PKI + workload identity — kernel is the cluster's signing authority for
   // X.509 certificates / workload identities as well as JWT tokens. Cert
@@ -981,6 +1001,40 @@ message MergePeopleRequest {
 message MergePeopleResponse {
   // credential is the surviving person's, carrying both credentials' proofs.
   token.Token credential = 1;
+}
+
+message MintBoundSignInRequest {
+  // transaction_id is the binding's: the `signin_transaction_id` both legs
+  // carried, bound to the browser by the broker.
+  string transaction_id = 1 [
+    (spec.assert_required) = true, (spec.assert_min_size) = 32, (spec.assert_max_size) = 128];
+  // confirm is the person's yes to binding the two identities the response
+  // names. Without it the call only names them and writes nothing.
+  bool confirm = 2;
+  // skip_personal binds the company subject to a new person with no personal
+  // link: the person chose not to link a personal account. A personal leg the
+  // transaction recorded is then ignored.
+  bool skip_personal = 3;
+  // offline_access and exp are MintUserToken's, for the session this mints.
+  bool offline_access = 4;
+  int64 exp = 5 [(spec.assert_ge) = 0];
+  string trace_id = 200;
+}
+
+message MintBoundSignInResponse {
+  // The two identities being bound, for the confirmation screen: the tenant
+  // and its IdP's account, and the personal account (empty before its leg, or
+  // when skipped). The emails are the IdPs' own claims, for display only.
+  string tenant_namespace = 1 [(spec.assert_max_size) = 512];
+  string company_email = 2 [(spec.assert_max_size) = 512];
+  string personal_idp_id = 3 [(spec.assert_max_size) = 128];
+  string personal_email = 4 [(spec.assert_max_size) = 512];
+  // personal_has_account says the personal account already belongs to a
+  // person, whom the company subject is bound to; otherwise a new one is made.
+  bool personal_has_account = 5;
+  // tokens is the session, set only when `confirm` bound the two: the
+  // credential and the tenant's first access token.
+  tokenrequest.TokenMintResponse tokens = 6;
 }
 
 message MergeCredentialsRequest {
@@ -1766,7 +1820,80 @@ message Person {
   // (Config.xid_ageing_period_seconds) reads it; 0 is not recorded yet, and the
   // ageing sweep starts the clock at that sweep rather than ageing the person.
   int64 last_signed_in_at_ms = 12 [(spec.assert_ge) = 0];
+  // merged_at_ms is when merged_into_xid was set. A company mapping that
+  // resolves to this person follows the redirect for
+  // IdentityServiceImpl.MERGE_REDIRECT_MS after it, and fails closed after
+  // that (kernel#26, Jody's answer C).
+  int64 merged_at_ms = 13 [(spec.assert_ge) = 0];
 }
+
+// CompanyMapping is one company tenant's subject bound to a person (kernel#26;
+// roadmap decisions/login-flow-panel-2026-10-29/SYNTHESIS.md, points 2 and 7,
+// and Jody's answer A). Only kernel writes it, and only as the result of the
+// binding step (Mint.MintBoundSignIn); a tenant never sets or changes
+// what it points at. It points at the tenant's pairwise identifier for the
+// person, never at the XID: PairwiseIdRow resolves that, in kernel alone.
+message CompanyMapping {
+  // mapping_key is "<tenant_namespace>|<subject>" (KernelIdentityGraph.mappingKey).
+  // An index key, not a secret: the tenant and its IdP's subject.
+  string mapping_key = 1 [
+    (spec.indexed) = true, (spec.assert_required) = true,
+    (spec.assert_min_size) = 1, (spec.assert_max_size) = 1024, (spec.not_sensitive) = true];
+  // tenant_namespace is the canonical /tenants/<name> of the company tenant.
+  string tenant_namespace = 2 [(spec.assert_required) = true, (spec.assert_max_size) = 512];
+  // subject is the tenant's IdP's subject for the person, as oauth relays it
+  // (`origin_sub`, the tenant's subject_claim). Never an email.
+  string subject = 3 [(spec.assert_required) = true, (spec.assert_max_size) = 256];
+  // pairwise_id is the tenant's identifier for the person (PairwiseIdRow).
+  string pairwise_id = 4 [(spec.assert_required) = true, (spec.assert_max_size) = 128];
+  // first_seen_ms is when the binding step wrote the mapping (point 7).
+  int64 first_seen_ms = 5 [(spec.assert_ge) = 0];
+  // disabled_at_ms marks a mapping disabled: it signs nobody in, and is never
+  // reused for another person.
+  int64 disabled_at_ms = 6 [(spec.assert_ge) = 0];
+}
+
+// PairwiseIdRow is a company tenant's identifier for one person: random, as
+// an XID is, one per (tenant, XID), and resolved to the XID only by kernel. A
+// company tenant's tokens carry it as the user (`/users/<pairwise_id>`); the
+// people tenant's carry the XID. Two tenants holding the same person hold two
+// identifiers that correlate nothing (Jody's answer A).
+message PairwiseIdRow {
+  string pairwise_id = 1 [
+    (spec.indexed) = true, (spec.assert_required) = true,
+    (spec.assert_min_size) = 1, (spec.assert_max_size) = 128];
+  string tenant_namespace = 2 [(spec.assert_required) = true, (spec.assert_max_size) = 512];
+  string xid = 3 [(spec.assert_required) = true, (spec.assert_max_size) = 128];
+}
+
+// SignInBinding is one binding step in progress (Mint.MintBoundSignIn):
+// the company leg that opened it and, once it has run, the personal leg. It
+// lives for minutes and is not persisted: one lost to a restart fails closed,
+// and the person signs in again.
+message SignInBinding {
+  // transaction_id is the legs' shared `signin_transaction_id`.
+  string transaction_id = 1 [
+    (spec.indexed) = true, (spec.assert_required) = true,
+    (spec.assert_min_size) = 1, (spec.assert_max_size) = 128];
+  // broker is the SPIFFE subject of the broker that opened it; only it may
+  // run the personal leg and complete it.
+  string broker = 2 [(spec.assert_max_size) = 1024];
+  string tenant_namespace = 3 [(spec.assert_max_size) = 512];
+  string company_subject = 4 [(spec.assert_max_size) = 256];
+  // company_claims are the company leg's verified claims: its proof's.
+  google.protobuf.Struct company_claims = 5;
+  int64 created_at_ms = 6 [(spec.assert_ge) = 0];
+  int64 expires_at_ms = 7 [(spec.assert_ge) = 0];
+  // The personal leg, once it has run: its link and its verified claims.
+  string personal_idp_id = 8 [(spec.assert_max_size) = 128];
+  string personal_subject = 9 [(spec.assert_max_size) = 256];
+  google.protobuf.Struct personal_claims = 10;
+  // rebind marks a binding opened by a company mapping that failed closed
+  // (its person is no longer known): it completes only with a personal leg,
+  // never by making a new person.
+  bool rebind = 11;
+}
+
 
 // ============================================================================
 // Principal State (people, device credentials, links)
@@ -1885,6 +2012,26 @@ message PrincipalState {
   // message's own comment for why losing one is harmless and losing a link is
   // not.
   repeated PendingApproval pending_approvals = 4 [
+    (spec.assert_max_size) = 65536
+  ];
+
+  // company_mappings are the company tenants' subjects bound to people, keyed
+  // by CompanyMapping.mapping_key; pairwise_ids resolve what they point at,
+  // keyed by PairwiseIdRow.pairwise_id (kernel#26). Kernel writes both, only
+  // through the binding step, and a tenant's go with the tenant.
+  repeated CompanyMapping company_mappings = 6 [
+    (spec.persistence) = true,
+    (spec.assert_max_size) = 65536
+  ];
+  repeated PairwiseIdRow pairwise_ids = 7 [
+    (spec.persistence) = true,
+    (spec.assert_max_size) = 65536
+  ];
+
+  // signin_bindings are the binding steps in progress, keyed by
+  // SignInBinding.transaction_id. Ephemeral like pending_approvals, and for
+  // the same reason: losing one fails closed.
+  repeated SignInBinding signin_bindings = 8 [
     (spec.assert_max_size) = 65536
   ];
 }
@@ -2613,6 +2760,12 @@ message KernelDiskState {
   // (TenantRegistryEntry), one entry per tid, so a restarted kernel derives
   // its tenants' delegates at once, before its Watch of the registry connects.
   repeated TenantRegistryEntry tenant_registry = 15 [(spec.assert_max_size) = 4096];
+
+  // company_mappings and pairwise_ids are PrincipalState's (kernel#26).
+  // Carried with people, and for the same reason: without them a company
+  // sign-in finds no person, and fails closed to re-binding.
+  repeated CompanyMapping company_mappings = 16 [(spec.assert_max_size) = 65536];
+  repeated PairwiseIdRow pairwise_ids = 17 [(spec.assert_max_size) = 65536];
 }
 
 // ============================================================================

@@ -53,6 +53,23 @@ the looper then marks it `promoted` or `declined` here with the date.
   per-field config write of #35), no one can sign in to a tenant on a kernel with #70. No deployment runs kernel
   from main yet. Before the next minor is deployed, the operator's render must give each tenant's Stratum its
   settings, or the release notes must say tenant sign-in waits on it.
+- **Retire the claim-matcher route into a company tenant once oauth's `signin_tenant` is live** (2026-12-02, #26):
+  a people-provider login that OPA's claim matchers route into an org still records a personal link and mints the
+  org's token as the XID (`mintPersonToken`). Under the accepted sign-in design a company account is never a personal
+  link (Jody's answer D) and a company tenant's tokens carry its pairwise identifier (answer A), so that route should
+  go, or refuse a company-classified account, when the account-model switch (tacplus `signin.proto`, through #85)
+  says the personal/company split is on. Not done in #26's first part, because it changes what working deployments
+  (seatrials' Google sign-in) do before oauth's half ships.
+- **A company token's user is not a person for `PersonalIdentity`** (2026-12-02, #26): a company tenant's access
+  token carries `/users/<pairwise_id>`, so `CreatePendingApproval` and `GetLinkedAccounts`, which read the caller's
+  sub as an XID, do not resolve it to the person. A person proposes an approval with their people-tenant token. Whether a company token
+  should resolve its pairwise identifier there is a design question for the approvals record.
+- **A company access token's `parent_jti` is the session's, shared across tenants** (2026-12-09, #26): every access
+  token a session credential mints carries `parent_jti` = the credential's `jti`. A credential holding two company
+  tenants' proofs (MergeCredentials joins them) hands both tenants tokens with the same `parent_jti`, which they could
+  compare to correlate one person, against Jody's answer A. kernel reads `parent_jti` for revocation lineage, so it is
+  not dropped here. Proposed: a per-tenant parent reference for company tokens (a kernel-side lookup to the credential),
+  or refusing to merge credentials whose proofs vouch two company tenants.
 - **The token audience from `Config`, and `Bootstrap` reads the fixed config path** (2026-12-01, #93; design in
   #93's comment; parent tacplus-dev/operator#17, whose approval it does not inherit): a new
   `Kernel.Config.k8s_token_audience` (default `schematic-kernel`) replaces the `KERNEL_K8S_TOKEN_AUDIENCE` that

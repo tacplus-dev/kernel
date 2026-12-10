@@ -511,6 +511,23 @@ message TrustedCa {
   repeated x509.X509Cert trusted_cas = 1 [(spec.assert_max_size) = 16];
 }
 
+// DeploymentConfigRead is the Admiral's troubleshooting read of kernel's runtime config (kernel#71).
+service DeploymentConfigRead {
+  option (spec.service_s2s) = {};
+  rpc GetSanitizedConfig(GetSanitizedConfigRequest) returns (SanitizedConfig) {
+    option (spec.rpc) = {principal: RPC_PRINCIPAL_SERVICE, auth_services: ["admiral"]};
+  }
+}
+
+message GetSanitizedConfigRequest {}
+
+message SanitizedConfig {
+  // Deterministic wire encoding of Helpers.redactConfig on the effective config
+  // with tenants, configs, and the people IdP client secrets omitted.
+  // Parse as kernel.Config for display. Readers must not validate it: redacted keys are placeholders.
+  bytes config = 1 [(spec.assert_max_size) = 4000000];
+}
+
 // Mint is the platform's sole token authority and signing service, hosted by
 // kernel — the cluster trust root. Kernel signs all tokens (S2S, U2S, refresh,
 // external/WIF) and all X.509 certificates / workload identities. S2S-only

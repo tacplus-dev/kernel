@@ -5,6 +5,17 @@ the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
 - **<title>** (<date>, <issue/run link>): <what and why>
+- **Return `configs` and the people IdP client secrets to the Admiral's sanitized read** (2026-12-10, #71): the read omits them
+  because the generated sanitizer cannot redact them yet without breaking consumers' generate. Either (a) the owners mark their
+  secrets so Redact<Config> recurses into configs (the name gate's unanswered fields today: admiral.Config.github_app_key,
+  triage_token_secret; coop.NodeSelectorRequirement.key, Toleration.key; gateway.Config.external_key_pem; kmaker.Config.token_audience;
+  llmproxy.Config.llm_credential, oauth_token_path, openai_token_url; oauth.AppleSignIn.key_id, ClaimMatcher.claim_key,
+  ClusterOAuthProvider.client_secret, OAuthProvider.client_secret, OAuthTenantConfig.signin_idp_client_secret,
+  ProviderConfig.client_secret, token_endpoint; operator.Config.gitlab_registry_token, llm_credential, llm_credential_services),
+  then kernel marks `PeopleIdpCredential.client_secret` and its three identifiers and drops the omissions; or (b) tacplus lets a
+  sensitive path cover a oneof's message member (coop's pigeon.FromPigeon) and a well-known type without leaves (operator's
+  credentials.CredPair timestamps), and kernel marks `configs` sensitive as d5de0fd did. Check with a consumer build (tenantecho,
+  coop, operator) before landing either.
 - **The operator admits `member_listener`, not `ratis_listener`** (2026-12-09, #42): kernel's Raft now rides the
   member port on `Config.member_listener` (kernel.proto field 46, default `0.0.0.0:5003`); nothing listens on
   `ratis_listener` (field 37, 5002) any more. The operator's `kernelRaftNetworkPolicy` (pkg/helm/generator.go,

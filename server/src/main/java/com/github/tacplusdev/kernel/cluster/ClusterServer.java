@@ -49,6 +49,7 @@ import io.grpc.netty.shaded.io.netty.handler.ssl.SslContextBuilder;
 import io.grpc.protobuf.services.HealthStatusManager;
 import io.grpc.stub.ServerCalls;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Auth;
+import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.DeploymentConfigRead;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.Mint;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.sys.minter.Minter;
 import com.github.tacplusdev.kernel.fencedlock.RatisFencedLock;
@@ -713,6 +714,7 @@ public class ClusterServer {
 			var kernelAuthorizer = new com.github.tacplusdev.kernel.model.chassis.grpcserver.Authorizer(
 					this.kernelJwkSource);
 			Mint.registerMethodAuth(kernelAuthorizer);
+			DeploymentConfigRead.registerMethodAuth(kernelAuthorizer);
 			com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.CliTokenBroker.registerMethodAuth(kernelAuthorizer);
 			TenantAdmin.registerMethodAuth(kernelAuthorizer);
 			FencedLock.registerMethodAuth(kernelAuthorizer);
@@ -1061,6 +1063,12 @@ public class ClusterServer {
 			cliTokenBrokerWrapper.setTracePublisher(tracePublisher::publish);
 			serverBuilder.addService(cliTokenBrokerWrapper);
 			logger.info("CliTokenBrokerService registered on gRPC server");
+
+			var deploymentConfigRead = new DeploymentConfigRead(
+					new SanitizedConfigRead(configOverrides::effective), kernelAuthorizer);
+			deploymentConfigRead.setInstanceId(instanceName);
+			deploymentConfigRead.setTracePublisher(tracePublisher::publish);
+			serverBuilder.addService(deploymentConfigRead);
 
 			// Multi-tenancy control plane (uniform ROOT/TENANT/PROJECT tree). The
 			// shared kernelAuthorizer enforces the entitlement + level-or-below

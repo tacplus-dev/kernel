@@ -328,6 +328,11 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         if (!request.hasConfig()) {
             throw new ProtoException(ProtoException.INVALID_ARGUMENT, "config is required");
         }
+        Credentials.KernelTenantConfig kernel = request.getConfig().getKernel();
+        for (int i = 0; i < kernel.getCredPairsCount(); i++) {
+            PublicJwks.requirePublic(kernel.getCredPairs(i).getPublicKey(),
+                    "config.kernel.cred_pairs[" + i + "].public_key");
+        }
         Kernel.Tenant tenant = configMap.getTenants(ns);
         if (tenant.getName().isEmpty()) {
             throw new ProtoException(ProtoException.NOT_FOUND, "no tenant at " + ns);
@@ -335,7 +340,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         // The workload keys are kernel's to write (CreateWorkloadKey,
         // RevokeWorkloadKey, and the mint's last_used_at): keep the stored list,
         // so a config read before a mint or a revocation cannot write it back.
-        Credentials.WorkloadKeyPolicy policy = request.getConfig().getKernel().getWorkloadKeyPolicy();
+        Credentials.WorkloadKeyPolicy policy = kernel.getWorkloadKeyPolicy();
         if (policy.getInactiveAfterSeconds() < 0 || policy.getMaxLifetimeSeconds() < 0) {
             throw new ProtoException(ProtoException.INVALID_ARGUMENT,
                     "workload_key_policy durations must not be negative");
@@ -433,6 +438,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         if (configMap.getTenants(ns).getName().isEmpty()) {
             throw new ProtoException(ProtoException.NOT_FOUND, "no tenant at " + ns);
         }
+        PublicJwks.requirePublic(request.getPublicKey(), "public_key");
         long now = Instant.now().getEpochSecond();
         String id = WorkloadKeys.newId();
         while (!WorkloadKeys.findById(configMap, id).isEmpty()) {
@@ -1006,6 +1012,9 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
             String rootNamespace) throws ProtoException {
         if (rootCredPairs == null || rootCredPairs.isEmpty()) {
             return;
+        }
+        for (int i = 0; i < rootCredPairs.size(); i++) {
+            PublicJwks.requirePublic(rootCredPairs.get(i).getPublicKey(), "root_cred_pairs[" + i + "].public_key");
         }
         Entitlements.TokenEntitlements fullEntitlements = buildFullEntitlements();
         Timestamp now = nowTs();

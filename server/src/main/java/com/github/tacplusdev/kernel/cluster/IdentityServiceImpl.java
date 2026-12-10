@@ -2677,6 +2677,11 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			throw new StatusException(Status.INVALID_ARGUMENT,
 					"an unregistered device must present its public key");
 		}
+		try {
+			PublicJwks.requirePublic(side.getDevicePublicKey(), "device_public_key");
+		} catch (ProtoException e) {
+			throw new StatusException(Status.INVALID_ARGUMENT, e.getMessage());
+		}
 		return new DeviceCredential(credentialId, side.getDevicePublicKey(), null);
 	}
 

@@ -27,6 +27,8 @@ import io.grpc.ClientCall;
 import io.grpc.MethodDescriptor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
@@ -183,6 +185,19 @@ class DeviceWebauthnLinkTest {
 		assertEquals(personKey, resp.getAUserKey());
 		assertEquals(personKey, resp.getBUserKey());
 		assertEquals(device.getCreatedAtMs(), resp.getCreatedAtMs());
+	}
+
+	@ParameterizedTest
+	@EnumSource
+	void firstEnrolmentRequiresAPublicDeviceKey(PublicJwkOnlyTest.InvalidKey invalid) throws Exception {
+		String nonce = WebauthnProof.thumbprint(passkey.publicJwk);
+		Kernel.CreateTenantUserLinkRequest.Builder req = request(passkey, nonce, APPLE_ISSUER, APPLE_SUB).toBuilder();
+		req.getABuilder().setDevicePublicKey(invalid.applyTo(passkey.publicJwk));
+
+		var before = principalMap.proto();
+		invalid.assertRefusal(assertThrows(ProtoException.class, () -> linkCall(req.build(), PeopleTenant.NAMESPACE,
+				Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE)), "device_public_key");
+		assertEquals(before, principalMap.proto());
 	}
 
 	/**

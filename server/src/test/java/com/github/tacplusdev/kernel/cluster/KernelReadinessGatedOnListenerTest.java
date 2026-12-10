@@ -109,7 +109,7 @@ class KernelReadinessGatedOnListenerTest {
 		return HostOuterClass.Host.newBuilder().setHost("127.0.0.1").setPort(port).build();
 	}
 
-	static X509.X509CertChain selfSignedChain(String name) throws Exception {
+	private static X509.X509CertChain selfSignedChain(String name) throws Exception {
 		KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
 		generator.initialize(new ECGenParameterSpec("secp384r1"));
 		KeyPair keyPair = generator.generateKeyPair();

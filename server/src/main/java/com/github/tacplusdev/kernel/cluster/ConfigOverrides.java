@@ -101,17 +101,6 @@ final class ConfigOverrides {
 		return merged(applied).getConfigs();
 	}
 
-	/** Full runtime config at a single revision of the applied override. */
-	Kernel.Config effective() {
-		Kernel.ConfigOverride snapshot = applied;
-		if (snapshot.getPathsCount() == 0) {
-			return bundle;
-		}
-		Kernel.ConfigOverride fields = merged(snapshot);
-		return bundle.toBuilder().setConfigs(fields.getConfigs())
-				.setPeopleSignupsPaused(fields.getPeopleSignupsPaused()).build();
-	}
-
 	/** The effective {@code people_signups_paused}: the override's when a path names it, else the bundle's. */
 	boolean peopleSignupsPaused() {
 		return peopleSignupsPaused;

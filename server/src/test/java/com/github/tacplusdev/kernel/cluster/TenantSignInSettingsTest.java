@@ -3,6 +3,7 @@
 package com.github.tacplusdev.kernel.cluster;
 
 import com.github.tacplusdev.kernel.authz.InMemoryManager;
+import com.github.tacplusdev.kernel.model.chassis.configpush.ConfigPushReceiver;
 import com.github.tacplusdev.kernel.model.chassis.key.ImmutableKey;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
 import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
@@ -133,8 +134,12 @@ class TenantSignInSettingsTest {
 
 	/** Kernel's settings as ClusterServer wires them; called again, it is a kernel restarted. */
 	private void startKernel() {
-		settings = new TenantSettings(configMap, registry::holdsTenant, TRUST_DOMAIN,
-				() -> "spiffe://" + TRUST_DOMAIN + "/tenants/" + TID + "/services/stratum");
+		startKernel(TID, registry.pushers(true, List.of()));
+	}
+
+	private void startKernel(String tid, ConfigPushReceiver.TenantRegistry pushers) {
+		settings = new TenantSettings(configMap, pushers, TRUST_DOMAIN,
+				() -> "spiffe://" + TRUST_DOMAIN + "/tenants/" + tid + "/services/stratum");
 		svc.setTenantSettings(settings::byNamespace);
 	}
 
@@ -180,6 +185,19 @@ class TenantSignInSettingsTest {
 		Tokenrequest.TokenMintResponse resp = login(GOOGLE_ISSUER, GOOGLE_SUB);
 
 		assertEquals(ORG_NAMESPACE, TokenWrapper.parse(resp.getAccessToken().getBase64()).getNamespace());
+	}
+
+	@Test
+	void aConfiguredTenantCanSignInAfterItsStratumPushesWithoutARegistry() throws Exception {
+		var gamma = Kernel.BootstrapTenant.newBuilder().setName("gamma").setTid("gammatd1").build();
+		var configured = List.of(gamma);
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, configured);
+		startKernel(gamma.getTid(), registry.pushers(false, configured));
+		opaNamespace = "/tenants/gamma";
+		push(1, TestTenants.signInSettings(Signin.Provider.PROVIDER_GOOGLE));
+
+		var token = login(GOOGLE_ISSUER, GOOGLE_SUB).getAccessToken();
+		assertEquals(opaNamespace, TokenWrapper.parse(token.getBase64()).getNamespace());
 	}
 
 	@Test

@@ -20,7 +20,8 @@ import javax.annotation.Nullable;
  *
  * <p>The receiver is tacplus's generated one, which makes every rule of the
  * contract: only {@code spiffe://<td>/tenants/<tid>/services/stratum} in
- * kernel's trust domain, for a tid {@link TenantRegistry} holds; a snapshot
+ * kernel's trust domain, for a tid {@link TenantRegistry} holds or, when no
+ * registry is followed, the record tid of a tenant in {@code Config.tenants}; a snapshot
  * first; a version held only above the one held. Kernel serves it itself, as
  * it serves every other service, since it runs no generated ServiceManager.
  */

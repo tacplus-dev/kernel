@@ -44,6 +44,8 @@ class TenantSettingsPushTest {
 	private static final String OTHER_TID = "betatid1";
 	private static final String OTHER_NS = "/tenants/beta";
 	private static final String UNREGISTERED_TID = "nobody01";
+	private static final Kernel.BootstrapTenant GAMMA = Kernel.BootstrapTenant.newBuilder()
+			.setName("gamma").setTid("gammatd1").build();
 
 	private final ConfigMap configMap = new ConfigMap(new InMemoryManager());
 	private final TenantRegistry registry = new TenantRegistry(configMap, () -> { });
@@ -55,12 +57,69 @@ class TenantSettingsPushTest {
 	void setUp() throws Exception {
 		registry.apply(entry(TID, "acme"));
 		registry.apply(entry(OTHER_TID, "beta"));
-		settings = newKernel();
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(GAMMA));
+		settings = newKernel(true, GAMMA);
 	}
 
 	/** Kernel's TenantSettings as ClusterServer builds them: a fresh one is a kernel just started. */
-	private TenantSettings newKernel() {
-		return new TenantSettings(configMap, registry::holdsTenant, TRUST_DOMAIN, () -> caller);
+	private TenantSettings newKernel(boolean registryFollowed, Kernel.BootstrapTenant... configured) {
+		return new TenantSettings(configMap, registry.pushers(registryFollowed, List.of(configured)),
+				TRUST_DOMAIN, () -> caller);
+	}
+
+	@Test
+	void withoutARegistryTheConfiguredTenantsStratumCanPush() {
+		settings = newKernel(false, GAMMA);
+		assertPushAccepted(GAMMA.getTid());
+		assertEquals(settings.byTid(GAMMA.getTid()), settings.byNamespace("/tenants/gamma"));
+	}
+
+	@Test
+	void aConfiguredTenantCanPushUnderItsBackfilledTid() throws Exception {
+		var legacy = Kernel.BootstrapTenant.newBuilder().setName("legacy").build();
+		String ns = "/tenants/legacy";
+		configMap.putTenants(ns, Kernel.Tenant.newBuilder().setName("legacy").build());
+		configMap.putTenantConfigs(ns, Kernel.TenantConfigEntry.newBuilder().setTenantName(ns).build());
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(legacy));
+		settings = newKernel(false, GAMMA, legacy);
+		assertEquals("", configMap.getTenants(ns).getTid());
+
+		TenantIds.backfill(configMap);
+		String tid = configMap.getTenants(ns).getTid();
+		assertTrue(TenantIds.isWellFormed(tid));
+		assertPushAccepted(tid);
+		assertEquals(settings.byTid(tid), settings.byNamespace(ns));
+	}
+
+	@Test
+	void withoutARegistryAnUnknownTenantCannotPush() {
+		settings = newKernel(false, GAMMA);
+		assertPushDenied(stratumOf(UNREGISTERED_TID));
+		assertNull(settings.byTid(UNREGISTERED_TID));
+	}
+
+	@Test
+	void followingARegistryAdmitsOnlyHeldTenants() {
+		assertPushDenied(stratumOf(GAMMA.getTid()));
+		assertNull(settings.byTid(GAMMA.getTid()));
+		assertPushAccepted(TID);
+	}
+
+	@Test
+	void withoutARegistryOnlyTheConfiguredTenantsOwnStratumCanPush() {
+		settings = newKernel(false, GAMMA);
+		assertPushDenied("spiffe://other.example/tenants/" + GAMMA.getTid() + "/services/stratum");
+		assertPushDenied("spiffe://" + TRUST_DOMAIN + "/tenants/" + GAMMA.getTid() + "/services/oauth");
+		assertPushDenied(stratumOf(GAMMA.getName()));
+		assertNull(settings.byTid(GAMMA.getTid()));
+	}
+
+	@Test
+	void withoutARegistryARestoredTenantsStratumCanStillPush() {
+		String tid = "restored";
+		registry.restore(List.of(entry(tid, "delta")));
+		settings = newKernel(false, GAMMA);
+		assertPushAccepted(tid);
 	}
 
 	@Test
@@ -126,11 +185,7 @@ class TenantSettingsPushTest {
 				"spiffe://" + TRUST_DOMAIN + "/system/services/stratum",
 				// a tenant named by its name, not its tid
 				"spiffe://" + TRUST_DOMAIN + "/tenants/acme/services/stratum")) {
-			Stream s = open(subject);
-			s.send(snapshot(slice(1, TestTenants.signInSettings(Signin.Provider.PROVIDER_GOOGLE))));
-			assertNotNull(s.error, subject + " is refused");
-			assertEquals(Status.Code.PERMISSION_DENIED, Status.fromThrowable(s.error).getCode(), subject);
-			assertTrue(s.acks.isEmpty(), subject + " gets no ack");
+			assertPushDenied(subject);
 		}
 		assertNull(settings.byTid(TID), "nothing is held for the tenant");
 		assertNull(settings.byTid(UNREGISTERED_TID));
@@ -180,7 +235,7 @@ class TenantSettingsPushTest {
 		assertNotNull(settings.byTid(TID));
 
 		// Kernel restarts: nothing of the pushed settings is persisted.
-		settings = newKernel();
+		settings = newKernel(true, GAMMA);
 		assertNull(settings.byTid(TID), "none until the tenant's snapshot arrives");
 		assertNull(settings.byNamespace(NS));
 
@@ -206,6 +261,23 @@ class TenantSettingsPushTest {
 	// ------------------------------------------------------------------
 	// Harness
 	// ------------------------------------------------------------------
+
+	private void assertPushAccepted(String tid) {
+		var value = TestTenants.signInSettings(Signin.Provider.PROVIDER_GOOGLE);
+		Stream s = open(stratumOf(tid));
+		s.send(snapshot(slice(1, value)));
+		assertNull(s.error);
+		assertEquals(List.of(ack(1, ConfigPushOutcome.CONFIG_PUSH_OUTCOME_ACCEPTED)), s.acks);
+		assertEquals(value, settings.byTid(tid));
+	}
+
+	private void assertPushDenied(String subject) {
+		Stream s = open(subject);
+		s.send(snapshot(slice(1, TestTenants.signInSettings(Signin.Provider.PROVIDER_GOOGLE))));
+		assertNotNull(s.error, subject);
+		assertEquals(Status.Code.PERMISSION_DENIED, Status.fromThrowable(s.error).getCode(), subject);
+		assertTrue(s.acks.isEmpty(), subject);
+	}
 
 	private static String stratumOf(String tid) {
 		return "spiffe://" + TRUST_DOMAIN + "/tenants/" + tid + "/services/stratum";

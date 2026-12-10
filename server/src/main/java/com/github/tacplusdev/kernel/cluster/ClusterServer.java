@@ -854,7 +854,8 @@ public class ClusterServer {
 			// takes its own tokens from kernel, so the first streams fail until
 			// kernel serves and Stratum is up; the Watch retries until one holds.
 			String registryTid = cfg.getTenantRegistryTid();
-			if (registryTid.isEmpty()) {
+			boolean registryFollowed = !registryTid.isEmpty();
+			if (!registryFollowed) {
 				logger.info("No tenant registry (Config.tenant_registry_tid is empty): kernel serves the "
 						+ "tenants of its disk snapshot and Config.tenants");
 			} else {
@@ -927,9 +928,11 @@ public class ClusterServer {
 			// The tenants' sign-in settings (kernel#70): each tenant's Stratum pushes
 			// its KernelTenantSettings over configpush.ConfigPush, admitted only from
 			// spiffe://<td>/tenants/<tid>/services/stratum for a tid the tenant
-			// registry holds, and kernel holds them in memory only. tacplus generates
+			// registry holds (with no registry followed, also the tid of a tenant of
+			// Config.tenants), and kernel holds them in memory only. tacplus generates
 			// the receiver; kernel serves it, as it runs no generated ServiceManager.
-			var tenantSettings = new TenantSettings(kernelConfigMap, tenantRegistry::holdsTenant,
+			var tenantSettings = new TenantSettings(kernelConfigMap,
+					tenantRegistry.pushers(registryFollowed, cfg.getTenantsList()),
 					spiffeTrustDomain, () -> {
 						try {
 							return kernelAuthorizer.authenticateWithToken(

@@ -2926,9 +2926,12 @@ service TenantAdmin {
   }
 
   // UpdateTenantConfig atomically replaces the whole TenantConfig for
-  // tenant_namespace. Caller must be at-or-above the target. cred_pair
-  // management happens here (add = include the public key; remove = omit it) —
-  // this single atomic write path is where constraints are validated:
+  // tenant_namespace. Caller must be at-or-above the target. Authority-bearing
+  // cred_pair changes require KERNEL_TENANT_ADMIN_UPDATE_TENANT_GRANTS under the same
+  // delegation scope as UpdateTenantGrants. Other authority-bearing changes
+  // (including identity sources and access policies) also require that grant
+  // and a token holding the entire effective tenant ceiling (full entitlements
+  // for an unbounded tenant). Every replacement preserves these invariants:
   //   - every cred_pair's entitlements ⊆ the tenant's ceiling (Constraints);
   //   - min-admin-credential invariant: the result must contain >=1 cred_pair
   //     entitled to administer the tenant (always on);
@@ -2938,6 +2941,16 @@ service TenantAdmin {
   // kept whatever the request carries (CreateWorkloadKey and
   // RevokeWorkloadKey below write it). Its workload_key_policy is.
   rpc UpdateTenantConfig(SetTenantConfigRequest) returns (tenant_config.TenantConfig) {
+    option (spec.rpc) = {principal: RPC_PRINCIPAL_USER, exposure: RPC_EXPOSURE_EXTERNAL, flags: [RPC_FLAG_AUTH_ENTITLED_USERS], target_namespace_field: "tenant_namespace"};
+  }
+
+  // UpdateTenantGrants replaces only tenant_namespace's kernel cred_pairs. Its
+  // KERNEL_TENANT_ADMIN_UPDATE_TENANT_GRANTS grant authorizes grant management.
+  // For each pair added, removed or changed in an authority-bearing field,
+  // both its old and new entitlements, wherever present, must be within the
+  // caller's own token entitlements. UpdateTenantConfig alone cannot change
+  // who holds authority. Its ceiling, min-admin and self-lockout guards apply.
+  rpc UpdateTenantGrants(UpdateTenantGrantsRequest) returns (UpdateTenantGrantsResponse) {
     option (spec.rpc) = {principal: RPC_PRINCIPAL_USER, exposure: RPC_EXPOSURE_EXTERNAL, flags: [RPC_FLAG_AUTH_ENTITLED_USERS], target_namespace_field: "tenant_namespace"};
   }
 
@@ -3030,6 +3043,14 @@ message GetTenantConfigRequest {
 message SetTenantConfigRequest {
   string                     tenant_namespace = 1 [(spec.assert_required) = true];
   tenant_config.TenantConfig config           = 2 [(spec.assert_required) = true];
+}
+
+message UpdateTenantGrantsRequest {
+  string tenant_namespace = 1 [(spec.assert_required) = true];
+  repeated credentials.CredPair cred_pairs = 2 [(spec.assert_max_size) = 256];
+}
+message UpdateTenantGrantsResponse {
+  repeated credentials.CredPair cred_pairs = 1 [(spec.assert_max_size) = 256];
 }
 
 message CreateWorkloadKeyRequest {

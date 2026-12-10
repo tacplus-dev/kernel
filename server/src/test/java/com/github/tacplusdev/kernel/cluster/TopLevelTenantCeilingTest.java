@@ -82,7 +82,7 @@ class TopLevelTenantCeilingTest {
 			throws ProtoException {
 		TenantConfigOuterClass.TenantConfig.Builder config = TenantConfigOuterClass.TenantConfig.newBuilder();
 		config.getKernelBuilder().addAllCredPairs(List.of(pairs));
-		return admin.updateTenantConfig(null, Kernel.SetTenantConfigRequest.newBuilder()
+		return admin.updateTenantConfig(TestTenants.rootCaller(DOPPELGANGER), Kernel.SetTenantConfigRequest.newBuilder()
 				.setTenantNamespace(ns)
 				.setConfig(config)
 				.build());

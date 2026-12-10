@@ -472,7 +472,7 @@ class PeopleTenantMintTest {
 				() -> admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder()
 						.setTenantNamespace(PeopleTenant.NAMESPACE).build())).getCode());
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
-				() -> admin.updateTenantConfig(CALLER, Kernel.SetTenantConfigRequest.newBuilder()
+				() -> admin.updateTenantConfig(TestTenants.rootCaller(), Kernel.SetTenantConfigRequest.newBuilder()
 						.setTenantNamespace(PeopleTenant.NAMESPACE)
 						.setConfig(configMap.getTenantConfigs(PeopleTenant.NAMESPACE).getConfig())
 						.build())).getCode());

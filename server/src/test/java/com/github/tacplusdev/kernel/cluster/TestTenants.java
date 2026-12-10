@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.github.tacplusdev.kernel.cluster;
 
+import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
 import com.github.tacplusdev.kernel.model.types.common.credentials.Credentials;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.signin.Signin;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import com.google.gson.JsonObject;
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.google.protobuf.util.JsonFormat;
 
 import java.util.List;
 import java.util.function.Function;
@@ -31,6 +35,21 @@ final class TestTenants {
 			Signin.Provider.PROVIDER_MICROSOFT, Signin.Provider.PROVIDER_CUSTOM);
 
 	private TestTenants() {
+	}
+
+	/** A verified root token for direct handler tests, including any explicit off-catalog grants. */
+	static Caller rootCaller(String... extraGrants) {
+		var entitlements = TenantAdminServiceImpl.buildFullEntitlements().toBuilder()
+				.addAllGrants(List.of(extraGrants)).build();
+		var payload = new JsonObject();
+		payload.addProperty("namespace", "/");
+		payload.addProperty("sub", "cred-pair:root");
+		try {
+			payload.addProperty("service_entitlements", JsonFormat.printer().print(entitlements));
+		} catch (InvalidProtocolBufferException e) {
+			throw new AssertionError(e);
+		}
+		return new Caller(payload.toString(), "test");
 	}
 
 	/** A tenant's sign-in settings offering {@code providers}, valid as the receiver validates them. */

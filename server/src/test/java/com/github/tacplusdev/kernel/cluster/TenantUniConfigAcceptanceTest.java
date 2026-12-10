@@ -6,6 +6,7 @@ import com.github.tacplusdev.kernel.authz.InMemoryManager;
 import com.github.tacplusdev.kernel.model.chassis.grpcserver.Authorizer;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Auth;
 import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
+import com.github.tacplusdev.kernel.model.grants.Grants;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.TenantAdmin;
 import com.github.tacplusdev.kernel.model.types.common.credentials.Credentials;
 import com.github.tacplusdev.kernel.model.types.generated.entitlements.Entitlements;
@@ -53,6 +54,7 @@ import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -71,10 +73,12 @@ class TenantUniConfigAcceptanceTest {
 	private static final String MARKER = "REDACTED";
 	private static final String GET = "KERNEL_TENANT_ADMIN_GET_TENANT_CONFIG";
 	private static final String UPDATE = "KERNEL_TENANT_ADMIN_UPDATE_TENANT_CONFIG";
+	private static final String GRANTS = TenantAdminServiceImpl.GRANT_MANAGEMENT;
+	private static final String CREATE = "KERNEL_TENANT_ADMIN_CREATE_TENANT";
+	private static final String ADMIN = "cred-pair:cp-admin";
 	private static final String EDITOR = "cred-pair:cp-editor";
 	private static final String READER = "cred-pair:cp-reader";
 	private static final String PERSON = "spiffe://" + DOMAIN + "/users/person";
-	private static final String SERVICE = "server/src/main/java/com/github/tacplusdev/kernel/cluster/TenantAdminServiceImpl.java:";
 
 	private final String one = "sentinel-secret-ONE-" + UUID.randomUUID();
 	private final String two = "sentinel-secret-TWO-" + UUID.randomUUID();
@@ -171,8 +175,9 @@ class TenantUniConfigAcceptanceTest {
 		var retired = editor.toBuilder().setId("cp-retired")
 				.setExpiresAt(Timestamp.newBuilder().setSeconds(1_735_689_600L));
 		var reader = editor.toBuilder().setId("cp-reader").setEntitlements(grants(GET));
+		var admin = editor.toBuilder().setId("cp-admin").setEntitlements(TenantAdminServiceImpl.buildFullEntitlements());
 		return TenantConfig.newBuilder().setKernel(Credentials.KernelTenantConfig.newBuilder()
-				.addCredPairs(editor).addCredPairs(retired).addCredPairs(reader)).build();
+				.addCredPairs(editor).addCredPairs(retired).addCredPairs(reader).addCredPairs(admin)).build();
 	}
 
 	private TokenWrapper token(String subject, String ns) {
@@ -211,7 +216,7 @@ class TenantUniConfigAcceptanceTest {
 	}
 
 	private TenantConfig write(TenantConfig cfg) {
-		return write(as(EDITOR, ACME, UPDATE), ACME, cfg);
+		return write(parentAdmin(), ACME, cfg);
 	}
 
 	private TenantConfig read() {
@@ -347,7 +352,7 @@ class TenantUniConfigAcceptanceTest {
 	@Test
 	void markersPreserveBothStoredSecrets() {
 		write(configured(ACME, one));
-		write(withSecrets(read(), MARKER));
+		write(as(EDITOR, ACME, UPDATE), ACME, withSecrets(read(), MARKER));
 		assertSecrets(oauthRead(), one);
 	}
 
@@ -367,7 +372,7 @@ class TenantUniConfigAcceptanceTest {
 	void replacementRotatesBothRuntimeSecrets() {
 		write(configured(ACME, one));
 		assertSecrets(oauthRead(), one);
-		write(withSecrets(read(), two));
+		write(as(EDITOR, ACME, UPDATE), ACME, withSecrets(read(), two));
 		assertSecrets(oauthRead(), two);
 	}
 
@@ -377,7 +382,7 @@ class TenantUniConfigAcceptanceTest {
 		outputs.add(write(configured(ACME, one)));
 		var exported = read();
 		outputs.add(exported);
-		outputs.add(write(withSecrets(exported, two)));
+		outputs.add(write(as(EDITOR, ACME, UPDATE), ACME, withSecrets(exported, two)));
 		outputs.add(read());
 		outputs.add(expect(Status.Code.PERMISSION_DENIED, () -> read(as(EDITOR, ACME, UPDATE), ACME)));
 		assertSecrets(oauthRead(), two);
@@ -423,25 +428,25 @@ class TenantUniConfigAcceptanceTest {
 
 	private void assertPermittedEdit(String subject) {
 		var before = read();
-		var edited = before.toBuilder().setOpa(opa("delegated")).build();
+		var edited = edit(before, b -> b.getKernelBuilder().getWorkloadKeyPolicyBuilder().setMaxLifetimeSeconds(60));
 		write(as(subject, ACME, UPDATE), ACME, edited);
 		assertEquals(edited, read());
 	}
 
 	@Test
-	void updateOnlyCredPairMayEditOpa() {
+	void updateOnlyCredPairMayEditSettings() {
 		assertPermittedEdit(EDITOR);
 	}
 
 	@Test
-	void updateOnlyPersonMayEditOpa() {
+	void updateOnlyPersonMayEditSettings() {
 		assertPermittedEdit(PERSON);
 	}
 
 	@Test
 	void readOnlyCallerCannotWrite() {
 		var before = read();
-		var edited = before.toBuilder().setOpa(opa("changed")).build();
+		var edited = edit(before, b -> b.getKernelBuilder().getWorkloadKeyPolicyBuilder().setMaxLifetimeSeconds(60));
 		expect(Status.Code.PERMISSION_DENIED, () -> write(as(READER, ACME, GET), ACME, edited));
 		assertEquals(before, read());
 	}
@@ -450,7 +455,7 @@ class TenantUniConfigAcceptanceTest {
 	void updateGrantCannotWriteSiblingTenant() {
 		var betaReader = as(READER, BETA, GET);
 		var before = read(betaReader, BETA);
-		var edited = before.toBuilder().setOpa(opa("changed")).build();
+		var edited = edit(before, b -> b.getKernelBuilder().getWorkloadKeyPolicyBuilder().setMaxLifetimeSeconds(60));
 		expect(Status.Code.PERMISSION_DENIED, () -> write(as(EDITOR, ACME, UPDATE), BETA, edited));
 		assertEquals(before, read(betaReader, BETA));
 	}
@@ -469,22 +474,135 @@ class TenantUniConfigAcceptanceTest {
 	}
 
 	@Test
-	@Disabled("kernel#35 fails today: checks new grants against the tenant ceiling only at " + SERVICE + "348")
 	void delegatedEditorCannotGrantItselfMore() {
 		var before = read();
 		for (TenantConfig widened : selfGrants(before)) {
-			expect(Status.Code.PERMISSION_DENIED, () -> write(widened));
+			expect(Status.Code.PERMISSION_DENIED, () -> write(as(EDITOR, ACME, UPDATE), ACME, widened));
 			assertEquals(before, read());
 		}
 	}
 
-	/** Characterizes today's behaviour; it must be inverted when grant changes are bounded by the editor's token. */
+	private static TenantConfig edit(TenantConfig before, Consumer<TenantConfig.Builder> change) {
+		var edited = before.toBuilder();
+		change.accept(edited);
+		return edited.build();
+	}
+
+	private static TenantConfig addPair(TenantConfig before, String id, Entitlements.TokenEntitlements entitlements) {
+		return edit(before, b -> b.getKernelBuilder().addCredPairs(before.getKernel().getCredPairs(0)
+				.toBuilder().setId(id).setEntitlements(entitlements)));
+	}
+
+	private static Kernel.UpdateTenantGrantsResponse updateGrants(TenantAdminBlockingStub stub, TenantConfig cfg) {
+		return stub.updateTenantGrants(Kernel.UpdateTenantGrantsRequest.newBuilder().setTenantNamespace(ACME)
+				.addAllCredPairs(cfg.getKernel().getCredPairsList()).build());
+	}
+
+	private static String[] fullGrants() {
+		return TenantAdminServiceImpl.buildFullEntitlements().getGrantsList().toArray(String[]::new);
+	}
+
+	private void assertDenied(TenantConfig before, Executable call) {
+		expect(Status.Code.PERMISSION_DENIED, call);
+		assertEquals(before, read());
+	}
+
 	@Test
-	void today_delegatedEditorGrantsItselfMore() {
-		for (TenantConfig widened : selfGrants(read())) {
-			write(widened);
-			assertEquals(widened, read());
+	void editorCannotGrantAnotherPrincipalMore() {
+		// Start the reader with no grants so adding GET is an actual delegation.
+		var before = write(edit(read(), b -> b.getKernelBuilder().getCredPairsBuilder(2).clearEntitlements()));
+		var editor = as(EDITOR, ACME, UPDATE);
+		for (var attempt : List.of(
+				edit(before, b -> b.getKernelBuilder().getCredPairsBuilder(2).setEntitlements(grants(GET))),
+				edit(before, b -> b.getKernelBuilder().getCredPairsBuilder(1).clearExpiresAt()),
+				edit(before, b -> b.getKernelBuilder().getCredPairsBuilder(2)
+						.setPublicKey(rotator.getActiveJwk(KeyRotator.SigAlg.ES256))),
+				addPair(before, "cp-new", grants(UPDATE)),
+				edit(before, b -> b.getKernelBuilder().removeCredPairs(2)))) {
+			assertDenied(before, () -> write(editor, ACME, attempt));
 		}
+	}
+
+	@Test
+	void editorCannotChangePeopleEntitlementsOrIdentitySources() {
+		var before = write(configured(ACME, one));
+		var editor = as(EDITOR, ACME, UPDATE);
+		for (var attempt : List.of(
+				edit(before, b -> b.setOpa(opa("changed"))),
+				edit(before, b -> b.getOauthBuilder().addProviders(provider("https://other.example.com", two))),
+				edit(before, b -> b.getOauthBuilder().addClaimMatchers(Oauth.ClaimMatcher.newBuilder()
+						.setProviderIssuerUrl(ISSUER).setClaimKey("team").setClaimValue("green"))))) {
+			assertDenied(before, () -> write(editor, ACME, attempt));
+			assertSecrets(oauthRead(), one);
+		}
+	}
+
+	@Test
+	void editorNonGrantEditsStillWork() {
+		var before = write(configured(ACME, one));
+		var editor = as(EDITOR, ACME, UPDATE);
+		var policy = edit(before, b -> b.getKernelBuilder().getWorkloadKeyPolicyBuilder().setMaxLifetimeSeconds(90));
+		assertEquals(policy, write(editor, ACME, policy));
+		var described = edit(policy, b -> b.getKernelBuilder().getCredPairsBuilder(3).setDescription("tenant admin"));
+		assertEquals(described, write(editor, ACME, described));
+		assertEquals(described, write(editor, ACME, withSecrets(described, two)));
+		assertEquals(described, read());
+		assertSecrets(oauthRead(), two);
+	}
+
+	@Test
+	void grantAdminWithinScopeSucceeds() {
+		var before = write(configured(ACME, one));
+		var admin = as(EDITOR, ACME, UPDATE, GET, GRANTS);
+		var added = addPair(before, "cp-added", grants(GET));
+		assertEquals(added, write(admin, ACME, added));
+		var another = addPair(added, "cp-another", grants(GET));
+		assertEquals(another.getKernel().getCredPairsList(), updateGrants(admin, another).getCredPairsList());
+		assertEquals(another, read());
+		assertSecrets(oauthRead(), one);
+		assertEquals(added.getKernel().getCredPairsList(), updateGrants(admin, added).getCredPairsList());
+		assertEquals(added, read());
+		assertSecrets(oauthRead(), one);
+	}
+
+	@Test
+	void grantsOnlyCallerUsesUpdateTenantGrants() {
+		var admin = as(PERSON, ACME, GRANTS, GET);
+		var added = addPair(read(), "cp-added", grants(GET));
+		updateGrants(admin, added);
+		assertEquals(added, read());
+		var harmless = edit(added, b -> b.getKernelBuilder().getWorkloadKeyPolicyBuilder().setMaxLifetimeSeconds(30));
+		assertDenied(added, () -> write(admin, ACME, harmless));
+	}
+
+	@Test
+	void grantAdminBeyondScopeRefused() {
+		var before = write(edit(read(), b -> b.getKernelBuilder().getCredPairsBuilder(0)
+				.setEntitlements(grants(UPDATE, GRANTS, GET))));
+		var admin = as(EDITOR, ACME, UPDATE, GRANTS, GET);
+		for (var attempt : List.of(
+				addPair(before, "cp-too-wide", grants(CREATE)),
+				edit(before, b -> b.getKernelBuilder().getCredPairsBuilder(0).getEntitlementsBuilder().addGrants(CREATE)),
+				edit(before, b -> b.getKernelBuilder().removeCredPairs(3)),
+				edit(before, b -> b.getKernelBuilder().getCredPairsBuilder(3).setEntitlements(grants(GET))))) {
+			assertDenied(before, () -> write(admin, ACME, attempt));
+			assertDenied(before, () -> updateGrants(admin, attempt));
+		}
+		assertDenied(before, () -> write(admin, ACME, edit(before, b -> b.setOpa(opa("changed")))));
+	}
+
+	@Test
+	void rootPathsUnchanged() {
+		assertTrue(Grants.lookup(GRANTS).isPresent());
+		assertEquals("UpdateTenantGrants", Grants.lookup(GRANTS).orElseThrow().rpc);
+		for (String wildcard : List.of("KERNEL_ANY", "KERNEL_WRITE_ANY")) {
+			assertTrue(Grants.normalize(List.of(wildcard)).contains(GRANTS), wildcard);
+		}
+		var cfg = addPair(configured(ACME, one), "cp-full", TenantAdminServiceImpl.buildFullEntitlements());
+		var response = write(as("cred-pair:root", "/", fullGrants()), ACME, cfg);
+		assertEquals(withSecrets(cfg, MARKER), response);
+		assertEquals(response, read());
+		assertSecrets(oauthRead(), one);
 	}
 
 	@Test
@@ -498,7 +616,7 @@ class TenantUniConfigAcceptanceTest {
 	}
 
 	private TenantAdminBlockingStub parentAdmin() {
-		return as(EDITOR, ACME, "KERNEL_TENANT_ADMIN_CREATE_TENANT", "KERNEL_TENANT_ADMIN_DELETE_TENANT", UPDATE, GET);
+		return as(ADMIN, ACME, fullGrants());
 	}
 
 	private static Kernel.Tenant createDisposable(TenantAdminBlockingStub parent) {

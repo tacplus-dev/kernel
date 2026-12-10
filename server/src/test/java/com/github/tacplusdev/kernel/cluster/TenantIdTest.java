@@ -284,7 +284,7 @@ class TenantIdTest {
 				() -> admin.createTenant(null, Kernel.CreateTenantRequest.newBuilder()
 						.setTenantNamespace(RestoreTenant.NAMESPACE).build())).getCode());
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
-				() -> admin.updateTenantConfig(null, Kernel.SetTenantConfigRequest.newBuilder()
+				() -> admin.updateTenantConfig(TestTenants.rootCaller(), Kernel.SetTenantConfigRequest.newBuilder()
 						.setTenantNamespace(RestoreTenant.NAMESPACE)
 						.setConfig(TenantConfigOuterClass.TenantConfig.getDefaultInstance())
 						.build())).getCode());

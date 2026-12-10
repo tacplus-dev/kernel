@@ -379,7 +379,7 @@ class WorkloadKeyCredentialTest {
 	@Test
 	void updateTenantConfigKeepsTheStoredKeys() throws Exception {
 		Credentials.WorkloadKey key = register(ACME, acmeSubject, KeyRotator.SigAlg.ED25519);
-		admin.updateTenantConfig(null, Kernel.SetTenantConfigRequest.newBuilder()
+		admin.updateTenantConfig(TestTenants.rootCaller(), Kernel.SetTenantConfigRequest.newBuilder()
 				.setTenantNamespace(ACME)
 				.setConfig(TenantConfigOuterClass.TenantConfig.newBuilder()
 						.setKernel(Credentials.KernelTenantConfig.newBuilder()
@@ -488,7 +488,7 @@ class WorkloadKeyCredentialTest {
 	}
 
 	private void setPolicy(String ns, Credentials.WorkloadKeyPolicy policy) throws ProtoException {
-		admin.updateTenantConfig(null, Kernel.SetTenantConfigRequest.newBuilder()
+		admin.updateTenantConfig(TestTenants.rootCaller(), Kernel.SetTenantConfigRequest.newBuilder()
 				.setTenantNamespace(ns)
 				.setConfig(TenantConfigOuterClass.TenantConfig.newBuilder()
 						.setKernel(Credentials.KernelTenantConfig.newBuilder()

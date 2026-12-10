@@ -195,7 +195,7 @@ class BootstrapStratumSliceTest {
 						.addNamespaces("*"))
 				.build();
 
-		admin.updateTenantConfig(null, Kernel.SetTenantConfigRequest.newBuilder()
+		admin.updateTenantConfig(TestTenants.rootCaller(), Kernel.SetTenantConfigRequest.newBuilder()
 				.setTenantNamespace(ACME)
 				.setConfig(TenantConfigOuterClass.TenantConfig.newBuilder()
 						.setKernel(kernel)
@@ -204,7 +204,7 @@ class BootstrapStratumSliceTest {
 		assertEquals(seeds("a:5001"), stored(ACME), "a config naming another slice must not write it");
 		assertEquals(kernel.getCredPairsList(), configMap.getTenantConfigs(ACME).getConfig().getKernel().getCredPairsList());
 
-		admin.updateTenantConfig(null, Kernel.SetTenantConfigRequest.newBuilder()
+		admin.updateTenantConfig(TestTenants.rootCaller(), Kernel.SetTenantConfigRequest.newBuilder()
 				.setTenantNamespace(ACME)
 				.setConfig(TenantConfigOuterClass.TenantConfig.newBuilder().setKernel(kernel))
 				.build());

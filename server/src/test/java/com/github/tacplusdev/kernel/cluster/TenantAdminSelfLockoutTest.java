@@ -231,6 +231,7 @@ class TenantAdminSelfLockoutTest {
 		return Entitlements.TokenEntitlements.newBuilder()
 				.addGrants("KERNEL_TENANT_ADMIN_UPDATE_TENANT_CONFIG")
 				.addGrants("KERNEL_TENANT_ADMIN_GET_TENANT_CONFIG")
+				.addGrants("KERNEL_TENANT_ADMIN_UPDATE_TENANT_GRANTS")
 				.build();
 	}
 

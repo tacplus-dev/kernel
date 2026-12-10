@@ -6,6 +6,7 @@ import com.github.tacplusdev.kernel.authz.InMemoryManager;
 import com.github.tacplusdev.kernel.graphs.Manager;
 import com.github.tacplusdev.kernel.graphs.hazelcast.HazelcastManager;
 import com.github.tacplusdev.kernel.model.chassis.key.ImmutableKey;
+import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
 import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
 import com.github.tacplusdev.kernel.model.types.common.credentials.Credentials;
 import com.github.tacplusdev.kernel.model.types.generated.tenant_config.TenantConfigOuterClass;
@@ -178,6 +179,27 @@ class TenantConfigConcurrentWriteTest {
 	}
 
 	@Test
+	void configEditorCannotOverwriteAConcurrentGrantChange() throws Exception {
+		var policy = Credentials.WorkloadKeyPolicy.newBuilder().setMaxLifetimeSeconds(60).build();
+		setPolicy(adminB, policy);
+		var before = configB.getTenantConfigs(ACME).getConfig();
+		var edited = before.toBuilder();
+		edited.getKernelBuilder().getWorkloadKeyPolicyBuilder().setMaxLifetimeSeconds(120);
+		var concurrent = before.toBuilder();
+		concurrent.getKernelBuilder().addCredPairs(before.getKernel().getCredPairs(0).toBuilder().setId("cp-new"));
+		configA.afterNextRead(ACME, () -> adminB.updateTenantConfig(TestTenants.rootCaller(),
+				Kernel.SetTenantConfigRequest.newBuilder().setTenantNamespace(ACME).setConfig(concurrent).build()));
+
+		var editor = new Caller(
+				"{\"service_entitlements\":{\"grants\":[\"KERNEL_TENANT_ADMIN_UPDATE_TENANT_CONFIG\"]}}", "test");
+		var error = assertThrows(ProtoException.class, () -> adminA.updateTenantConfig(editor,
+				Kernel.SetTenantConfigRequest.newBuilder().setTenantNamespace(ACME).setConfig(edited).build()));
+		assertEquals(ProtoException.PERMISSION_DENIED, error.getCode());
+		configA.assertInterleaved();
+		assertEquals(concurrent.build(), configB.getTenantConfigs(ACME).getConfig());
+	}
+
+	@Test
 	void theBootstrapStratumSeedCannotUndoARevocationCompletedOnAnotherNode() throws Exception {
 		Credentials.WorkloadKey key = register(adminB, KeyRotator.SigAlg.ED25519);
 		String tid = configB.getTenants(ACME).getTid();
@@ -306,7 +328,7 @@ class TenantConfigConcurrentWriteTest {
 
 	private void setPolicy(TenantAdminServiceImpl admin, Credentials.WorkloadKeyPolicy policy)
 			throws ProtoException {
-		admin.updateTenantConfig(null, Kernel.SetTenantConfigRequest.newBuilder()
+		admin.updateTenantConfig(TestTenants.rootCaller(), Kernel.SetTenantConfigRequest.newBuilder()
 				.setTenantNamespace(ACME)
 				.setConfig(TenantConfigOuterClass.TenantConfig.newBuilder()
 						.setKernel(Credentials.KernelTenantConfig.newBuilder()

@@ -4,6 +4,7 @@
 package com.github.tacplusdev.kernel.cluster;
 
 import com.github.tacplusdev.kernel.model.chassis.collection.CollectionRuntime;
+import com.github.tacplusdev.kernel.model.chassis.grpcserver.Authorizer;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
 import com.github.tacplusdev.kernel.model.grants.Grants;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.TenantAdmin;
@@ -14,6 +15,7 @@ import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.spec.Spec;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
+import com.github.tacplusdev.kernel.model.types.services.kernel.TenantAdminGrpc;
 import com.github.tacplusdev.kernel.model.types.services.stratum.Stratum;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
 
@@ -25,13 +27,14 @@ import com.google.protobuf.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
  * TenantAdminServiceImpl is kernel's single tenant/project control plane
- * (the {@code TenantAdmin} C2S service). It implements all twelve
+ * (the {@code TenantAdmin} C2S service). It implements the
  * RPCs over the uniform namespace tree (ROOT "/" + tenants + projects).
  *
  * <p>Tenants/projects live in the kernel {@link ConfigMap} keyed by their full
@@ -46,7 +49,7 @@ import org.slf4j.LoggerFactory;
  * each method's {@code target_namespace_field} (caller must be at-or-above the
  * target), so the handler TRUSTS the inbound namespace strings and does not
  * re-derive or re-check the caller's namespace for authorization. The
- * {@link Caller} is consulted only for the SetTenantConfig self-lockout guard.
+ * handler uses the verified {@link Caller} for grant delegation and the self-lockout guard.
  *
  * <p>GetTenantConfig and UpdateTenantConfig return a copy with tenant secrets
  * redacted. The stored config retains the values oauth reads.
@@ -56,6 +59,8 @@ import org.slf4j.LoggerFactory;
  */
 public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
     private static final Logger logger = LoggerFactory.getLogger(TenantAdminServiceImpl.class);
+
+    static final String GRANT_MANAGEMENT = "KERNEL_TENANT_ADMIN_UPDATE_TENANT_GRANTS";
 
     /** Canonical root of the tenant subtree; every tenant namespace lives under it. */
     private static final String TENANTS_ROOT = "/tenants";
@@ -345,11 +350,63 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
             throw new ProtoException(ProtoException.INVALID_ARGUMENT,
                     "workload_key_policy durations must not be negative");
         }
-        TenantConfigOuterClass.TenantConfig newConfig =
-                keepStoredSlices(request.getConfig(), configMap.getTenantConfigs(ns).getConfig());
-        List<Credentials.CredPair> credPairs = newConfig.getKernel().getCredPairsList();
-
         Entitlements.TokenEntitlements ceiling = ceilingOf(ns, tenant);
+        TenantConfigWrites.Change change = current -> {
+            var merged = keepStoredSlices(request.getConfig(), current.getConfig());
+            checkConfigWrite(caller, ns, ceiling, current.getConfig(), merged, false);
+            return current.toBuilder().setTenantName(ns).setConfig(merged).build();
+        };
+        // Preflight against the stored config, then repeat the same checks on every CAS attempt.
+        change.apply(configMap.getTenantConfigs(ns));
+        var written = TenantConfigWrites.update(configMap, ns, change).entry().getConfig();
+        writeIdentitySnapshot.run();
+        logger.info("UpdateTenantConfig ns={} cred_pairs={}", ns, written.getKernel().getCredPairsCount());
+        return TenantConfigSecrets.redact(written);
+    }
+
+    @Override
+    public Kernel.UpdateTenantGrantsResponse updateTenantGrants(Caller caller, Kernel.UpdateTenantGrantsRequest request)
+            throws ProtoException {
+        String ns = require(request.getTenantNamespace(), "tenant_namespace");
+        rejectReserved(ns);
+        Kernel.Tenant tenant = configMap.getTenants(ns);
+        if (tenant.getName().isEmpty()) {
+            throw new ProtoException(ProtoException.NOT_FOUND, "no tenant at " + ns);
+        }
+        var ceiling = ceilingOf(ns, tenant);
+        var written = TenantConfigWrites.update(configMap, ns, current -> {
+            var merged = current.getConfig().toBuilder();
+            merged.getKernelBuilder().clearCredPairs().addAllCredPairs(request.getCredPairsList());
+            var config = merged.build();
+            checkConfigWrite(caller, ns, ceiling, current.getConfig(), config, true);
+            return current.toBuilder().setTenantName(ns).setConfig(config).build();
+        }).entry().getConfig();
+        writeIdentitySnapshot.run();
+        logger.info("UpdateTenantGrants ns={} cred_pairs={}", ns, written.getKernel().getCredPairsCount());
+        return Kernel.UpdateTenantGrantsResponse.newBuilder().addAllCredPairs(written.getKernel().getCredPairsList())
+                .build();
+    }
+
+    private void checkConfigWrite(Caller caller, String ns, Entitlements.TokenEntitlements ceiling,
+            TenantConfigOuterClass.TenantConfig stored, TenantConfigOuterClass.TenantConfig requested,
+            boolean grantsRpc) throws ProtoException {
+        var changes = TenantConfigAuthority.between(stored, requested);
+        if (grantsRpc || changes.other() || !changes.credPairIds().isEmpty()) {
+            var own = TenantConfigAuthority.callerEntitlements(caller);
+            if (!Authorizer.serviceEntitlementsGrantRPC(own, Kernel.getDescriptor().getPackage(),
+                    TenantAdminGrpc.getUpdateTenantGrantsMethod().getFullMethodName())) {
+                String field = changes.other() ? TenantConfigAuthority.otherFieldName(stored, requested)
+                        : "kernel.cred_pairs " + changes.credPairIds();
+                throw new ProtoException(ProtoException.PERMISSION_DENIED, field + " requires " + GRANT_MANAGEMENT);
+            }
+            checkPairScope(stored.getKernel().getCredPairsList(), changes.credPairIds(), own);
+            checkPairScope(requested.getKernel().getCredPairsList(), changes.credPairIds(), own);
+            if (changes.other() && !entitlementsSubsetOf(ceiling == null ? buildFullEntitlements() : ceiling, own)) {
+                throw new ProtoException(ProtoException.PERMISSION_DENIED,
+                        TenantConfigAuthority.otherFieldName(stored, requested) + " requires the full tenant ceiling");
+            }
+        }
+        List<Credentials.CredPair> credPairs = requested.getKernel().getCredPairsList();
 
         // Invariant 1: every cred_pair's entitlements ⊆ the tenant's ceiling.
         for (Credentials.CredPair cp : credPairs) {
@@ -392,18 +449,16 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
                                 + "' (self-lockout guard); rotate in two steps");
             }
         }
+    }
 
-        // Merge again at the write (kernel#115) to keep concurrent workload key
-        // changes and resolve markers against the latest stored secrets.
-        TenantConfigOuterClass.TenantConfig written = TenantConfigWrites.update(configMap, ns,
-                current -> Kernel.TenantConfigEntry.newBuilder()
-                        .setTenantName(ns)
-                        .setConfig(keepStoredSlices(request.getConfig(), current.getConfig()))
-                        .build())
-                .entry().getConfig();
-        writeIdentitySnapshot.run();
-        logger.info("SetTenantConfig ns={} cred_pairs={}", ns, credPairs.size());
-        return TenantConfigSecrets.redact(written);
+    private static void checkPairScope(List<Credentials.CredPair> pairs, Set<String> changedIds,
+            Entitlements.TokenEntitlements own) throws ProtoException {
+        for (var pair : pairs) {
+            if (changedIds.contains(pair.getId()) && !entitlementsSubsetOf(pair.getEntitlements(), own)) {
+                throw new ProtoException(ProtoException.PERMISSION_DENIED,
+                        "cred_pair '" + pair.getId() + "' requires entitlements outside the caller's delegation scope");
+            }
+        }
     }
 
     /**

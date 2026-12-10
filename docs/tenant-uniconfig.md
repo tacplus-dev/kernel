@@ -15,10 +15,40 @@ must hold the RPC's grant.
 | RPC | Grant | What it does |
 |---|---|---|
 | `TenantAdmin.GetTenantConfig` | `KERNEL_TENANT_ADMIN_GET_TENANT_CONFIG` | Returns the tenant's config, secrets as `REDACTED`. |
-| `TenantAdmin.UpdateTenantConfig` | `KERNEL_TENANT_ADMIN_UPDATE_TENANT_CONFIG` | Replaces the whole config; returns it, secrets as `REDACTED`. |
+| `TenantAdmin.UpdateTenantConfig` | `KERNEL_TENANT_ADMIN_UPDATE_TENANT_CONFIG` | Replaces the whole config; returns it, secrets as `REDACTED`. Changes no one's authority on this grant alone (below). |
+| `TenantAdmin.UpdateTenantGrants` | `KERNEL_TENANT_ADMIN_UPDATE_TENANT_GRANTS` | Replaces only `kernel.cred_pairs`. Its grant is the tenant's grant-management authority. |
 
 A grant for `/tenants/a` does not reach `/tenants/b`, and the update grant alone does not read (tested). A person's
 access token works the same as a cred-pair token.
+
+### Grant-management authority (built 2026-12-10)
+
+Jody's decision (tacplus#1169, 2026-12-10): a config edit entitlement alone cannot grant or elevate privileges for any
+principal. A separately authorized grant administrator may, within its own delegation scope.
+
+- **Authority-bearing fields** (`TenantConfigAuthority`, fail closed): every TenantConfig field except a reviewed list
+  of non-authority ones: `kernel.workload_keys` and the `stratum` slice (kernel keeps the stored ones anyway),
+  `kernel.workload_key_policy`, `CredPair.description`, `OAuthProvider.client_secret`,
+  `OAuthTenantConfig.signin_idp_client_secret`, and the tacplus-injected `trace_id`/`noop`. So `kernel.cred_pairs`
+  (credentials and their grants), `opa.entitlements_policy` (maps people's claims to their entitlements),
+  `opa.proxy_policy` (access policy), oauth's providers, claim matchers and sign-in (who becomes a principal), and any
+  field added later, product slices included, are authority-bearing until someone reviews them.
+- **UpdateTenantConfig** with only `KERNEL_TENANT_ADMIN_UPDATE_TENANT_CONFIG`: non-authority edits succeed (workload
+  key policy, a pair's description, secret rotation); any authority-bearing change is PERMISSION_DENIED and the
+  config is unchanged.
+- **Grant administrator** = a caller whose own token also holds `KERNEL_TENANT_ADMIN_UPDATE_TENANT_GRANTS` (checked
+  with the generated authorizer's own grant check). Its scope is its own token's entitlements:
+  - a cred_pair added, removed, or changed in an authority-bearing field must hold, before and after, entitlements
+    within the caller's own (`entitlementsSubsetOf`: grants, data_grants, principal_scope); so it can neither give
+    more than it holds nor remove or rewrite a principal that holds more than it does;
+  - any other authority-bearing change (policy, identity sources, unreviewed fields) needs the caller to hold the
+    tenant's whole ceiling (full entitlements when the tenant is unbounded): their effect cannot be bounded field by
+    field, and person tokens are not bounded by the tenant ceiling at mint.
+- The tenant ceiling, min-admin and self-lockout invariants apply to both RPCs as before. The checks run against the
+  stored entry inside the compare-and-set, so a concurrent write cannot make a checked diff stale.
+- Root and ancestors: their tokens hold `KERNEL_ANY`, which the generated catalog expands to include the new grant;
+  their writes are unchanged (tested). A verified token is required: a handler call with no Caller changes no
+  authority.
 
 Secrets are write-only. These are `oauth.providers[].client_secret` and `oauth.signin_idp_client_secret`. To keep a
 stored secret, send back the `REDACTED` value you read. Kernel keeps the stored value when the provider's
@@ -34,9 +64,6 @@ TenantConfig that is not handled.
 
 ## Gaps the tests show (not fixed)
 
-- **Self-granting.** A holder of only the update grant can add a cred_pair, or widen its own, with any grant up to
-  the tenant's ceiling. `TenantAdminServiceImpl.updateTenantConfig` checks the ceiling only.
-  See `delegatedEditorCannotGrantItselfMore` (disabled) and `today_delegatedEditorGrantsItselfMore`.
 - **No history.** There are no versions, author, time or trace id; a write replaces in place.
 - **No partial write and no granular setters.**
 
@@ -79,9 +106,10 @@ message ConfigChange { oneof change {
   `missing_secrets` and the call is refused. Under UpdateConfig, an empty or `REDACTED` secret keeps the stored one.
   Neither ever returns a value.
 - **Authority over the changes:** each ConfigChange maps to the slice it touches. Credential changes
-  (`put_cred_pair`/`remove_cred_pair`, and SetConfig's diff of `kernel.cred_pairs`) also need the caller's own token
-  to hold every grant written (no self-granting). Product slices need the product's grant. A broad SetConfig
-  must pass the check for every entry its diff changes.
+  (`put_cred_pair`/`remove_cred_pair`, and SetConfig's diff of `kernel.cred_pairs`) need
+  `KERNEL_TENANT_ADMIN_UPDATE_TENANT_GRANTS` and the delegation scope above (built for UpdateTenantConfig and
+  UpdateTenantGrants). Product slices need the product's grant. A broad SetConfig must pass the check for every
+  entry its diff changes.
 - **Granular setters** are the product's RPCs (the dog's rules). Each is one typed ConfigChange, sent through the
   same write path with the product's entitlement. It writes the same document, so GetConfig shows it.
 - **Concurrency:** every path writes through `TenantConfigWrites.update` (compare-and-set). `expected_revision`
@@ -109,8 +137,9 @@ message ConfigChange { oneof change {
    succeed and report what it deleted?
 2. Should **UpdateTenantConfig** become an alias of SetConfig, with the deletion warning, or stay as it is until it
    is removed?
-3. **Self-granting**: should a cred_pair's grants be bounded by the writer's own token? This would also apply to
-   root and ancestor admins. If not, which grant authorizes credential changes?
+3. ~~Self-granting~~: decided 2026-12-10 and built (above). Open: which oauth `signin` sub-fields and whether
+   `opa.proxy_policy` may be reviewed as non-authority (both fail closed today); and should mint bound a person's
+   OPA-evaluated entitlements by the tenant ceiling, as cred_pairs are?
 4. **Provider identity**: is `issuer_url` + `client_id` the right key for keeping a secret? If a tenant re-points
    `client_id`, it must then resupply the secret.
 5. **History storage**: should the revisions live in the tenant's Stratum (re-scope of 2026-11-19), with kernel

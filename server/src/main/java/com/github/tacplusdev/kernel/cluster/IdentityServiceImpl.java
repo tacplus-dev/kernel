@@ -5094,6 +5094,27 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		// A deleted tenant's services get no new certificate either.
 		namespaceOfSubject(spiffeId);
 
+		long now = Instant.now().getEpochSecond();
+		X509.X509CertChain certChain = signX509MintChain(traceId, originalCertRequest, spiffeId, signingCa,
+				serviceCaReader, serviceCaWriter, now, maxTokenLifetimeSeconds, defaultTokenExpirySeconds, startNanos);
+
+		logger.info("X509Mint: spiffeId={}, keyId={}",
+				spiffeId, request.getCertRequest().getKey().getId());
+
+		return certChain;
+	}
+
+	/**
+	 * The certificate half of X509Mint, run once the caller token is verified and
+	 * its tenant checked: resolves the intermediate CA, builds kernel's cert request
+	 * and signs it. Split out of doX509Mint so tests run the real path.
+	 */
+	static X509.X509CertChain signX509MintChain(
+			String traceId, X509.X509CertRequest originalCertRequest, String spiffeId,
+			ImmutableCertChain signingCa,
+			Function<String, X509.X509CertChain> serviceCaReader,
+			BiConsumer<String, X509.X509CertChain> serviceCaWriter,
+			long now, long maxLifetimeSeconds, long defaultLifetimeSeconds, long startNanos) throws Exception {
 		// Intermediate CA state is keyed by bare service name, matching the
 		// ManageCert path. The full SPIFFE URI remains the leaf cert identity.
 		String serviceName = SpiffeIds.serviceName(spiffeId);
@@ -5103,7 +5124,14 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		}
 		logger.info("X509Mint[{}] resolving intermediate CA service={}, spiffeId={}",
 				traceId, serviceName, spiffeId);
-		ImmutableCertChain intermediateCa = getOrCreateIntermediateCa(traceId, serviceName, signingCa);
+		// Delegates to ServiceIntermediateCa, which is the single
+		// implementation shared with TlsCertServiceImpl.ManageCert. The two
+		// services each used to carry their own copy guarded by synchronized
+		// on their own instance, so nothing serialized a concurrent X509Mint and
+		// ManageCert for the same service and both could sign an intermediate the
+		// other's write then dropped.
+		ImmutableCertChain intermediateCa = ServiceIntermediateCa.getOrCreate(
+				serviceName, serviceCaReader, serviceCaWriter, signingCa, traceId, logger);
 		logger.info("X509Mint[{}] intermediate CA ready service={} in {}ms",
 				traceId, serviceName, elapsedMillis(startNanos));
 
@@ -5111,10 +5139,9 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		// the caller. Nothing identity- or constraint-bearing is carried over from
 		// the request body: the caller supplies a public key and a requested
 		// expiry, and kernel decides everything the certificate asserts.
-		long now = Instant.now().getEpochSecond();
 		X509.X509CertRequest kernelRequest = kernelCertRequest(
 				originalCertRequest, spiffeId, serviceName, now,
-				maxTokenLifetimeSeconds, defaultTokenExpirySeconds);
+				maxLifetimeSeconds, defaultLifetimeSeconds);
 
 		// Sign the kernel-built cert request with the intermediate CA.
 		logger.info("X509Mint[{}] signing leaf service={}, keyId={}, issuer={}, exp={}, dnsSans={}, uriSans={}",
@@ -5134,9 +5161,6 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 				.addChain(leafCert)
 				.addChain(intermediateCa.leaf().getProto())
 				.build();
-
-		logger.info("X509Mint: spiffeId={}, keyId={}",
-				spiffeId, request.getCertRequest().getKey().getId());
 
 		return certChain;
 	}
@@ -5232,22 +5256,6 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 
 	private static long elapsedMillis(long startNanos) {
 		return (System.nanoTime() - startNanos) / 1_000_000L;
-	}
-
-	/**
-	 * Gets or creates a per-service intermediate CA.
-	 *
-	 * <p>Delegates to {@link ServiceIntermediateCa}, which is the single
-	 * implementation shared with {@code TlsCertServiceImpl.ManageCert}. The two
-	 * services each used to carry their own copy guarded by {@code synchronized}
-	 * on their own instance, so nothing serialized a concurrent X509Mint and
-	 * ManageCert for the same service and both could sign an intermediate the
-	 * other's write then dropped.
-	 */
-	private ImmutableCertChain getOrCreateIntermediateCa(
-			String traceId, String serviceName, ImmutableCertChain rootCa) throws Exception {
-		return ServiceIntermediateCa.getOrCreate(
-				serviceName, serviceCaReader, serviceCaWriter, rootCa, traceId, logger);
 	}
 
 	// ========================================================================

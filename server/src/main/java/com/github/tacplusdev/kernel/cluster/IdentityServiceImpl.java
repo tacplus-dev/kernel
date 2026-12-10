@@ -73,9 +73,10 @@ import org.slf4j.LoggerFactory;
  * <li><b>X509Mint:</b> signs X.509 certificates under per-service intermediate CAs.
  * Authenticates caller via bearer token (which must carry a canonical
  * SPIFFE URI in its {@code sub} claim — see {@link SpiffeIds}), creates a
- * per-SPIFFE-URI intermediate CA (signed by root CA, pathlen:0), signs the
+ * per-service intermediate CA (signed by root CA, pathlen:0; a workload uses
+ * its owning service's), signs the
  * caller-provided public key with the SPIFFE URI as URI SAN, and returns
- * an X509CertChain (leaf + intermediate). The same SPIFFE URI keys the
+ * an X509CertChain (leaf + intermediate). The same service name keys the
  * intermediate CA in {@link TlsCertServiceImpl}, so both cert-issuing paths
  * produce certs under one consistent per-service intermediate.</li>
  * </ul>
@@ -5117,13 +5118,21 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			long now, long maxLifetimeSeconds, long defaultLifetimeSeconds, long startNanos) throws Exception {
 		// Intermediate CA state is keyed by bare service name, matching the
 		// ManageCert path. The full SPIFFE URI remains the leaf cert identity.
+		// A workload (a coop pigeon, spiffe://.../services/<svc>/workloads/<name>)
+		// is signed under its owning service's intermediate: one intermediate per
+		// service, as ServiceIntermediateCa's state and lock keys assume, not one
+		// per workload run. Keying it by the workload path also named the
+		// intermediate "<svc>/workloads/<name> Intermediate CA", past RFC 5280's
+		// 64-character CN bound for a pigeon's 26-character run id, and
+		// BouncyCastle refused to build it.
 		String serviceName = SpiffeIds.serviceName(spiffeId);
 		if (serviceName.isEmpty()) {
 			throw new StatusException(Status.PERMISSION_DENIED,
 					"X509Mint requires a service SPIFFE URI; sub has no service path: " + spiffeId);
 		}
-		logger.info("X509Mint[{}] resolving intermediate CA service={}, spiffeId={}",
-				traceId, serviceName, spiffeId);
+		String caServiceName = SpiffeIds.owningServiceName(spiffeId);
+		logger.info("X509Mint[{}] resolving intermediate CA service={}, caService={}, spiffeId={}",
+				traceId, serviceName, caServiceName, spiffeId);
 		// Delegates to ServiceIntermediateCa, which is the single
 		// implementation shared with TlsCertServiceImpl.ManageCert. The two
 		// services each used to carry their own copy guarded by synchronized
@@ -5131,9 +5140,9 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		// ManageCert for the same service and both could sign an intermediate the
 		// other's write then dropped.
 		ImmutableCertChain intermediateCa = ServiceIntermediateCa.getOrCreate(
-				serviceName, serviceCaReader, serviceCaWriter, signingCa, traceId, logger);
+				caServiceName, serviceCaReader, serviceCaWriter, signingCa, traceId, logger);
 		logger.info("X509Mint[{}] intermediate CA ready service={} in {}ms",
-				traceId, serviceName, elapsedMillis(startNanos));
+				traceId, caServiceName, elapsedMillis(startNanos));
 
 		// Build the cert request kernel signs from kernel's own verified view of
 		// the caller. Nothing identity- or constraint-bearing is carried over from

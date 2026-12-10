@@ -121,4 +121,17 @@ public final class SpiffeIds {
 	public static String serviceName(String spiffeId) {
 		return Spiffe.servicePathFromSpiffe(spiffeId);
 	}
+
+	/**
+	 * The service a service or workload SPIFFE URI belongs to: its bare service
+	 * label, with any {@code /workloads/<child>} suffix dropped. For a service
+	 * id it equals {@link #serviceName}; for
+	 * {@code spiffe://<td>/tenants/<tid>/services/tenantecho/workloads/pigeon-<run>}
+	 * it is {@code tenantecho}.
+	 */
+	public static String owningServiceName(String spiffeId) {
+		String path = serviceName(spiffeId);
+		int slash = path.indexOf('/');
+		return slash < 0 ? path : path.substring(0, slash);
+	}
 }

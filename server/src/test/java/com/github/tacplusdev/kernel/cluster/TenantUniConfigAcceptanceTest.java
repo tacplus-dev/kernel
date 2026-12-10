@@ -1,0 +1,613 @@
+// Copyright (c) 2026 Jody Scott
+// SPDX-License-Identifier: Apache-2.0
+package com.github.tacplusdev.kernel.cluster;
+
+import com.github.tacplusdev.kernel.authz.InMemoryManager;
+import com.github.tacplusdev.kernel.model.chassis.grpcserver.Authorizer;
+import com.github.tacplusdev.kernel.model.chassis.servicemanager.Auth;
+import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
+import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.TenantAdmin;
+import com.github.tacplusdev.kernel.model.types.common.credentials.Credentials;
+import com.github.tacplusdev.kernel.model.types.generated.entitlements.Entitlements;
+import com.github.tacplusdev.kernel.model.types.generated.tenant_config.TenantConfigOuterClass.TenantConfig;
+import com.github.tacplusdev.kernel.model.types.services.kernel.ConfigStateServiceGrpc;
+import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
+import com.github.tacplusdev.kernel.model.types.services.kernel.TenantAdminGrpc;
+import com.github.tacplusdev.kernel.model.types.services.kernel.TenantAdminGrpc.TenantAdminBlockingStub;
+import com.github.tacplusdev.kernel.model.types.services.oauth.Oauth;
+import com.github.tacplusdev.kernel.model.types.services.opa.Opa;
+import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
+import com.github.tacplusdev.kernel.model.types.sys.opalib.Opalib;
+import com.github.tacplusdev.kernel.tacplusbackend.SecurityAuthenticator;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.CaMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigStateServiceServer;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.IdentityMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
+import com.google.protobuf.Message;
+import com.google.protobuf.Timestamp;
+import com.google.protobuf.util.JsonFormat;
+import io.grpc.ClientInterceptor;
+import io.grpc.ManagedChannel;
+import io.grpc.ManagedChannelBuilder;
+import io.grpc.Metadata;
+import io.grpc.Server;
+import io.grpc.ServerBuilder;
+import io.grpc.ServerInterceptors;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
+import io.grpc.stub.MetadataUtils;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class TenantUniConfigAcceptanceTest {
+	private static final String ACME = "/tenants/acme";
+	private static final String BETA = "/tenants/beta";
+	private static final String DISPO = ACME + "/dispo";
+	private static final String DOMAIN = "test.schematic.io";
+	private static final String ISSUER = "https://idp.example.com";
+	private static final String MARKER = "REDACTED";
+	private static final String GET = "KERNEL_TENANT_ADMIN_GET_TENANT_CONFIG";
+	private static final String UPDATE = "KERNEL_TENANT_ADMIN_UPDATE_TENANT_CONFIG";
+	private static final String EDITOR = "cred-pair:cp-editor";
+	private static final String READER = "cred-pair:cp-reader";
+	private static final String PERSON = "spiffe://" + DOMAIN + "/users/person";
+	private static final String SERVICE = "server/src/main/java/com/github/tacplusdev/kernel/cluster/TenantAdminServiceImpl.java:";
+	private static final String WRITE_ECHO = "kernel#35 fails today: update returns the stored config at " + SERVICE + "398";
+	private static final String READ_ECHO = "kernel#35 fails today: get returns entry.getConfig() at " + SERVICE + "317";
+	private static final String MARKER_STORED = "kernel#35 fails today: writes the requested OAuth slice literally at " + SERVICE + "393";
+
+	private final String one = "sentinel-secret-ONE-" + UUID.randomUUID();
+	private final String two = "sentinel-secret-TWO-" + UUID.randomUUID();
+	private final List<JwkOuterClass.Jwk> verifyingKeys = new CopyOnWriteArrayList<>();
+	@TempDir Path disk;
+	private KeyRotator rotator;
+	private InMemoryManager manager;
+	private ConfigMap configMap;
+	private IdentitySnapshot snapshot;
+	private ConfigStateServiceServer stateServer;
+	private Server server;
+	private ManagedChannel channel;
+
+	@BeforeEach
+	void start() throws Exception {
+		rotator = new KeyRotator(3600, 86_400, verifyingKeys::add,
+				kid -> verifyingKeys.removeIf(j -> j.getKid().equals(kid)), () -> verifyingKeys, null);
+		rotator.start();
+		manager = new InMemoryManager();
+		configMap = new ConfigMap(manager);
+		seed(ACME, "acme");
+		seed(BETA, "beta");
+		startServer();
+	}
+
+	private void startServer() throws Exception {
+		var authorizer = new Authorizer(new LocalJwkSource(() -> verifyingKeys));
+		TenantAdmin.registerMethodAuth(authorizer);
+		snapshot = new IdentitySnapshot(disk.toString(), null, null, null, () -> {
+			try {
+				return ClusterServer.snapshotConfigState(configMap);
+			} catch (Exception e) {
+				throw new IllegalStateException(e);
+			}
+		}, null, null, null);
+		var impl = new TenantAdminServiceImpl(configMap, () -> DOMAIN, snapshot::save);
+		var authenticator = new SecurityAuthenticator();
+		authenticator.setKeyProvider(() -> JwkOuterClass.Jwks.newBuilder().addAllKeys(verifyingKeys).build());
+		stateServer = new ConfigStateServiceServer(manager, authenticator);
+		server = ServerBuilder.forPort(0)
+				.intercept(Authorizer.headerCaptureInterceptor())
+				.intercept(Auth.requestIdInterceptor())
+				.addService(new TenantAdmin(impl, authorizer))
+				.addService(ServerInterceptors.interceptForward(stateServer.bindService(), authenticator.callerInterceptor()))
+				.build().start();
+		channel = ManagedChannelBuilder.forAddress("localhost", server.getPort()).usePlaintext().build();
+	}
+
+	private void stopServer() throws InterruptedException {
+		if (channel != null) channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+		if (server != null) server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+		if (stateServer != null) stateServer.close();
+	}
+
+	@AfterEach
+	void stop() throws Exception {
+		try {
+			stopServer();
+		} finally {
+			rotator.stop();
+		}
+	}
+
+	private void reload() throws Exception {
+		stopServer();
+		var saved = snapshot.load();
+		assertNotNull(saved, "the mutating RPC must have written the kernel disk snapshot");
+		manager = new InMemoryManager();
+		configMap = new ConfigMap(manager);
+		ClusterServer.rehydrateFromSnapshot(saved, new IdentityMap(manager), new CaMap(manager),
+				new WorkloadMap(manager), configMap);
+		startServer();
+	}
+
+	private void seed(String ns, String name) throws Exception {
+		configMap.putTenants(ns, Kernel.Tenant.newBuilder().setName(name)
+				.setStatus(Kernel.TenantStatus.TENANT_STATUS_ACTIVE).setConstraints(constraints()).build());
+		configMap.putTenantConfigs(ns, Kernel.TenantConfigEntry.newBuilder()
+				.setTenantName(ns).setConfig(baseline(ns)).build());
+	}
+
+	private static Kernel.Constraints constraints() {
+		return Kernel.Constraints.newBuilder()
+				.setEntitlementsCeiling(TenantAdminServiceImpl.buildFullEntitlements()).build();
+	}
+
+	private static Entitlements.TokenEntitlements grants(String... names) {
+		return Entitlements.TokenEntitlements.newBuilder().addAllGrants(List.of(names)).build();
+	}
+
+	private TenantConfig baseline(String ns) {
+		var editor = Credentials.CredPair.newBuilder().setId("cp-editor").setTenantName(ns)
+				.setPublicKey(verifyingKeys.getFirst()).setEntitlements(grants(UPDATE)).addNamespaces("*").build();
+		var retired = editor.toBuilder().setId("cp-retired")
+				.setExpiresAt(Timestamp.newBuilder().setSeconds(1_735_689_600L));
+		var reader = editor.toBuilder().setId("cp-reader").setEntitlements(grants(GET));
+		return TenantConfig.newBuilder().setKernel(Credentials.KernelTenantConfig.newBuilder()
+				.addCredPairs(editor).addCredPairs(retired).addCredPairs(reader)).build();
+	}
+
+	private TokenWrapper token(String subject, String ns) {
+		long now = Instant.now().getEpochSecond();
+		var token = TokenWrapper.create().setSubject(subject).setIssuer("https://kernel.test/oidc")
+				.setAudience("kernel").setIssuedAt(now).setExpiration(now + 3600).setJTI(UUID.randomUUID().toString());
+		token.setNamespace(ns);
+		return token;
+	}
+
+	private ClientInterceptor bearer(TokenWrapper token) {
+		token.sign(rotator.getActiveSigningKey(KeyRotator.SigAlg.ED25519));
+		var headers = new Metadata();
+		headers.put(Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER), "Bearer " + token.getBase64());
+		return MetadataUtils.newAttachHeadersInterceptor(headers);
+	}
+
+	private TenantAdminBlockingStub as(String subject, String ns, String... names) {
+		var token = token(subject, ns);
+		if (subject.equals(PERSON)) {
+			token.setSubType("user");
+			token.setTokenUse("access");
+			token.setPrincipal(subject);
+		}
+		token.setServiceEntitlements(grants(names));
+		return TenantAdminGrpc.newBlockingStub(channel).withInterceptors(bearer(token));
+	}
+
+	private static TenantConfig write(TenantAdminBlockingStub stub, String ns, TenantConfig cfg) {
+		return stub.updateTenantConfig(Kernel.SetTenantConfigRequest.newBuilder()
+				.setTenantNamespace(ns).setConfig(cfg).build());
+	}
+
+	private static TenantConfig read(TenantAdminBlockingStub stub, String ns) {
+		return stub.getTenantConfig(Kernel.GetTenantConfigRequest.newBuilder().setTenantNamespace(ns).build());
+	}
+
+	private TenantConfig write(TenantConfig cfg) {
+		return write(as(EDITOR, ACME, UPDATE), ACME, cfg);
+	}
+
+	private TenantConfig read() {
+		return read(as(READER, ACME, GET), ACME);
+	}
+
+	private Oauth.OAuthTenantConfig oauthRead() {
+		return oauthRead(ACME, ACME);
+	}
+
+	// The tenant pin admits an exact top-level tenant. Shared /system OAuth also serves nested tenants.
+	private Oauth.OAuthTenantConfig oauthRead(String oauthNamespace, String tenantKey) {
+		var token = token(SpiffeIds.build(DOMAIN, oauthNamespace, "oauth"), oauthNamespace);
+		token.setSubType("service");
+		token.setServiceName("oauth");
+		var row = ConfigStateServiceGrpc.newBlockingStub(channel).withInterceptors(bearer(token))
+				.getTenantConfigs(Kernel.TenantConfigsGetRequest.newBuilder().setKey(tenantKey).build());
+		assertTrue(row.getFound());
+		assertEquals(tenantKey, row.getValue().getTenantName());
+		var cfg = row.getValue().getConfig();
+		assertEquals(TenantConfig.newBuilder().setOauth(cfg.getOauth()).build(), cfg, "OAuth slice projection");
+		return cfg.getOauth();
+	}
+
+	private static Oauth.OAuthProvider provider(String issuer, String secret) {
+		return Oauth.OAuthProvider.newBuilder().setIssuerUrl(issuer).setClientId("oauth-client").setClientSecret(secret).build();
+	}
+
+	private static Opa.OpaTenantConfig opa(String entryPoint) {
+		return Opa.OpaTenantConfig.newBuilder().setEntitlementsPolicy(Opalib.OpaPolicy.newBuilder()
+				.setEntryPoint(entryPoint).setCreated(1_735_689_600L)).build();
+	}
+
+	private TenantConfig configured(String ns, String secret) {
+		var cfg = baseline(ns).toBuilder().setOpa(opa("allow"));
+		cfg.getKernelBuilder().getWorkloadKeyPolicyBuilder().setMaxLifetimeSeconds(3600);
+		cfg.getOauthBuilder().setSigninIdpClientSecret(secret).addProviders(provider(ISSUER, secret))
+				.addClaimMatchers(Oauth.ClaimMatcher.newBuilder().setProviderIssuerUrl(ISSUER)
+						.setClaimKey("team").setClaimValue("blue"));
+		return cfg.build();
+	}
+
+	private static TenantConfig withSecrets(TenantConfig original, String secret) {
+		var cfg = original.toBuilder();
+		cfg.getOauthBuilder().setSigninIdpClientSecret(secret).getProvidersBuilder(0).setClientSecret(secret);
+		return cfg.build();
+	}
+
+	private static void assertSecrets(Oauth.OAuthTenantConfig oauth, String expected) {
+		assertEquals(1, oauth.getProvidersCount());
+		assertEquals(ISSUER, oauth.getProviders(0).getIssuerUrl());
+		assertAll(
+				() -> assertEquals(expected, oauth.getProviders(0).getClientSecret(), "provider client_secret"),
+				() -> assertEquals(expected, oauth.getSigninIdpClientSecret(), "signin_idp_client_secret"));
+	}
+
+	private static void assertNoSentinel(Object anyCallerVisibleOutput, String... sentinels) throws Exception {
+		var representations = new ArrayList<String>();
+		representations.add(anyCallerVisibleOutput.toString());
+		if (anyCallerVisibleOutput instanceof Message message) {
+			representations.add(JsonFormat.printer().print(message));
+		} else if (anyCallerVisibleOutput instanceof StatusRuntimeException error) {
+			representations.add(String.valueOf(error.getStatus().getDescription()));
+			Metadata trailers = error.getTrailers();
+			if (trailers != null) {
+				representations.add(trailers.toString());
+				for (String key : trailers.keys()) {
+					if (key.endsWith(Metadata.BINARY_HEADER_SUFFIX)) {
+						for (byte[] value : trailers.getAll(Metadata.Key.of(key, Metadata.BINARY_BYTE_MARSHALLER))) {
+							representations.add(new String(value, StandardCharsets.ISO_8859_1));
+						}
+					} else {
+						trailers.getAll(Metadata.Key.of(key, Metadata.ASCII_STRING_MARSHALLER)).forEach(representations::add);
+					}
+				}
+			}
+		}
+		for (String value : representations) {
+			for (String secret : sentinels) {
+				assertFalse(value.contains(secret), "caller-visible output contains a sentinel secret");
+			}
+		}
+	}
+
+	private static StatusRuntimeException expect(Status.Code code, Executable call) {
+		var error = assertThrows(StatusRuntimeException.class, call, "expected RPC status " + code);
+		assertEquals(code, error.getStatus().getCode(), error.getStatus()::toString);
+		return error;
+	}
+
+	private static void assertNamesField(StatusRuntimeException error, String field) {
+		var description = error.getStatus().getDescription();
+		assertNotNull(description);
+		assertTrue(description.replace("_", "").toLowerCase(Locale.ROOT).contains(field), description);
+	}
+
+	@Test
+	void oauthReadsBothWrittenSecrets() {
+		write(configured(ACME, one));
+		assertSecrets(oauthRead(), one);
+	}
+
+	@Test
+	@Disabled(WRITE_ECHO)
+	void updateResponseHidesSecrets() throws Exception {
+		assertNoSentinel(write(configured(ACME, one)), one);
+	}
+
+	/** Characterizes today's behaviour; it must be inverted when update responses are sanitized. */
+	@Test
+	void today_updateEchoesBothSecrets() {
+		assertSecrets(write(configured(ACME, one)).getOauth(), one);
+	}
+
+	@Test
+	@Disabled(READ_ECHO)
+	void getResponseHidesSecrets() throws Exception {
+		write(configured(ACME, one));
+		assertNoSentinel(read(), one);
+	}
+
+	/** Characterizes today's behaviour; it must be inverted when tenant config reads are sanitized. */
+	@Test
+	void today_getReturnsBothSecretsVerbatim() {
+		write(configured(ACME, one));
+		assertSecrets(read().getOauth(), one);
+	}
+
+	@Test
+	@Disabled(READ_ECHO)
+	void getReturnsValidatedRedactionMarkers() throws Exception {
+		var cfg = configured(ACME, one);
+		write(cfg);
+		var exported = read(); // A successful Get has passed the generated response validator.
+		assertSecrets(exported.getOauth(), MARKER);
+		assertEquals(withSecrets(cfg, MARKER), exported);
+		assertNoSentinel(exported, one);
+	}
+
+	@Test
+	void unrelatedEditSurvivesDiskReloadWithBothSecrets() throws Exception {
+		write(configured(ACME, one));
+		write(read().toBuilder().setOpa(opa("updated")).build());
+		reload();
+		assertEquals(opa("updated"), read().getOpa());
+		assertSecrets(oauthRead(), one);
+	}
+
+	@Test
+	@Disabled(MARKER_STORED)
+	void markersPreserveBothStoredSecrets() {
+		write(configured(ACME, one));
+		write(withSecrets(read(), MARKER));
+		assertSecrets(oauthRead(), one);
+	}
+
+	@Test
+	@Disabled(MARKER_STORED)
+	void markerForNewIssuerRequiresASecret() throws Exception {
+		var before = configured(ACME, one);
+		write(before);
+		var cfg = before.toBuilder();
+		cfg.getOauthBuilder().addProviders(provider("https://new.example.com", MARKER));
+		var error = expect(Status.Code.INVALID_ARGUMENT, () -> write(cfg.build()));
+		assertNamesField(error, "clientsecret");
+		assertNoSentinel(error, one);
+		assertEquals(before.getOauth(), oauthRead());
+	}
+
+	@Test
+	void replacementRotatesBothRuntimeSecrets() {
+		write(configured(ACME, one));
+		assertSecrets(oauthRead(), one);
+		write(withSecrets(read(), two));
+		assertSecrets(oauthRead(), two);
+	}
+
+	@Test
+	@Disabled(WRITE_ECHO)
+	void rotationKeepsBothSecretsOutOfCallerOutputs() throws Exception {
+		var outputs = new ArrayList<Object>();
+		outputs.add(write(configured(ACME, one)));
+		var exported = read();
+		outputs.add(exported);
+		outputs.add(write(withSecrets(exported, two)));
+		outputs.add(read());
+		outputs.add(expect(Status.Code.PERMISSION_DENIED, () -> read(as(EDITOR, ACME, UPDATE), ACME)));
+		assertSecrets(oauthRead(), two);
+		assertAll(outputs.stream().map(output -> () -> assertNoSentinel(output, one, two)));
+	}
+
+	/** Characterizes today's behaviour; it must be inverted when secret omission is supported on this write API. */
+	@Test
+	void today_omittedProviderSecretFailsRequestValidation() throws Exception {
+		var cfg = configured(ACME, one);
+		write(cfg);
+		var omitted = cfg.toBuilder();
+		omitted.getOauthBuilder().getProvidersBuilder(0).clearClientSecret();
+		var error = expect(Status.Code.INVALID_ARGUMENT, () -> write(omitted.build()));
+		assertNamesField(error, "clientsecret");
+		assertNoSentinel(error, one);
+		assertSecrets(oauthRead(), one);
+	}
+
+	@Test
+	@Disabled("kernel#35: no UpdateConfig RPC exists yet; design only")
+	void partialUpdatePreservesOmittedSecret() {
+		write(configured(ACME, one));
+		// Call UpdateConfig with a changed provider name and no client_secret.
+		assertEquals("renamed", read().getOauth().getProviders(0).getName());
+		assertSecrets(oauthRead(), one);
+	}
+
+	@Test
+	@Disabled("kernel#35: no tenant config history RPC exists yet; design only")
+	void historyHidesSecretsInEveryVersion() {
+		// Write ONE, rotate to TWO, fetch each revision and check its output for both sentinels.
+	}
+
+	@Test
+	void validationErrorDoesNotDiscloseRequestSecrets() throws Exception {
+		var invalid = configured(ACME, one).toBuilder();
+		invalid.getOauthBuilder().addProviders(provider("not-a-url", two));
+		var error = expect(Status.Code.INVALID_ARGUMENT, () -> write(invalid.build()));
+		assertNamesField(error, "issuerurl");
+		assertNoSentinel(error, one, two);
+	}
+
+	private void assertPermittedEdit(String subject) {
+		var before = read();
+		var edited = before.toBuilder().setOpa(opa("delegated")).build();
+		write(as(subject, ACME, UPDATE), ACME, edited);
+		assertEquals(edited, read());
+	}
+
+	@Test
+	void updateOnlyCredPairMayEditOpa() {
+		assertPermittedEdit(EDITOR);
+	}
+
+	@Test
+	void updateOnlyPersonMayEditOpa() {
+		assertPermittedEdit(PERSON);
+	}
+
+	@Test
+	void readOnlyCallerCannotWrite() {
+		var before = read();
+		var edited = before.toBuilder().setOpa(opa("changed")).build();
+		expect(Status.Code.PERMISSION_DENIED, () -> write(as(READER, ACME, GET), ACME, edited));
+		assertEquals(before, read());
+	}
+
+	@Test
+	void updateGrantCannotWriteSiblingTenant() {
+		var betaReader = as(READER, BETA, GET);
+		var before = read(betaReader, BETA);
+		var edited = before.toBuilder().setOpa(opa("changed")).build();
+		expect(Status.Code.PERMISSION_DENIED, () -> write(as(EDITOR, ACME, UPDATE), BETA, edited));
+		assertEquals(before, read(betaReader, BETA));
+	}
+
+	// The editor holds only UPDATE. Each edit gives a credential a grant its token does not hold.
+	private static List<TenantConfig> selfGrants(TenantConfig before) {
+		var ownPair = before.toBuilder();
+		var editor = ownPair.getKernelBuilder().getCredPairsBuilder(0);
+		assertEquals("cp-editor", editor.getId());
+		assertEquals(grants(UPDATE), editor.getEntitlements());
+		editor.getEntitlementsBuilder().addGrants(GET);
+		var newPair = before.toBuilder();
+		newPair.getKernelBuilder().addCredPairs(before.getKernel().getCredPairs(0).toBuilder()
+				.setId("cp-minted").setEntitlements(TenantAdminServiceImpl.buildFullEntitlements()));
+		return List.of(ownPair.build(), newPair.build());
+	}
+
+	@Test
+	@Disabled("kernel#35 fails today: checks new grants against the tenant ceiling only at " + SERVICE + "348")
+	void delegatedEditorCannotGrantItselfMore() {
+		var before = read();
+		for (TenantConfig widened : selfGrants(before)) {
+			expect(Status.Code.PERMISSION_DENIED, () -> write(widened));
+			assertEquals(before, read());
+		}
+	}
+
+	/** Characterizes today's behaviour; it must be inverted when grant changes are bounded by the editor's token. */
+	@Test
+	void today_delegatedEditorGrantsItselfMore() {
+		for (TenantConfig widened : selfGrants(read())) {
+			write(widened);
+			assertEquals(widened, read());
+		}
+	}
+
+	@Test
+	void getGrantCannotReadSiblingTenant() {
+		expect(Status.Code.PERMISSION_DENIED, () -> read(as(READER, BETA, GET), ACME));
+	}
+
+	@Test
+	void updateGrantCannotReadConfig() {
+		expect(Status.Code.PERMISSION_DENIED, () -> read(as(EDITOR, ACME, UPDATE), ACME));
+	}
+
+	private TenantAdminBlockingStub parentAdmin() {
+		return as(EDITOR, ACME, "KERNEL_TENANT_ADMIN_CREATE_TENANT", "KERNEL_TENANT_ADMIN_DELETE_TENANT", UPDATE, GET);
+	}
+
+	private static Kernel.Tenant createDisposable(TenantAdminBlockingStub parent) {
+		return parent.createTenant(Kernel.CreateTenantRequest.newBuilder()
+				.setTenantNamespace(DISPO).setConstraints(constraints()).build());
+	}
+
+	private void recreate(TenantAdminBlockingStub parent, Kernel.Tenant first) {
+		parent.deleteTenant(Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(DISPO).build());
+		var next = createDisposable(parent);
+		assertEquals(first.getName(), next.getName());
+		assertFalse(first.getTid().isEmpty());
+		assertFalse(next.getTid().isEmpty());
+		assertNotEquals(first.getTid(), next.getTid(), "recreation must allocate a fresh tid");
+		assertTrue(first.hasCreatedAt() && next.hasCreatedAt());
+		assertTrue(Instant.ofEpochSecond(next.getCreatedAt().getSeconds(), next.getCreatedAt().getNanos())
+				.isAfter(Instant.ofEpochSecond(first.getCreatedAt().getSeconds(), first.getCreatedAt().getNanos())));
+		expect(Status.Code.NOT_FOUND, () -> read(parent, DISPO));
+	}
+
+	/** Characterizes today's behaviour; it must be inverted when exports carry markers and restore requires separate secrets. */
+	@Test
+	void today_recreationRoundTripsUnsanitizedExport() {
+		var parent = parentAdmin();
+		var first = createDisposable(parent);
+		var initial = configured(DISPO, one);
+		write(parent, DISPO, initial);
+		var exported = read(parent, DISPO);
+		assertEquals(initial, exported);
+		assertSecrets(exported.getOauth(), one);
+		recreate(parent, first);
+		write(parent, DISPO, withSecrets(exported, one));
+		assertEquals(exported, read(parent, DISPO));
+		assertSecrets(oauthRead("/system", DISPO), one);
+	}
+
+	@Test
+	@Disabled("kernel#35 fails today: get exports stored secrets at " + SERVICE + "317 and restore stores markers at " + SERVICE + "393")
+	void sanitizedRestoreRequiresSeparateSecrets() throws Exception {
+		var parent = parentAdmin();
+		var first = createDisposable(parent);
+		var initial = configured(DISPO, one);
+		write(parent, DISPO, initial);
+		var exported = read(parent, DISPO);
+		assertSecrets(exported.getOauth(), MARKER);
+		assertEquals(withSecrets(initial, MARKER), exported);
+		assertNoSentinel(exported, one);
+		recreate(parent, first);
+		var error = expect(Status.Code.INVALID_ARGUMENT, () -> write(parent, DISPO, exported));
+		assertNamesField(error, "clientsecret");
+		assertNoSentinel(error, one);
+		expect(Status.Code.NOT_FOUND, () -> read(parent, DISPO));
+		assertNoSentinel(write(parent, DISPO, withSecrets(exported, one)), one);
+		assertEquals(exported, read(parent, DISPO));
+		assertSecrets(oauthRead("/system", DISPO), one);
+	}
+
+	@Test
+	void replacementDropsOmittedProvider() {
+		var parent = parentAdmin();
+		createDisposable(parent);
+		var both = configured(DISPO, one).toBuilder();
+		both.getOauthBuilder().addProviders(provider("https://second.example.com", two));
+		write(parent, DISPO, both.build());
+		var export = read(parent, DISPO).toBuilder();
+		assertEquals(2, export.getOauth().getProvidersCount());
+		export.getOauthBuilder().removeProviders(1);
+		write(parent, DISPO, export.build());
+		var providers = read(parent, DISPO).getOauth().getProvidersList();
+		assertEquals(List.of(ISSUER), providers.stream().map(Oauth.OAuthProvider::getIssuerUrl).toList());
+	}
+
+	@Test
+	@Disabled("kernel#35: no granular setter RPC exists yet; design only")
+	void granularSetterOrderPreservesExport() {
+		// From fresh disposable tenants apply the same granular setters in opposite orders and compare Get payloads.
+	}
+
+	@Test
+	@Disabled("kernel#35: no UpdateConfig RPC exists yet; design only")
+	void partialUpdatesReproduceExport() {
+		// Restore the baseline, apply UpdateConfig partials and compare Get with the full replacement export.
+	}
+
+	@Test
+	@Disabled("kernel#35: no UpdateConfig or granular setter RPC exists yet; design only")
+	void mixedWritesReproduceExport() {
+		// Recreate, replace the baseline, apply a partial and a granular edit, then compare the equivalent Get payloads.
+	}
+}

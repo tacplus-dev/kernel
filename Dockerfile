@@ -36,7 +36,8 @@ RUN mkdir -p /data /app/data
 # moving this digest (#66, #67). No HEALTHCHECK: Kubernetes probes the launcher
 # (HEALTH_PORT) and ignores Docker's, and distroless has no shell to run one
 # (DS-0026, accepted in security-exceptions.yaml).
-FROM gcr.io/distroless/java25-debian13@sha256:2b69a4e2c905ec18cdf267f4b3821ac9feaf737dae588a190f918079b380e434
+# Moved 2026-12-10 to the build carrying glibc 2.41-12+deb13u6 (CVE-2026-136270).
+FROM gcr.io/distroless/java25-debian13@sha256:954d156a5bc4f3a7ccd53b2e07cb7b246f50a0ccd77713a7fb735e8d86432815
 
 ARG BUILD_DATE
 ARG VCS_REF

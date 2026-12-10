@@ -146,7 +146,9 @@ message Config {
 
   // configs holds per-service configurations. On each config load,
   // each entry is written to the corresponding service config state boundary.
-  services_config.Services configs = 16 [(spec.assert_required) = true];
+  // The sanitized read redacts every service's string and bytes leaves,
+  // including credentials in configs declared in other packages.
+  services_config.Services configs = 16 [(spec.assert_required) = true, (spec.sensitive) = {}];
 
   // delegates hold credentials for services that can request tokens.
   // Each delegate identifies a service and its authorized target services.
@@ -509,6 +511,22 @@ message TrustedCa {
   option (spec.service_state) = {label: ["kernel"]};
 
   repeated x509.X509Cert trusted_cas = 1 [(spec.assert_max_size) = 16];
+}
+
+// DeploymentConfigRead is the Admiral's troubleshooting read of kernel's runtime config (kernel#71).
+service DeploymentConfigRead {
+  option (spec.service_s2s) = {};
+  rpc GetSanitizedConfig(GetSanitizedConfigRequest) returns (SanitizedConfig) {
+    option (spec.rpc) = {principal: RPC_PRINCIPAL_SERVICE, auth_services: ["admiral"]};
+  }
+}
+
+message GetSanitizedConfigRequest {}
+
+message SanitizedConfig {
+  // Deterministic wire encoding of Helpers.redactConfig on the effective config with tenants cleared.
+  // Parse as kernel.Config for display. Readers must not validate it: redacted keys are placeholders.
+  bytes config = 1 [(spec.assert_max_size) = 4000000];
 }
 
 // Mint is the platform's sole token authority and signing service, hosted by
@@ -1802,7 +1820,7 @@ message PeopleIdpCredential {
   // client_id is the OAuth2 client identifier registered with the provider.
   string client_id = 2 [(spec.assert_required) = true, (spec.assert_min_size) = 1];
   // client_secret is the OAuth2 client secret; comes from the secrets overlay.
-  string client_secret = 3 [(spec.assert_required) = true, (spec.assert_min_size) = 1];
+  string client_secret = 3 [(spec.assert_required) = true, (spec.assert_min_size) = 1, (spec.sensitive) = {}];
 }
 
 // IdentityLink is one provider identity bound to a person: (idp_id,
@@ -1828,6 +1846,7 @@ message IdentityLink {
 message IdentityLinkRow {
   // link_key is "<idp_id>|<provider_subject>" (IdentityServiceImpl.identityLinkKey).
   string link_key = 1 [
+    (spec.not_sensitive) = true,
     (spec.indexed) = true, (spec.assert_required) = true,
     (spec.assert_min_size) = 1, (spec.assert_max_size) = 260];
   string xid = 2 [(spec.assert_required) = true, (spec.assert_max_size) = 128];
@@ -2001,7 +2020,7 @@ message SignInBinding {
 message PersonalCredential {
   // credential_id is the kid the proof JWT carries, and the WebAuthn credential
   // id; kernel resolves the key by it. It is the device token's `device` claim.
-  string credential_id = 1 [(spec.assert_required) = true, (spec.assert_max_size) = 128];
+  string credential_id = 1 [(spec.assert_required) = true, (spec.assert_max_size) = 128, (spec.not_sensitive) = true];
   // public_key is the public half. The private half never enters the cluster —
   // the same rule credentials.CredPair states for cred pairs.
   jwk.Jwk public_key = 2 [(spec.assert_required) = true];
@@ -2054,7 +2073,7 @@ message TenantUserLink {
 // TenantUserLinks is ONE tenant user's retired links, keyed as
 // "<namespace>|<sub>" — the namespace and sub claims kernel minted for them.
 message TenantUserLinks {
-  string user_key = 1 [(spec.assert_required) = true, (spec.assert_max_size) = 1024];
+  string user_key = 1 [(spec.assert_required) = true, (spec.assert_max_size) = 1024, (spec.not_sensitive) = true];
   repeated TenantUserLink links = 2 [(spec.assert_max_size) = 64];
 }
 

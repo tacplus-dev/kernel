@@ -1220,3 +1220,51 @@ the maximum company proof age (`auth_time`), the redirect's and the grace window
 switch, and the registered-domain refuse rule; registration (DNS and IdP proof, one IdP per tenant, lapse and transfer,
 suspension); personal links from a fresh proof of an existing one, and merges on fresh personal proofs, with the
 re-resolve event and revocation; the tenant's own disable and delete of its subjects.
+
+## 2026-12-10 — Adding a personal sign-in (#26, K3)
+
+### What changed
+
+- `UserMint.BrokerPersonalLink` opens a ten-minute transaction for the caller's own session credential.
+  The person needs an existing personal link and a live proof that still resolves to that XID. Kernel uses the
+  newest such proof's IdP authentication time, with a ten-minute age limit and 60 seconds of clock skew.
+  The same check applies to the survivor when `MergePeople` joins two different XIDs.
+- The new account signs in through a people provider with `signin_leg: "link"` and the same transaction id.
+  Its authentication must be fresh for the step and `AccountClass` must classify it as personal. The broker
+  receives an empty mint response. This leg records the proof without creating a person or attaching a link.
+- The caller reads `OPENED` before the new leg and `AWAITING_CONFIRM` afterwards, with the two provider ids and
+  emails for display. Confirmation checks the presented anchor again and re-reads ownership under the graph lock.
+  On success it spends the step, writes the personal link and its index row, and returns `LINKED` with the
+  re-signed credential. The new proof carries the leg's authentication time and vouches for `/tenants/people`.
+  Open steps share transaction ids with company sign-in bindings and are excluded from the identity snapshot.
+- A proof's `auth_time` is now the relayed `origin_auth_time`, else the IdP's `auth_time` (which oauth passes
+  through), and only then `origin_iat`. Before, a sign-in relaying `auth_time` alone got the id_token's issue
+  time, which a re-issued id_token makes look fresh; the anchor's age has to be the IdP's authentication.
+
+### Reading a refusal
+
+The gRPC status message starts with the exact `PersonalLinkRefusal` enum name followed by
+`": "`. A client reads through the first colon (exclusive) and looks up that prefix with
+`Kernel.PersonalLinkRefusal.valueOf(prefix)`. The table gives the suffix after `PERSONAL_LINK_REFUSAL_`.
+The text after the colon is for display. Ordinary credential and caller errors retain their existing statuses.
+
+| gRPC code | Reason suffix | When |
+| --- | --- | --- |
+| FAILED_PRECONDITION | COMPANY_BORN_PERSON | The person has no existing personal link. |
+| PERMISSION_DENIED | NO_PERSONAL_PROOF | No live personal proof still resolves to this person. |
+| PERMISSION_DENIED | ANCHOR_PROOF_STALE | The newest matching proof is too old. |
+| PERMISSION_DENIED | COMPANY_LEG | The leg came through a company tenant or outside the people providers. |
+| PERMISSION_DENIED | NOT_PERSONAL_ACCOUNT | The new account does not qualify as personal. |
+| NOT_FOUND | NO_OPEN_LINK | The step is missing, expired, spent or unavailable to this caller. |
+| PERMISSION_DENIED | LEG_ALREADY_RECORDED | The broker already recorded a leg. |
+| PERMISSION_DENIED | LEG_NOT_FRESH | The new sign-in predates this step beyond clock skew. |
+| FAILED_PRECONDITION | NO_LEG_YET | Confirmation needs the new sign-in first. |
+| ALREADY_EXISTS | LINKED_TO_ANOTHER_PERSON | Another XID owns the new account. |
+| ALREADY_EXISTS | ALREADY_LINKED | This XID already owns the new account. |
+| PERMISSION_DENIED | TRANSACTION_IN_USE | A binding or another person's link step holds the requested id. |
+
+### Proof
+
+`PersonalLinkTest` covers opening, recording a leg, preview, confirmation, and single use. It checks the
+refusal codes and message prefixes, the principal state after a refusal, ownership changing before confirmation,
+and the survivor's authorization on a merge. K4's proven merge for a company-born person is tracked in PROPOSALS.md.

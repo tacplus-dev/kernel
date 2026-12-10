@@ -854,6 +854,20 @@ service UserMint {
     };
   }
 
+  // BrokerPersonalLink adds a personal sign-in to the caller's person (kernel#26).
+  // The caller presents their session credential with a fresh proof of an
+  // existing personal link. Opening reserves the browser transaction. A fresh
+  // personal sign-in through MintUserToken (signin_leg "link") records the
+  // second identity and mints nothing. The caller can then read both identities
+  // for display, and confirm once to add the link and receive both proofs.
+  rpc BrokerPersonalLink(BrokerPersonalLinkRequest) returns (BrokerPersonalLinkResponse) {
+    option (spec.rpc) = {
+      principal: RPC_PRINCIPAL_USER,
+      exposure: RPC_EXPOSURE_EXTERNAL,
+      flags: [RPC_FLAG_AUTH_ANY_USER, RPC_FLAG_MINTS_CREDENTIAL]
+    };
+  }
+
   // GetLinkedAccounts returns the caller's own linked sign-ins, tenant
   // memberships and devices — the "linked accounts" screen. The person is the
   // bearer's subject; there is no argument that could name somebody else.
@@ -1001,6 +1015,64 @@ message MergePeopleRequest {
 message MergePeopleResponse {
   // credential is the surviving person's, carrying both credentials' proofs.
   token.Token credential = 1;
+}
+
+// A personal-link refusal's status message starts with the value's exact name
+// and ": ". Clients read up to the first colon and map the prefix with the
+// generated PersonalLinkRefusal.valueOf. The remaining text is for humans.
+enum PersonalLinkRefusal {
+  // No refusal specified.
+  PERSONAL_LINK_REFUSAL_UNSPECIFIED = 0;
+  // The person has no existing personal link.
+  PERSONAL_LINK_REFUSAL_COMPANY_BORN_PERSON = 1;
+  // The credential has no live proof of a current personal link.
+  PERSONAL_LINK_REFUSAL_NO_PERSONAL_PROOF = 2;
+  // The latest matching proof is too old.
+  PERSONAL_LINK_REFUSAL_ANCHOR_PROOF_STALE = 3;
+  // The leg came through a company tenant or outside the people providers.
+  PERSONAL_LINK_REFUSAL_COMPANY_LEG = 4;
+  // The account does not qualify as personal.
+  PERSONAL_LINK_REFUSAL_NOT_PERSONAL_ACCOUNT = 5;
+  // No live transaction is available to this caller.
+  PERSONAL_LINK_REFUSAL_NO_OPEN_LINK = 6;
+  // This transaction already has its new account's proof.
+  PERSONAL_LINK_REFUSAL_LEG_ALREADY_RECORDED = 7;
+  // The new sign-in predates the opening of the transaction.
+  PERSONAL_LINK_REFUSAL_LEG_NOT_FRESH = 8;
+  // Confirmation needs the new account's sign-in first.
+  PERSONAL_LINK_REFUSAL_NO_LEG_YET = 9;
+  // The new identity belongs to another person.
+  PERSONAL_LINK_REFUSAL_LINKED_TO_ANOTHER_PERSON = 10;
+  // The new identity already belongs to this person.
+  PERSONAL_LINK_REFUSAL_ALREADY_LINKED = 11;
+  // Another open transaction holds this id.
+  PERSONAL_LINK_REFUSAL_TRANSACTION_IN_USE = 12;
+}
+
+enum PersonalLinkStage {
+  PERSONAL_LINK_STAGE_UNSPECIFIED = 0;
+  PERSONAL_LINK_STAGE_OPENED = 1;
+  PERSONAL_LINK_STAGE_AWAITING_CONFIRM = 2;
+  PERSONAL_LINK_STAGE_LINKED = 3;
+}
+
+message BrokerPersonalLinkRequest {
+  string credential = 1 [(spec.assert_required) = true];
+  string transaction_id = 2 [
+    (spec.assert_required) = true, (spec.assert_min_size) = 32, (spec.assert_max_size) = 128];
+  bool confirm = 3;
+  string trace_id = 200;
+}
+
+message BrokerPersonalLinkResponse {
+  PersonalLinkStage stage = 1;
+  // Provider ids and claimed emails for the confirmation screen.
+  string anchor_idp_id = 2 [(spec.assert_max_size) = 128];
+  string anchor_email = 3 [(spec.assert_max_size) = 512];
+  string new_idp_id = 4 [(spec.assert_max_size) = 128];
+  string new_email = 5 [(spec.assert_max_size) = 512];
+  // Only LINKED carries the re-signed credential.
+  token.Token credential = 6;
 }
 
 message MintBoundSignInRequest {
@@ -1866,6 +1938,24 @@ message PairwiseIdRow {
   string xid = 3 [(spec.assert_required) = true, (spec.assert_max_size) = 128];
 }
 
+// PersonalLinkStep is the ephemeral state between opening and confirmation.
+message PersonalLinkStep {
+  string transaction_id = 1 [
+    (spec.indexed) = true, (spec.assert_required) = true,
+    (spec.assert_min_size) = 1, (spec.assert_max_size) = 128];
+  string xid = 2 [(spec.assert_max_size) = 128];
+  string anchor_idp_id = 3 [(spec.assert_max_size) = 128];
+  string anchor_subject = 4 [(spec.assert_max_size) = 256];
+  int64 created_at_ms = 5 [(spec.assert_ge) = 0];
+  int64 expires_at_ms = 6 [(spec.assert_ge) = 0];
+  string new_idp_id = 7 [(spec.assert_max_size) = 128];
+  string new_subject = 8 [(spec.assert_max_size) = 256];
+  google.protobuf.Struct new_claims = 9;
+  // The broker that recorded the personal leg.
+  string broker = 10 [(spec.assert_max_size) = 1024];
+  string anchor_email = 11 [(spec.assert_max_size) = 512];
+}
+
 // SignInBinding is one binding step in progress (Mint.MintBoundSignIn):
 // the company leg that opened it and, once it has run, the personal leg. It
 // lives for minutes and is not persisted: one lost to a restart fails closed,
@@ -2032,6 +2122,10 @@ message PrincipalState {
   // SignInBinding.transaction_id. Ephemeral like pending_approvals, and for
   // the same reason: losing one fails closed.
   repeated SignInBinding signin_bindings = 8 [
+    (spec.assert_max_size) = 65536
+  ];
+  // Keyed by PersonalLinkStep.transaction_id and lost on restart, like a binding.
+  repeated PersonalLinkStep personal_link_steps = 9 [
     (spec.assert_max_size) = 65536
   ];
 }

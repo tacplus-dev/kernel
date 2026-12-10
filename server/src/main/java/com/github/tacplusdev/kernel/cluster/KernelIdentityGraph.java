@@ -4,6 +4,7 @@
 package com.github.tacplusdev.kernel.cluster;
 
 import com.github.tacplusdev.kernel.cluster.IdentityServiceImpl.StatusException;
+import com.github.tacplusdev.kernel.model.types.services.kernel.Helpers;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
@@ -244,12 +245,45 @@ final class KernelIdentityGraph implements IdentityGraph {
 	}
 
 	@Override
-	public Kernel.Person mergePeople(String survivorXid, String loserXid, Predicate<Kernel.Person> mayAbsorb)
+	public Kernel.Person addPersonalLink(String xid, String idpId, String subject, LinkCheck mayAdd)
+			throws StatusException {
+		synchronized (lock) {
+			Kernel.Person person = requirePerson(xid);
+			if (person.getLinksCount() == 0) {
+				throw IdentityServiceImpl.linkRefused(Status.FAILED_PRECONDITION,
+						Kernel.PersonalLinkRefusal.PERSONAL_LINK_REFUSAL_COMPANY_BORN_PERSON,
+						"a company-born person has no personal link to authorize this change");
+			}
+			requireUnboundLink(xid, idpId, subject);
+			String key = linkKey(idpId, subject);
+			Kernel.Person updated = person.toBuilder().addLinks(Kernel.IdentityLink.newBuilder()
+					.setIdpId(idpId).setProviderSubject(subject).setCreatedAtMs(clock.getAsLong())).build();
+			// Validate the complete candidate (including the per-person link cap)
+			// before spending the caller's transaction.
+			try {
+				Helpers.validatePerson(updated);
+			} catch (ProtoException e) {
+				throw new StatusException(Status.fromCodeValue(e.getCode()), e.getMessage());
+			}
+			mayAdd.check(person);
+			write(() -> {
+				principalMap.putPeople(xid, updated);
+				principalMap.putIdentityLinks(key, Kernel.IdentityLinkRow.newBuilder()
+						.setLinkKey(key).setXid(xid).build());
+			}, "personal link");
+			return updated;
+		}
+	}
+
+	@Override
+	public Kernel.Person mergePeople(String survivorXid, String loserXid, LinkCheck checkSurvivor,
+			Predicate<Kernel.Person> mayAbsorb)
 			throws StatusException {
 		synchronized (lock) {
 			// Read under the lock: rows a caller saw before may have moved.
 			Kernel.Person survivor = requirePerson(survivorXid);
 			Kernel.Person loser = requirePerson(loserXid);
+			checkSurvivor.check(survivor);
 			if (!mayAbsorb.test(loser)) {
 				throw new StatusException(Status.FAILED_PRECONDITION,
 						"that sign-in already belongs to another account; merging moves that account into this one "

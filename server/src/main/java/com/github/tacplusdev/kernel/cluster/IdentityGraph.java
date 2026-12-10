@@ -5,6 +5,7 @@ package com.github.tacplusdev.kernel.cluster;
 
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 
+import io.grpc.Status;
 import java.util.List;
 import java.util.function.Predicate;
 
@@ -65,13 +66,43 @@ interface IdentityGraph {
 	/** The XID a link resolves to, or {@code ""} when the link is not bound. */
 	String xidForLink(String idpId, String providerSubject);
 
+	/** Checks the current person under the graph lock, before links move. */
+	@FunctionalInterface
+	interface LinkCheck {
+		void check(Kernel.Person person) throws IdentityServiceImpl.StatusException;
+	}
+
+	/** Refuses an existing index row, both at the personal leg and under the final write. */
+	default void requireUnboundLink(String xid, String idpId, String subject)
+			throws IdentityServiceImpl.StatusException {
+		String owner = xidForLink(idpId, subject);
+		if (owner.equals(xid)) {
+			throw IdentityServiceImpl.linkRefused(Status.ALREADY_EXISTS,
+					Kernel.PersonalLinkRefusal.PERSONAL_LINK_REFUSAL_ALREADY_LINKED,
+					"this account is already one of your sign-ins");
+		}
+		if (!owner.isEmpty()) {
+			throw IdentityServiceImpl.linkRefused(Status.ALREADY_EXISTS,
+					Kernel.PersonalLinkRefusal.PERSONAL_LINK_REFUSAL_LINKED_TO_ANOTHER_PERSON,
+					"this account belongs to another person");
+		}
+	}
+
+	/** Adds an unbound personal link after mayAdd checks the current person and spends the step. */
+	Kernel.Person addPersonalLink(String xid, String idpId, String subject, LinkCheck mayAdd)
+			throws IdentityServiceImpl.StatusException;
+
 	/**
 	 * Link: the loser's links and memberships move to the survivor, its index
 	 * rows are repointed, and it is tombstoned with a redirect. {@code mayAbsorb}
 	 * is evaluated on the loser as stored at the moment of the write; when it
-	 * refuses, nothing moves and FAILED_PRECONDITION is thrown.
+	 * refuses, nothing moves and FAILED_PRECONDITION is thrown. Before it,
+	 * {@code checkSurvivor} runs on the survivor as stored, under the same
+	 * lock: the person that gains the links must still be one a personal link
+	 * may be added to (kernel#26, K3); what it throws, nothing moves.
 	 */
-	Kernel.Person mergePeople(String survivorXid, String loserXid, Predicate<Kernel.Person> mayAbsorb)
+	Kernel.Person mergePeople(String survivorXid, String loserXid, LinkCheck checkSurvivor,
+			Predicate<Kernel.Person> mayAbsorb)
 			throws IdentityServiceImpl.StatusException;
 
 	/**

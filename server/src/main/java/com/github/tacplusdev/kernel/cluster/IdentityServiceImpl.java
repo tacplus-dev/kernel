@@ -19,6 +19,8 @@ import com.github.tacplusdev.kernel.model.types.sys.token.TokenOuterClass.SubTyp
 import com.github.tacplusdev.kernel.model.types.sys.x509.X509;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
+import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel.PersonalLinkRefusal;
+import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel.PersonalLinkStage;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.Mint;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.sys.minter.Minter;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.UserMint;
@@ -164,6 +166,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	/** Which fresh personal leg this sign-in is: {@code binding} or {@code link}. */
 	static final String CLAIM_SIGNIN_LEG = "signin_leg";
 	static final String SIGNIN_LEG_BINDING = "binding";
+	private static final String SIGNIN_LEG_LINK = "link";
 	/**
 	 * The idp_id of a company proof: this prefix and the tenant's namespace. Its
 	 * subject is the tenant's IdP's, resolved through the tenant's company
@@ -172,6 +175,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	static final String COMPANY_IDP_PREFIX = "company:";
 	/** How long a binding step may take, from its company leg to its completion. */
 	static final long SIGNIN_BINDING_LIFETIME_MS = 10 * 60_000L;
+	/** Maximum age of an existing personal proof authorizing a link. */
+	static final long LINK_ANCHOR_MAX_PROOF_AGE_SECONDS = SIGNIN_BINDING_LIFETIME_MS / 1000;
 	/**
 	 * How long a merged person's redirect is followed by a company mapping that
 	 * points at it (Jody's answer C: 30 days, then nothing; the mapping fails
@@ -940,6 +945,14 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		String callerSub = verifiedCallerToken("MintUserToken").getSubject();
 		Tokenrequest.AuthBrokerKind brokerKind = request.getBrokerKind();
 		Kernel.Delegate broker = requireBrokerDelegate(callerSub, brokerKind);
+		Struct brokerClaims = request.getClaims();
+		boolean companySignIn = claimString(brokerClaims, CLAIM_SIGNIN_TENANT) != null;
+		boolean peopleProvider = PeopleTenant.providerForIssuer(claimString(brokerClaims, "origin_iss")) != null;
+		if (SIGNIN_LEG_LINK.equals(claimString(brokerClaims, CLAIM_SIGNIN_LEG))
+				&& (brokerKind != Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP || companySignIn || !peopleProvider)) {
+			throw linkRefused(Status.PERMISSION_DENIED, PersonalLinkRefusal.PERSONAL_LINK_REFUSAL_COMPANY_LEG,
+					"a personal link requires a sign-in through a people provider");
+		}
 		switch (brokerKind) {
 			case AUTH_BROKER_KIND_IDP:
 				// The broker validated the IdP assertion itself; kernel trusts the
@@ -957,10 +970,10 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 				// A sign-in through a company tenant's authorized IdP names its
 				// tenant (kernel#26), whichever issuer that IdP is: it signs in
 				// through the tenant's company mapping, never a personal link.
-				if (claimString(request.getClaims(), CLAIM_SIGNIN_TENANT) != null) {
+				if (companySignIn) {
 					return mintCompanySignIn(request, callerSub);
 				}
-				if (PeopleTenant.providerForIssuer(claimString(request.getClaims(), "origin_iss")) != null) {
+				if (peopleProvider) {
 					return mintPersonToken(request, callerSub);
 				}
 				break;
@@ -1061,7 +1074,12 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 					"people login carries no verified subject claims for its provider");
 		}
 		String idpId = PeopleTenant.idpId(provider);
-		if (SIGNIN_LEG_BINDING.equals(claimString(claims, CLAIM_SIGNIN_LEG))) {
+		String leg = claimString(claims, CLAIM_SIGNIN_LEG);
+		if (SIGNIN_LEG_LINK.equals(leg)) {
+			recordPersonalLinkLeg(claims, provider, issuer, idpId, providerSubject, callerSub);
+			return Tokenrequest.TokenMintResponse.getDefaultInstance();
+		}
+		if (SIGNIN_LEG_BINDING.equals(leg)) {
 			// The binding step's personal leg mints nothing: the session comes
 			// from MintBoundSignIn, once the person has confirmed.
 			recordPersonalBindingLeg(claims, provider, issuer, idpId, providerSubject, callerSub);
@@ -1145,8 +1163,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	// and Jody's answers A and C)
 	// ========================================================================
 
-	/** Serializes this node's binding-step reads and writes of one transaction. */
-	private final Object signInBindingLock = new Object();
+	/** Serializes sign-in bindings and personal links in their shared transaction id space. */
+	private final Object signInTransactionLock = new Object();
 
 	/**
 	 * A sign-in through a company tenant's authorized IdP ({@code signin_tenant},
@@ -1210,17 +1228,21 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		}
 		requirePrincipalMap();
 		long nowMs = System.currentTimeMillis();
-		synchronized (signInBindingLock) {
+		synchronized (signInTransactionLock) {
 			List<Kernel.SignInBinding> open;
 			try {
 				open = principalMap.proto().getSigninBindingsList();
 			} catch (ProtoException e) {
-				throw new StatusException(Status.UNAVAILABLE, "sign-in bindings unavailable: " + e.getMessage());
+				throw new StatusException(Status.UNAVAILABLE, "sign-in transactions unavailable: " + e.getMessage());
 			}
 			for (Kernel.SignInBinding stale : open) {
 				if (stale.getExpiresAtMs() <= nowMs) {
-					signInBindingWrite(() -> principalMap.deleteSigninBindings(stale.getTransactionId()));
+					signInTransactionWrite(() -> principalMap.deleteSigninBindings(stale.getTransactionId()));
 				}
+			}
+			if (principalMap.getPersonalLinkSteps(transaction).getExpiresAtMs() > nowMs) {
+				throw linkRefused(Status.PERMISSION_DENIED, PersonalLinkRefusal.PERSONAL_LINK_REFUSAL_TRANSACTION_IN_USE,
+						"a personal link is open for this transaction");
 			}
 			if (!principalMap.getSigninBindings(transaction).getTransactionId().isEmpty()) {
 				throw new StatusException(Status.PERMISSION_DENIED,
@@ -1236,7 +1258,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 					.setExpiresAtMs(nowMs + SIGNIN_BINDING_LIFETIME_MS)
 					.setRebind(rebind)
 					.build();
-			signInBindingWrite(() -> principalMap.putSigninBindings(transaction, binding));
+			signInTransactionWrite(() -> principalMap.putSigninBindings(transaction, binding));
 
 		}
 		logger.info("Opened a sign-in binding for a subject of {} (re-bind: {})", tenant, rebind);
@@ -1255,7 +1277,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		String transaction = claimString(claims, CLAIM_SIGNIN_TRANSACTION);
 		requirePrincipalMap();
 		long nowMs = System.currentTimeMillis();
-		synchronized (signInBindingLock) {
+		synchronized (signInTransactionLock) {
 			Kernel.SignInBinding binding = transaction == null
 					? Kernel.SignInBinding.getDefaultInstance() : principalMap.getSigninBindings(transaction);
 			if (binding.getTransactionId().isEmpty() || binding.getExpiresAtMs() <= nowMs
@@ -1267,7 +1289,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 				throw new StatusException(Status.PERMISSION_DENIED,
 						"this binding has its personal sign-in already: start again from the company sign-in");
 			}
-			long authTime = claimLong(claims, "auth_time", claimLong(claims, "origin_auth_time", -1));
+			long authTime = legAuthTime(claims);
 			if (authTime < binding.getCreatedAtMs() / 1000 - PROOF_CLOCK_SKEW_SECONDS) {
 				throw new StatusException(Status.PERMISSION_DENIED,
 						"the personal sign-in must be a fresh one, made for this binding");
@@ -1277,7 +1299,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 						"that account is controlled by an organization, or shows no verified email: "
 								+ "it cannot be your personal account");
 			}
-			signInBindingWrite(() -> principalMap.putSigninBindings(transaction, binding.toBuilder()
+			signInTransactionWrite(() -> principalMap.putSigninBindings(transaction, binding.toBuilder()
 					.setPersonalIdpId(idpId)
 					.setPersonalSubject(providerSubject)
 					.setPersonalClaims(proofClaims(claims))
@@ -1317,7 +1339,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		Kernel.SignInBinding binding;
 		boolean personal;
 		Kernel.MintBoundSignInResponse.Builder view;
-		synchronized (signInBindingLock) {
+		synchronized (signInTransactionLock) {
 			binding = principalMap.getSigninBindings(request.getTransactionId());
 			if (binding.getTransactionId().isEmpty() || binding.getExpiresAtMs() <= nowMs
 					|| !binding.getBroker().equals(callerSub)) {
@@ -1347,7 +1369,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 						"re-linking needs your personal account: it never makes a new account");
 			}
 			String spent = binding.getTransactionId();
-			signInBindingWrite(() -> principalMap.deleteSigninBindings(spent));
+			signInTransactionWrite(() -> principalMap.deleteSigninBindings(spent));
 		}
 		String tenant = binding.getTenantNamespace();
 		requireCompanyTenant(tenant);
@@ -1454,12 +1476,12 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		}
 	}
 
-	/** One write to the sign-in bindings; UNAVAILABLE when the registry refuses it. */
-	private static void signInBindingWrite(PrincipalWrite write) throws StatusException {
+	/** One write to an ephemeral sign-in transaction; UNAVAILABLE when the registry refuses it. */
+	private static void signInTransactionWrite(PrincipalWrite write) throws StatusException {
 		try {
 			write.run();
 		} catch (ProtoException e) {
-			throw new StatusException(Status.UNAVAILABLE, "sign-in bindings unavailable: " + e.getMessage());
+			throw new StatusException(Status.UNAVAILABLE, "sign-in transactions unavailable: " + e.getMessage());
 		}
 	}
 
@@ -1533,7 +1555,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		List<SessionCredential.Proof> proofs = new ArrayList<>();
 		for (ProofSpec spec : specs) {
 			long authTime = claimLong(spec.claims(), "origin_auth_time",
-					claimLong(spec.claims(), "origin_iat", now));
+					claimLong(spec.claims(), "auth_time", claimLong(spec.claims(), "origin_iat", now)));
 			proofs.add(new SessionCredential.Proof(spec.idpId(), spec.providerSubject(), authTime, exp,
 					spec.tenants(), spec.claims(), spec.first()));
 		}
@@ -2050,6 +2072,189 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		return Kernel.MergeCredentialsResponse.newBuilder().setCredential(merged.getProto()).build();
 	}
 
+	/** The stable machine-readable prefix on every personal-link refusal. */
+	static StatusException linkRefused(Status code, PersonalLinkRefusal reason, String text) {
+		return new StatusException(code, reason.name() + ": " + text);
+	}
+
+	/** The latest live proof of a personal link that still resolves to this person. */
+	private SessionCredential.Proof requirePersonalAnchor(TokenWrapper credential, Kernel.Person person)
+			throws StatusException {
+		if (SessionCredential.generationOf(credential) != person.getGeneration()) {
+			throw new StatusException(Status.PERMISSION_DENIED, "this session is no longer valid: sign in again");
+		}
+		if (person.getLinksCount() == 0) {
+			throw linkRefused(Status.FAILED_PRECONDITION, PersonalLinkRefusal.PERSONAL_LINK_REFUSAL_COMPANY_BORN_PERSON,
+					"a person created without a personal link needs a proven merge");
+		}
+		long now = Instant.now().getEpochSecond();
+		SessionCredential.Proof newest = null;
+		for (SessionCredential.Proof proof : SessionCredential.proofsOf(credential)) {
+			if (proof.isLive(now) && companyTenantOf(proof) == null
+					&& person.getXid().equals(identityGraph.xidForLink(proof.idpId(), proof.providerSubject()))
+					&& (newest == null || proof.authTime() > newest.authTime())) {
+				newest = proof;
+			}
+		}
+		if (newest == null) {
+			throw linkRefused(Status.PERMISSION_DENIED, PersonalLinkRefusal.PERSONAL_LINK_REFUSAL_NO_PERSONAL_PROOF,
+					"sign in with an existing personal account first");
+		}
+		if (newest.authTime() < now - LINK_ANCHOR_MAX_PROOF_AGE_SECONDS - PROOF_CLOCK_SKEW_SECONDS) {
+			throw linkRefused(Status.PERMISSION_DENIED, PersonalLinkRefusal.PERSONAL_LINK_REFUSAL_ANCHOR_PROOF_STALE,
+					"sign in again with your existing personal account");
+		}
+		return newest;
+	}
+
+	/** The new account's IdP authentication time, in epoch seconds. */
+	private static long legAuthTime(Struct claims) {
+		return claimLong(claims, "auth_time", claimLong(claims, "origin_auth_time", -1));
+	}
+
+	/** Records one fresh personal sign-in for a link step without resolving or creating a person. */
+	private void recordPersonalLinkLeg(Struct claims, Kernel.PeopleIdpProvider provider, String issuer,
+			String idpId, String subject, String broker) throws StatusException {
+		requirePrincipalMap();
+		String transaction = claimString(claims, CLAIM_SIGNIN_TRANSACTION);
+		synchronized (signInTransactionLock) {
+			Kernel.PersonalLinkStep step = transaction == null ? Kernel.PersonalLinkStep.getDefaultInstance()
+					: principalMap.getPersonalLinkSteps(transaction);
+			if (step.getExpiresAtMs() <= System.currentTimeMillis()
+					|| (!step.getBroker().isEmpty() && !step.getBroker().equals(broker))) {
+				throw noOpenLink();
+			}
+			if (!step.getNewIdpId().isEmpty()) {
+				throw linkRefused(Status.PERMISSION_DENIED, PersonalLinkRefusal.PERSONAL_LINK_REFUSAL_LEG_ALREADY_RECORDED,
+						"this transaction already has its personal sign-in");
+			}
+			if (legAuthTime(claims) < step.getCreatedAtMs() / 1000 - PROOF_CLOCK_SKEW_SECONDS) {
+				throw linkRefused(Status.PERMISSION_DENIED, PersonalLinkRefusal.PERSONAL_LINK_REFUSAL_LEG_NOT_FRESH,
+						"the new personal sign-in must be fresh for this transaction");
+			}
+			if (!AccountClass.classify(provider, issuer, key -> claimString(claims, key)).mayBePersonalLink()) {
+				throw linkRefused(Status.PERMISSION_DENIED, PersonalLinkRefusal.PERSONAL_LINK_REFUSAL_NOT_PERSONAL_ACCOUNT,
+						"this sign-in needs a personal account with a verified email");
+			}
+			identityGraph.requireUnboundLink(step.getXid(), idpId, subject);
+			signInTransactionWrite(() -> principalMap.putPersonalLinkSteps(transaction, step.toBuilder()
+					.setNewIdpId(idpId).setNewSubject(subject).setNewClaims(proofClaims(claims))
+					.setBroker(broker).build()));
+		}
+	}
+
+	/** A missing, expired, spent or inaccessible transaction has one refusal. */
+	private static StatusException noOpenLink() {
+		return linkRefused(Status.NOT_FOUND, PersonalLinkRefusal.PERSONAL_LINK_REFUSAL_NO_OPEN_LINK,
+				"no personal link is open for this transaction");
+	}
+
+	@Override
+	public Kernel.BrokerPersonalLinkResponse brokerPersonalLink(Caller caller,
+			Kernel.BrokerPersonalLinkRequest request) throws ProtoException {
+		try {
+			return doBrokerPersonalLink(caller, request);
+		} catch (StatusException e) {
+			throw new ProtoException(e.toGrpcStatus().getCode().value(), e.getMessage());
+		} catch (Exception e) {
+			logger.error("BrokerPersonalLink failed", e);
+			throw new ProtoException(ProtoException.INTERNAL, "personal link failed: " + e.getMessage(), e);
+		}
+	}
+
+	/** Opens or displays the caller's transaction, or confirms it once with a fresh anchor. */
+	private Kernel.BrokerPersonalLinkResponse doBrokerPersonalLink(Caller caller,
+			Kernel.BrokerPersonalLinkRequest request) throws StatusException {
+		TokenWrapper credential = verifiedSessionCredential(request.getCredential());
+		requireCallerIs(caller, credential.getSubject());
+		requirePrincipalMap();
+		String transaction = request.getTransactionId();
+		if (!SIGNIN_TRANSACTION_ID.matcher(transaction).matches()) {
+			throw new StatusException(Status.INVALID_ARGUMENT, "expected a URL-safe sign-in transaction id");
+		}
+		synchronized (signInTransactionLock) {
+			Kernel.Person person = livePersonOf(credential);
+			long nowMs = System.currentTimeMillis();
+			Kernel.PersonalLinkStep step = principalMap.getPersonalLinkSteps(transaction);
+			if (step.getExpiresAtMs() <= nowMs) {
+				if (request.getConfirm()) {
+					throw noOpenLink();
+				}
+				step = openPersonalLink(transaction, person, requirePersonalAnchor(credential, person), nowMs);
+			}
+			if (!step.getXid().equals(person.getXid())) {
+				if (request.getConfirm()) {
+					throw noOpenLink();
+				}
+				throw linkRefused(Status.PERMISSION_DENIED, PersonalLinkRefusal.PERSONAL_LINK_REFUSAL_TRANSACTION_IN_USE,
+						"this sign-in transaction is in use already");
+			}
+			boolean hasLeg = !step.getNewIdpId().isEmpty();
+			Kernel.BrokerPersonalLinkResponse.Builder view = Kernel.BrokerPersonalLinkResponse.newBuilder()
+					.setStage(hasLeg ? PersonalLinkStage.PERSONAL_LINK_STAGE_AWAITING_CONFIRM
+							: PersonalLinkStage.PERSONAL_LINK_STAGE_OPENED)
+					.setAnchorIdpId(step.getAnchorIdpId()).setAnchorEmail(step.getAnchorEmail())
+					.setNewIdpId(step.getNewIdpId()).setNewEmail(linkEmail(step.getNewClaims()));
+			if (!request.getConfirm()) {
+				return view.build();
+			}
+			if (!hasLeg) {
+				throw linkRefused(Status.FAILED_PRECONDITION, PersonalLinkRefusal.PERSONAL_LINK_REFUSAL_NO_LEG_YET,
+						"sign in with the new personal account first");
+			}
+			confirmPersonalLink(credential, person, step, view);
+			return view.setStage(PersonalLinkStage.PERSONAL_LINK_STAGE_LINKED).build();
+		}
+	}
+
+	/** Checks the anchor and signs the result before spending the transaction and committing the graph write. */
+	private void confirmPersonalLink(TokenWrapper credential, Kernel.Person person, Kernel.PersonalLinkStep step,
+			Kernel.BrokerPersonalLinkResponse.Builder view) throws StatusException {
+		requirePersonalAnchor(credential, person);
+		identityGraph.addPersonalLink(person.getXid(), step.getNewIdpId(), step.getNewSubject(), current -> {
+			// The graph and transaction locks are both held. A concurrent link,
+			// unlink or revocation cannot invalidate the checks before the write.
+			requirePersonalAnchor(credential, current);
+			if (step.getExpiresAtMs() <= System.currentTimeMillis()) {
+				throw noOpenLink();
+			}
+			SessionCredential.Proof added = new SessionCredential.Proof(step.getNewIdpId(), step.getNewSubject(),
+					legAuthTime(step.getNewClaims()), credential.getExpiration(), List.of(PeopleTenant.NAMESPACE),
+					step.getNewClaims(), false);
+			view.setCredential(resignCredential(credential, current.getGeneration(),
+					SessionCredential.merge(SessionCredential.proofsOf(credential), List.of(added))).getProto());
+			signInTransactionWrite(() -> principalMap.deletePersonalLinkSteps(step.getTransactionId()));
+		});
+	}
+
+	/** The email the IdP supplied, for display only. */
+	private static String linkEmail(Struct claims) {
+		return claims.getFieldsOrDefault("email", Value.getDefaultInstance()).getStringValue();
+	}
+
+	/** Reserves a transaction under the shared lock, purging expired personal-link steps. */
+	private Kernel.PersonalLinkStep openPersonalLink(String transaction, Kernel.Person person,
+			SessionCredential.Proof anchor, long nowMs) throws StatusException {
+		if (principalMap.getSigninBindings(transaction).getExpiresAtMs() > nowMs) {
+			throw linkRefused(Status.PERMISSION_DENIED, PersonalLinkRefusal.PERSONAL_LINK_REFUSAL_TRANSACTION_IN_USE,
+					"a company sign-in binding is open for this transaction");
+		}
+		Kernel.PersonalLinkStep step = Kernel.PersonalLinkStep.newBuilder()
+				.setTransactionId(transaction).setXid(person.getXid())
+				.setAnchorIdpId(anchor.idpId()).setAnchorSubject(anchor.providerSubject())
+				.setAnchorEmail(linkEmail(anchor.claims())).setCreatedAtMs(nowMs)
+				.setExpiresAtMs(nowMs + SIGNIN_BINDING_LIFETIME_MS).build();
+		signInTransactionWrite(() -> {
+			for (Kernel.PersonalLinkStep stale : principalMap.proto().getPersonalLinkStepsList()) {
+				if (stale.getExpiresAtMs() <= nowMs) {
+					principalMap.deletePersonalLinkSteps(stale.getTransactionId());
+				}
+			}
+			principalMap.putPersonalLinkSteps(transaction, step);
+		});
+		return step;
+	}
+
 	@Override
 	public Kernel.MergePeopleResponse mergePeople(Caller caller,
 			Kernel.MergePeopleRequest request) throws ProtoException {
@@ -2100,6 +2305,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 
 		Kernel.Person survivor = identityGraph.mergePeople(
 				(aSurvives ? personA : personB).getXid(), (aSurvives ? personB : personA).getXid(),
+				current -> requirePersonalAnchor(survivorCredential, current),
 				loser -> request.getConfirm() || isFreshFromCredential(loser, loserCredential));
 		return Kernel.MergePeopleResponse.newBuilder()
 				.setCredential(resignCredential(survivorCredential, survivor.getGeneration(), proofs).getProto())

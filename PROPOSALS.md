@@ -53,6 +53,9 @@ the looper then marks it `promoted` or `declined` here with the date.
   per-field config write of #35), no one can sign in to a tenant on a kernel with #70. No deployment runs kernel
   from main yet. Before the next minor is deployed, the operator's render must give each tenant's Stratum its
   settings, or the release notes must say tenant sign-in waits on it.
+- **Proven merges (#26 K4, 2026-12-10).** Define and enforce the proof rules for both sides of a merge,
+  publish the re-resolve event, and revoke affected tokens. A company-born person reaches a personal XID by
+  signing in to a personal XID and proving the merge. K3 requires an existing personal link on the survivor.
 - **Retire the claim-matcher route into a company tenant once oauth's `signin_tenant` is live** (2026-12-02, #26):
   a people-provider login that OPA's claim matchers route into an org still records a personal link and mints the
   org's token as the XID (`mintPersonToken`). Under the accepted sign-in design a company account is never a personal

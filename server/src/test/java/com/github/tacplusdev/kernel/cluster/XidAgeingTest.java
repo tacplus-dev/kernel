@@ -99,7 +99,7 @@ class XidAgeingTest {
 
 		long merged = T0 + YEAR_MS - DAY_MS;
 		now.set(merged);
-		assertEquals(merged, graph.mergePeople(survivor.getXid(), loser.getXid(), p -> true).getLastSignedInAtMs());
+		assertEquals(merged, graph.mergePeople(survivor.getXid(), loser.getXid(), p -> { }, p -> true).getLastSignedInAtMs());
 
 		now.set(T0 + YEAR_MS + DAY_MS + 1);
 		assertEquals(List.of(), ageing.sweep());
@@ -166,7 +166,7 @@ class XidAgeingTest {
 		graph.deleteAccount(deleted);
 		String survivor = signIn(GOOGLE, "survivor").getXid();
 		String merged = signIn(APPLE, "merged").getXid();
-		graph.mergePeople(survivor, merged, p -> true);
+		graph.mergePeople(survivor, merged, p -> { }, p -> true);
 		Kernel.Person deletedBefore = graph.person(deleted);
 		Kernel.Person mergedBefore = graph.person(merged);
 

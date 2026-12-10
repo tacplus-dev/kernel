@@ -5,6 +5,7 @@ package com.github.tacplusdev.kernel.cluster;
 
 import com.github.tacplusdev.kernel.model.chassis.jwk.ImmutableJwk;
 import com.github.tacplusdev.kernel.model.chassis.key.ImmutableKey;
+import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
@@ -31,11 +32,14 @@ import org.slf4j.LoggerFactory;
  * <p>A trace token is a kernel-signed capability for one trace: a compact JWS
  * signed with kernel's EdDSA key, header {@code {alg, kid}}, payload exactly
  * {@code aud} ({@value #AUDIENCE}), {@code trace_id}, {@code scope} (a tid, or
- * {@value #PLATFORM}), {@code requester} (the compact subject), {@code iat} and
+ * {@value #PLATFORM}), {@code requester} (the compact SPIFFE path), {@code iat} and
  * {@code exp} (at most {@value #LIFETIME_SECONDS} s later, no renewal). Nothing
  * else: with no {@code iss}, {@code sub} or {@code namespace} no verifier of
  * access tokens takes one for an identity, and it stays under
  * {@value #MAX_ENCODED_LENGTH} bytes. Services verify it against kernel's JWKS.
+ * For a cred_pair with subject {@code cred-pair:<id>}, the requester is
+ * {@code /tenants/<tid>/credentials/cred-pair/<id>}, built from the verified tid
+ * claim because eventbus sends kernel only the watcher's sub and tid.
  *
  * <p>Attaching a request needs the token only. Watching needs the token and a
  * trace role covering its scope ({@code Config.trace_roles}): the tenant role
@@ -75,6 +79,7 @@ final class TraceTokens {
 	static final Set<String> HEADER = Set.of("alg", "kid");
 
 	private static final String ALG = "EdDSA";
+	private static final String CRED_PAIR_PREFIX = "cred-pair:";
 
 	/** The roles when {@code Config.trace_roles} is unset: the Skipper and the Admiral. */
 	static final Kernel.TraceRoles DEFAULT_ROLES = Kernel.TraceRoles.newBuilder()
@@ -115,7 +120,7 @@ final class TraceTokens {
 	 */
 	Kernel.TraceTokenResponse issue(String callerSubject, String callerTid, String requestedScope)
 			throws ProtoException {
-		String requester = compactSubject(callerSubject);
+		String requester = compactSubject(callerSubject, callerTid);
 		String scope;
 		if (requestedScope.isEmpty() || requestedScope.equals(callerTid)) {
 			if (callerTid.isEmpty()) {
@@ -227,7 +232,7 @@ final class TraceTokens {
 	 */
 	Kernel.AuthorizeTraceWatchResponse authorizeWatch(String traceToken, String watcher, String watcherTid)
 			throws ProtoException {
-		String who = compactSubject(watcher);
+		String who = compactSubject(watcher, watcherTid);
 		Claims claims;
 		try {
 			claims = verify(traceToken);
@@ -294,7 +299,9 @@ final class TraceTokens {
 	/**
 	 * The compact subject: a SPIFFE URI's path, {@code spiffe://<trust domain>}
 	 * left off ({@code /users/<xid>}, {@code /tenants/<tid>/services/<svc>}).
-	 * A subject already a path is itself.
+	 * A subject already a path is itself. A bare {@code cred-pair:<id>}
+	 * requires {@link #compactSubject(String, String)} to build its path from
+	 * the verified tid claim. Eventbus sends only the watcher's sub and tid.
 	 */
 	static String compactSubject(String subject) throws ProtoException {
 		if (SpiffeIds.isSpiffeUri(subject)) {
@@ -304,6 +311,32 @@ final class TraceTokens {
 			}
 		} else if (subject.startsWith("/")) {
 			return subject;
+		}
+		throw new ProtoException(ProtoException.UNAUTHENTICATED, "the caller has no subject");
+	}
+
+	/**
+	 * Compacts a trace subject. For a bare {@code cred-pair:<id>}, builds
+	 * {@code /tenants/<tid>/credentials/cred-pair/<id>} from the verified tid
+	 * claim so kernel can identify the watcher from the sub and tid eventbus sends.
+	 */
+	static String compactSubject(String subject, String tid) throws ProtoException {
+		if (subject != null) {
+			if (subject.startsWith(CRED_PAIR_PREFIX) && TenantIds.isWellFormed(tid)) {
+				// Split on '/', this credentials path has six elements. It cannot match
+				// roleOf's five-element /tenants/<tid>/services/<svc> or holdsPlatformRole's
+				// /system/services/<svc>. Only requester_may_watch can grant it a watch.
+				try {
+					subject = Spiffe.credentialSpiffeId("kernel.invalid", SpiffeIds.tenantRoot(tid),
+							"cred-pair", subject.substring(CRED_PAIR_PREFIX.length()));
+				} catch (IllegalArgumentException e) {
+					throw new ProtoException(ProtoException.UNAUTHENTICATED, "the caller has no subject");
+				}
+			}
+			String path = compactSubject(subject);
+			if (path.length() <= 256) {
+				return path;
+			}
 		}
 		throw new ProtoException(ProtoException.UNAUTHENTICATED, "the caller has no subject");
 	}

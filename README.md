@@ -123,7 +123,7 @@ header `{"alg":"EdDSA","kid":…}` and exactly these claims:
 | `aud` | `trace` |
 | `trace_id` | the trace id: 22 base64url characters, 128 bits from a CSPRNG (redrawn on the rare value the generated entropy check, `Validation.validateTraceId`, refuses) |
 | `scope` | the tid of the tenant it traces, or `platform` |
-| `requester` | who asked for it, as its compact subject: the SPIFFE path, `spiffe://<trust domain>` left off (`/users/<xid>`, `/tenants/<tid>/services/<svc>`) |
+| `requester` | the requester's compact SPIFFE path, such as `/users/<xid>` or `/tenants/<tid>/services/<svc>`. For a tenant's credential pair (`cred_pair`), kernel maps the bare token subject `cred-pair:<id>` to `/tenants/<tid>/credentials/cred-pair/<id>` using the verified tid claim. |
 | `iat`, `exp` | `exp` is `iat` + 1 hour, the hard cap; there is no renewal |
 
 Nothing else: no `iss`, `sub`, `jti` or `namespace`, so no verifier of access tokens (the generated `TokenWrapper`

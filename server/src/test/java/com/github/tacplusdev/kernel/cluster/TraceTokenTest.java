@@ -51,6 +51,8 @@ class TraceTokenTest {
     private static final String GLOBEX = "globex01";
     private static final String XID = "0123456789abcdef0123456789abcdef";
     private static final String USER = "spiffe://" + TRUST_DOMAIN + "/users/" + XID;
+    private static final String CRED_PAIR = "cred-pair:cp-e2e-acme";
+    private static final String CRED_PAIR_PATH = "/tenants/acme0001/credentials/cred-pair/cp-e2e-acme";
     private static final String ACME_SKIPPER = "spiffe://" + TRUST_DOMAIN + "/tenants/" + ACME + "/services/skipper";
     private static final String GLOBEX_SKIPPER = "spiffe://" + TRUST_DOMAIN + "/tenants/" + GLOBEX + "/services/skipper";
     private static final String ACME_DOCS = "spiffe://" + TRUST_DOMAIN + "/tenants/" + ACME + "/services/docmanager";
@@ -140,6 +142,12 @@ class TraceTokenTest {
         return assertThrows(ProtoException.class, e::run).getCode();
     }
 
+    private static void assertNoSubject(Executable action) {
+        ProtoException refused = assertThrows(ProtoException.class, action::run);
+        assertEquals(ProtoException.UNAUTHENTICATED, refused.getCode());
+        assertEquals("the caller has no subject", refused.getMessage());
+    }
+
     @FunctionalInterface
     private interface Executable {
         void run() throws Exception;
@@ -194,12 +202,8 @@ class TraceTokenTest {
         assertTrue(ed.verify(Base64.getUrlDecoder().decode(parts[2])));
     }
 
-    @Test
-    void theGeneratedVerifier_takesKernelsToken_untilItExpires() throws Exception {
-        // The chassis's TraceTokens.verify is what the gateway's ?trace_id= and
-        // eventbus's WatchTrace run: kernel's token is one they take.
-        Kernel.TraceTokenResponse resp = userToken();
-        java.util.function.Function<String, ImmutableJwk> keyFor = kid -> verifyingKeys.stream()
+    private ImmutableJwk keyFor(String kid) {
+        return verifyingKeys.stream()
                 .filter(j -> j.getKid().equals(kid)).findFirst().map(j -> {
                     try {
                         return ImmutableJwk.from(j);
@@ -207,9 +211,15 @@ class TraceTokenTest {
                         return null;
                     }
                 }).orElse(null);
+    }
 
+    @Test
+    void theGeneratedVerifier_takesKernelsToken_untilItExpires() throws Exception {
+        // The chassis's TraceTokens.verify is what the gateway's ?trace_id= and
+        // eventbus's WatchTrace run: kernel's token is one they take.
+        Kernel.TraceTokenResponse resp = userToken();
         TraceTokenClaims claims = com.github.tacplusdev.kernel.model.chassis.token.TraceTokens.verify(
-                resp.getTraceToken(), keyFor, Instant.now().getEpochSecond());
+                resp.getTraceToken(), this::keyFor, Instant.now().getEpochSecond());
         assertEquals(resp.getTraceId(), claims.getId());
         assertEquals(ACME, claims.getScope());
         assertEquals("/users/" + XID, claims.getRequester());
@@ -218,7 +228,7 @@ class TraceTokenTest {
         var expired = assertThrows(
                 com.github.tacplusdev.kernel.model.chassis.token.TraceTokens.InvalidTraceTokenException.class,
                 () -> com.github.tacplusdev.kernel.model.chassis.token.TraceTokens.verify(
-                        resp.getTraceToken(), keyFor, resp.getExp() + 120));
+                        resp.getTraceToken(), this::keyFor, resp.getExp() + 120));
         assertEquals("trace token: expired", expired.getMessage());
     }
 
@@ -243,6 +253,50 @@ class TraceTokenTest {
     void anyCaller_getsItsOwnTenantsToken() throws Exception {
         assertEquals(ACME, svc.mintTraceToken(caller(USER, ACME), scope(ACME)).getScope());
         assertEquals(ACME, svc.mintTraceToken(caller(ACME_DOCS, ACME), scope("")).getScope());
+    }
+
+    @Test
+    void credPairMintsItsOwnTenantsToken() throws Exception {
+        Kernel.TraceTokenResponse token = svc.mintTraceToken(caller(CRED_PAIR, ACME), scope(""));
+        TraceTokenClaims claims = com.github.tacplusdev.kernel.model.chassis.token.TraceTokens.verify(
+                token.getTraceToken(), this::keyFor, Instant.now().getEpochSecond());
+
+        assertEquals(ACME, token.getScope());
+        assertEquals(ACME, claims.getScope());
+        assertEquals(CRED_PAIR_PATH, claims.getRequester());
+    }
+
+    @Test
+    void credPairGetsNoOtherTenantsOrPlatformToken() {
+        assertEquals(ProtoException.PERMISSION_DENIED,
+                codeOf(() -> svc.mintTraceToken(caller(CRED_PAIR, ACME), scope(GLOBEX))));
+        assertEquals(ProtoException.PERMISSION_DENIED,
+                codeOf(() -> svc.mintTraceToken(caller(CRED_PAIR, ACME), scope("platform"))));
+    }
+
+    @Test
+    void subjectsThatNameNoOneStayUnauthenticated() throws Exception {
+        String token = userToken().getTraceToken();
+        for (String sub : List.of("", "cred-pair:", "cred-pair:a/b", "cred-pair:a b", "cred-pair:.x",
+                "someservice", "cred-pair:café", "cred-pair:" + "a".repeat(220))) {
+            assertNoSubject(() -> svc.mintTraceToken(caller(sub, ACME), scope("")));
+            assertNoSubject(() -> watch(token, sub, ACME));
+        }
+    }
+
+    @Test
+    void credPairNeedsAWellFormedTenantClaim() throws Exception {
+        String token = userToken().getTraceToken();
+        assertNoSubject(() -> svc.mintTraceToken(caller(CRED_PAIR, null), scope("")));
+        for (String tid : List.of("", "acme")) {
+            assertNoSubject(() -> svc.mintTraceToken(caller(CRED_PAIR, tid), scope("")));
+            assertNoSubject(() -> watch(token, CRED_PAIR, tid));
+        }
+    }
+
+    @Test
+    void compactSubjectWithoutTidRejectsBareCredPair() {
+        assertNoSubject(() -> TraceTokens.compactSubject(CRED_PAIR));
     }
 
     @Test
@@ -330,6 +384,19 @@ class TraceTokenTest {
         assertEquals(ProtoException.PERMISSION_DENIED,
                 codeOf(() -> watch(token, "spiffe://" + TRUST_DOMAIN + "/users/ffffffffffffffffffffffffffffffff",
                         ACME)), "another person of the tenant");
+    }
+
+    @Test
+    void credPairWatchesItsOwnTraceOnlyWithRequesterMayWatch() throws Exception {
+        String token = svc.mintTraceToken(caller(CRED_PAIR, ACME), scope("")).getTraceToken();
+
+        assertEquals(ProtoException.PERMISSION_DENIED, codeOf(() -> watch(token, CRED_PAIR, ACME)));
+        svc.setTraceRoles(TraceTokens.DEFAULT_ROLES.toBuilder().setRequesterMayWatch(true).build());
+        Kernel.AuthorizeTraceWatchResponse allowed = watch(token, CRED_PAIR, ACME);
+        assertEquals("requester", allowed.getRole());
+        assertEquals(CRED_PAIR_PATH, allowed.getRequester());
+        assertEquals(ProtoException.PERMISSION_DENIED, codeOf(() -> watch(token, "cred-pair:cp-other", ACME)));
+        assertEquals(ProtoException.PERMISSION_DENIED, codeOf(() -> watch(token, CRED_PAIR, GLOBEX)));
     }
 
     @Test

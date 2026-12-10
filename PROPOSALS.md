@@ -5,6 +5,7 @@ the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
 - **<title>** (<date>, <issue/run link>): <what and why>
+- **Tenant SetConfig / UpdateConfig, history, and no self-granting** (2026-12-10, #35): designed in docs/tenant-uniconfig.md, not built: GetConfig/SetConfig (replacement with a deletion warning)/UpdateConfig (typed keyed changes, secrets kept), per-change authority (a credential's grants bounded by the writer's token), revisions holding only sanitized copies, and the migration of UpdateTenantConfig (kept as replacement, deprecated, callers moved, then removed). Five questions for Jody are in the doc. Also: oauth marking `OAuthProvider.client_secret` and `OAuthTenantConfig.signin_idp_client_secret` sensitive would let the generated redactor replace `TenantConfigSecrets`.
 - **Return `configs` and the people IdP client secrets to the Admiral's sanitized read** (2026-12-10, #71): the read omits them
   because the generated sanitizer cannot redact them yet without breaking consumers' generate. Either (a) the owners mark their
   secrets so Redact<Config> recurses into configs (the name gate's unanswered fields today: admiral.Config.github_app_key,

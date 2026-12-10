@@ -48,6 +48,9 @@ import org.slf4j.LoggerFactory;
  * re-derive or re-check the caller's namespace for authorization. The
  * {@link Caller} is consulted only for the SetTenantConfig self-lockout guard.
  *
+ * <p>GetTenantConfig and UpdateTenantConfig return a copy with tenant secrets
+ * redacted. The stored config retains the values oauth reads.
+ *
  * <p>After every mutating RPC the handler invokes {@code writeIdentitySnapshot}
  * so the kernel writes a fresh identity snapshot (see {@link IdentitySnapshot}).
  */
@@ -303,7 +306,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
     }
 
     // ========================================================================
-    // Tenant config (atomic whole-config replace)
+    // Tenant config (atomic whole-config replace, secrets redacted in both responses)
     // ========================================================================
 
     @Override
@@ -314,7 +317,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         if (entry.getTenantName().isEmpty()) {
             throw new ProtoException(ProtoException.NOT_FOUND, "no tenant config at " + ns);
         }
-        return entry.getConfig();
+        return TenantConfigSecrets.redact(entry.getConfig());
     }
 
     @Override
@@ -385,8 +388,8 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
             }
         }
 
-        // Merged again with the entry stored at the write (kernel#115): a workload
-        // key registered, used or revoked meanwhile on another node is kept.
+        // Merge again at the write (kernel#115) to keep concurrent workload key
+        // changes and resolve markers against the latest stored secrets.
         TenantConfigOuterClass.TenantConfig written = TenantConfigWrites.update(configMap, ns,
                 current -> Kernel.TenantConfigEntry.newBuilder()
                         .setTenantName(ns)
@@ -395,18 +398,19 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
                 .entry().getConfig();
         writeIdentitySnapshot.run();
         logger.info("SetTenantConfig ns={} cred_pairs={}", ns, credPairs.size());
-        return written;
+        return TenantConfigSecrets.redact(written);
     }
 
     /**
-     * {@code requested} with the slices kernel writes itself taken from
-     * {@code stored}: the workload keys (CreateWorkloadKey, RevokeWorkloadKey,
-     * and the mint's last_used_at), so a config read before a mint or a
+     * {@code requested} with redaction markers resolved and the slices kernel
+     * writes itself taken from {@code stored}: the workload keys (CreateWorkloadKey,
+     * RevokeWorkloadKey, and the mint's last_used_at), so a config read before a mint or a
      * revocation cannot write it back, and the Stratum slice, the bootstrap's
      * to write at boot (kernel#34).
      */
     private static TenantConfigOuterClass.TenantConfig keepStoredSlices(
-            TenantConfigOuterClass.TenantConfig requested, TenantConfigOuterClass.TenantConfig stored) {
+            TenantConfigOuterClass.TenantConfig requested, TenantConfigOuterClass.TenantConfig stored)
+            throws ProtoException {
         TenantConfigOuterClass.TenantConfig.Builder merged = requested.toBuilder();
         merged.getKernelBuilder().clearWorkloadKeys().addAllWorkloadKeys(stored.getKernel().getWorkloadKeysList());
         if (stored.hasStratum()) {
@@ -414,7 +418,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         } else {
             merged.clearStratum();
         }
-        return merged.build();
+        return TenantConfigSecrets.resolveMarkers(merged.build(), stored);
     }
 
     // ========================================================================

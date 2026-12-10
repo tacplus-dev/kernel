@@ -75,9 +75,6 @@ class TenantUniConfigAcceptanceTest {
 	private static final String READER = "cred-pair:cp-reader";
 	private static final String PERSON = "spiffe://" + DOMAIN + "/users/person";
 	private static final String SERVICE = "server/src/main/java/com/github/tacplusdev/kernel/cluster/TenantAdminServiceImpl.java:";
-	private static final String WRITE_ECHO = "kernel#35 fails today: update returns the stored config at " + SERVICE + "398";
-	private static final String READ_ECHO = "kernel#35 fails today: get returns entry.getConfig() at " + SERVICE + "317";
-	private static final String MARKER_STORED = "kernel#35 fails today: writes the requested OAuth slice literally at " + SERVICE + "393";
 
 	private final String one = "sentinel-secret-ONE-" + UUID.randomUUID();
 	private final String two = "sentinel-secret-TWO-" + UUID.randomUUID();
@@ -318,33 +315,17 @@ class TenantUniConfigAcceptanceTest {
 	}
 
 	@Test
-	@Disabled(WRITE_ECHO)
 	void updateResponseHidesSecrets() throws Exception {
 		assertNoSentinel(write(configured(ACME, one)), one);
 	}
 
-	/** Characterizes today's behaviour; it must be inverted when update responses are sanitized. */
 	@Test
-	void today_updateEchoesBothSecrets() {
-		assertSecrets(write(configured(ACME, one)).getOauth(), one);
-	}
-
-	@Test
-	@Disabled(READ_ECHO)
 	void getResponseHidesSecrets() throws Exception {
 		write(configured(ACME, one));
 		assertNoSentinel(read(), one);
 	}
 
-	/** Characterizes today's behaviour; it must be inverted when tenant config reads are sanitized. */
 	@Test
-	void today_getReturnsBothSecretsVerbatim() {
-		write(configured(ACME, one));
-		assertSecrets(read().getOauth(), one);
-	}
-
-	@Test
-	@Disabled(READ_ECHO)
 	void getReturnsValidatedRedactionMarkers() throws Exception {
 		var cfg = configured(ACME, one);
 		write(cfg);
@@ -364,7 +345,6 @@ class TenantUniConfigAcceptanceTest {
 	}
 
 	@Test
-	@Disabled(MARKER_STORED)
 	void markersPreserveBothStoredSecrets() {
 		write(configured(ACME, one));
 		write(withSecrets(read(), MARKER));
@@ -372,7 +352,6 @@ class TenantUniConfigAcceptanceTest {
 	}
 
 	@Test
-	@Disabled(MARKER_STORED)
 	void markerForNewIssuerRequiresASecret() throws Exception {
 		var before = configured(ACME, one);
 		write(before);
@@ -393,7 +372,6 @@ class TenantUniConfigAcceptanceTest {
 	}
 
 	@Test
-	@Disabled(WRITE_ECHO)
 	void rotationKeepsBothSecretsOutOfCallerOutputs() throws Exception {
 		var outputs = new ArrayList<Object>();
 		outputs.add(write(configured(ACME, one)));
@@ -541,24 +519,7 @@ class TenantUniConfigAcceptanceTest {
 		expect(Status.Code.NOT_FOUND, () -> read(parent, DISPO));
 	}
 
-	/** Characterizes today's behaviour; it must be inverted when exports carry markers and restore requires separate secrets. */
 	@Test
-	void today_recreationRoundTripsUnsanitizedExport() {
-		var parent = parentAdmin();
-		var first = createDisposable(parent);
-		var initial = configured(DISPO, one);
-		write(parent, DISPO, initial);
-		var exported = read(parent, DISPO);
-		assertEquals(initial, exported);
-		assertSecrets(exported.getOauth(), one);
-		recreate(parent, first);
-		write(parent, DISPO, withSecrets(exported, one));
-		assertEquals(exported, read(parent, DISPO));
-		assertSecrets(oauthRead("/system", DISPO), one);
-	}
-
-	@Test
-	@Disabled("kernel#35 fails today: get exports stored secrets at " + SERVICE + "317 and restore stores markers at " + SERVICE + "393")
 	void sanitizedRestoreRequiresSeparateSecrets() throws Exception {
 		var parent = parentAdmin();
 		var first = createDisposable(parent);

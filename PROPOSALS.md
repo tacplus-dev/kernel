@@ -7,6 +7,28 @@ the looper then marks it `promoted` or `declined` here with the date.
 - **<title>** (<date>, <issue/run link>): <what and why>
 - **Tenant SetConfig / UpdateConfig and history** (2026-12-10, #35): designed in docs/tenant-uniconfig.md, not built: GetConfig/SetConfig (replacement with a deletion warning)/UpdateConfig (typed keyed changes, secrets kept), per-change authority (built for UpdateTenantConfig as the grant-management authority; the typed changes reuse it), revisions holding only sanitized copies, and the migration of UpdateTenantConfig (kept as replacement, deprecated, callers moved, then removed). Five questions for Jody are in the doc. Also: oauth marking `OAuthProvider.client_secret` and `OAuthTenantConfig.signin_idp_client_secret` sensitive would let the generated redactor replace `TenantConfigSecrets`.
 - **Grant-management authority follow-ups** (2026-12-10, #35): (1) fleet-seatrials: a tenant's own pair that installs or rotates pairs (`tenantAdminGrants`, `tenant settings-writer --as` a tenant pair) needs `KERNEL_TENANT_ADMIN_UPDATE_TENANT_GRANTS` once this kernel is pinned; root (`KERNEL_ANY`) is unaffected; the ceiling `tenant create` gives must include it where a tenant manages its own pairs. (2) Review which oauth `signin` sub-fields and whether `opa.proxy_policy` are non-authority (fail closed today). (3) No mint path compares a person's OPA-evaluated entitlements with the tenant ceiling (cred_pairs are bounded when written). (4) CreateWorkloadKey registers a workload credential on its own grant, outside this rule.
+- **Who may delegate a grant no wildcard covers** (2026-12-11, fleet-seatrials#142; a question for Jody): #35's
+  delegation scope (a changed pair's old and new grants within the caller's own) and tacplus#1256's exact-only
+  `STRATUM_SLICE_WRITER_*` grants combine so that only a token that already holds an exact grant can delegate it.
+  `seedRootCredPairs` gives root only `buildFullEntitlements()` (`KERNEL_ANY`, `OAUTH_ANY`). So nobody holds the
+  slice-writer grants, and no pair holding them can be installed. The same goes for any grant outside the catalog
+  (`DOPPELGANGER_*`, compared as a literal, #81): root cannot rotate a tenant admin pair that holds one. The
+  Grant-management follow-up (1) above therefore does not hold for those grants: "root is unaffected" is true of
+  kernel grants only. `SettingsWriterDelegationTest` proves it. Options, with their consequences:
+  (a) Root's seed also holds every exact-only grant, so it can delegate them. This gives root authority it does not
+  have today. Stratum admits the slice grants only at or below the tenant, so root could not use them itself.
+  (b) An ancestor may grant within the tenant's ceiling, not its own scope. This reopens what #35 closed for every
+  ancestor: an unbounded tenant's ceiling is everything.
+  (c) A distinct first-pair bootstrap: a tenant with no admin pair may receive its first pair, bounded by its
+  ceiling, from an ancestor holding `KERNEL_TENANT_ADMIN_UPDATE_TENANT_GRANTS`. After that, #35's scope applies,
+  and the tenant's own admin (holding the slice grants) installs its writer. Authority is given once, when the
+  tenant is born, as a ceiling is. The min-admin invariant prevents re-entering that state.
+  (d) The tenant's admin pair comes through the registry onboarding (#69), written by kernel, not TenantAdmin.
+  This needs the operator's writer and must fit Jody's Dec 9 rule that the fleet pipeline supplies no tenant
+  config.
+  Recommended: (c). It keeps #35 for every later edit and gives root no new standing authority. It matches Jody's
+  "a tenant-side test client may exercise the same authorized API as a real tenant", and seatrials' client-steps
+  is already the distinct bootstrap path. Not built: the rule is Jody's.
 - **Return `configs` and the people IdP client secrets to the Admiral's sanitized read** (2026-12-10, #71): the read omits them
   because the generated sanitizer cannot redact them yet without breaking consumers' generate. Either (a) the owners mark their
   secrets so Redact<Config> recurses into configs (the name gate's unanswered fields today: admiral.Config.github_app_key,

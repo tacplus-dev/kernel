@@ -213,7 +213,7 @@ final class PeopleTenant {
 		// Set on the entry stored at the write (kernel#115): a slice another node
 		// seeded meanwhile (its bootstrap Stratum seeds) is kept.
 		Oauth.OAuthTenantConfig fixed = oauth.build();
-		TenantConfigWrites.update(configMap, NAMESPACE, current -> Kernel.TenantConfigEntry.newBuilder()
+		TenantConfigWrites.update(configMap, NAMESPACE, current -> current.toBuilder()
 				.setTenantName(NAMESPACE)
 				.setConfig(current.getConfig().toBuilder().setOauth(fixed))
 				.build());

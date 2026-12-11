@@ -26,8 +26,10 @@ import com.google.gson.JsonParser;
 import com.google.protobuf.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -61,6 +63,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
     private static final Logger logger = LoggerFactory.getLogger(TenantAdminServiceImpl.class);
 
     static final String GRANT_MANAGEMENT = "KERNEL_TENANT_ADMIN_UPDATE_TENANT_GRANTS";
+    private static final Set<String> EXACT_ONLY_GRANTS = exactOnlyGrants();
 
     /** Canonical root of the tenant subtree; every tenant namespace lives under it. */
     private static final String TENANTS_ROOT = "/tenants";
@@ -353,8 +356,10 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         Entitlements.TokenEntitlements ceiling = ceilingOf(ns, tenant);
         TenantConfigWrites.Change change = current -> {
             var merged = keepStoredSlices(request.getConfig(), current.getConfig());
-            checkConfigWrite(caller, ns, ceiling, current.getConfig(), merged, false);
-            return current.toBuilder().setTenantName(ns).setConfig(merged).build();
+            boolean bootstrapped = isBootstrapped(current);
+            checkConfigWrite(caller, ns, ceiling, current.getConfig(), merged, false, bootstrapped);
+            return current.toBuilder().setTenantName(ns).setConfig(merged)
+                    .setFirstAdminBootstrapped(bootstrapped || hasGrantManager(merged)).build();
         };
         // Preflight against the stored config, then repeat the same checks on every CAS attempt.
         change.apply(configMap.getTenantConfigs(ns));
@@ -374,33 +379,46 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
             throw new ProtoException(ProtoException.NOT_FOUND, "no tenant at " + ns);
         }
         var ceiling = ceilingOf(ns, tenant);
+        // Each attempt replaces the previous attempt's ID. Log only after a successful write.
+        var bootstrapPairId = new AtomicReference<String>();
         var written = TenantConfigWrites.update(configMap, ns, current -> {
             var merged = current.getConfig().toBuilder();
             merged.getKernelBuilder().clearCredPairs().addAllCredPairs(request.getCredPairsList());
             var config = merged.build();
-            checkConfigWrite(caller, ns, ceiling, current.getConfig(), config, true);
-            return current.toBuilder().setTenantName(ns).setConfig(config).build();
+            boolean bootstrapped = isBootstrapped(current);
+            bootstrapPairId.set(checkConfigWrite(caller, ns, ceiling, current.getConfig(), config, true, bootstrapped));
+            return current.toBuilder().setTenantName(ns).setConfig(config)
+                    .setFirstAdminBootstrapped(bootstrapped || hasGrantManager(config)).build();
         }).entry().getConfig();
+        if (bootstrapPairId.get() != null) {
+            logger.info("Bootstrapped first admin pair ns={} cred_pair={}", ns, bootstrapPairId.get());
+        } else {
+            logger.info("UpdateTenantGrants ns={} cred_pairs={}", ns, written.getKernel().getCredPairsCount());
+        }
         writeIdentitySnapshot.run();
-        logger.info("UpdateTenantGrants ns={} cred_pairs={}", ns, written.getKernel().getCredPairsCount());
         return Kernel.UpdateTenantGrantsResponse.newBuilder().addAllCredPairs(written.getKernel().getCredPairsList())
                 .build();
     }
 
-    private void checkConfigWrite(Caller caller, String ns, Entitlements.TokenEntitlements ceiling,
+    /** Checks the complete write and returns the pair ID if it used the first-admin exception. */
+    private String checkConfigWrite(Caller caller, String ns, Entitlements.TokenEntitlements ceiling,
             TenantConfigOuterClass.TenantConfig stored, TenantConfigOuterClass.TenantConfig requested,
-            boolean grantsRpc) throws ProtoException {
+            boolean grantsRpc, boolean bootstrapped) throws ProtoException {
+        String callerCredPairId = callerCredPairId(caller, ns);
+        String bootstrapPairId = null;
         var changes = TenantConfigAuthority.between(stored, requested);
         if (grantsRpc || changes.other() || !changes.credPairIds().isEmpty()) {
             var own = TenantConfigAuthority.callerEntitlements(caller);
-            if (!Authorizer.serviceEntitlementsGrantRPC(own, Kernel.getDescriptor().getPackage(),
-                    TenantAdminGrpc.getUpdateTenantGrantsMethod().getFullMethodName())) {
+            if (!canManageGrants(own)) {
                 String field = changes.other() ? TenantConfigAuthority.otherFieldName(stored, requested)
                         : "kernel.cred_pairs " + changes.credPairIds();
                 throw new ProtoException(ProtoException.PERMISSION_DENIED, field + " requires " + GRANT_MANAGEMENT);
             }
-            checkPairScope(stored.getKernel().getCredPairsList(), changes.credPairIds(), own);
-            checkPairScope(requested.getKernel().getCredPairsList(), changes.credPairIds(), own);
+            boolean ancestorGrantsWrite = grantsRpc && callerCredPairId == null;
+            var bootstrapLimit = ancestorGrantsWrite && !bootstrapped ? allowedBootstrapGrants(own, ceiling) : null;
+            bootstrapPairId = checkPairScope(stored.getKernel().getCredPairsList(),
+                    requested.getKernel().getCredPairsList(), changes.credPairIds(), own, bootstrapLimit,
+                    ancestorGrantsWrite && bootstrapped);
             if (changes.other() && !entitlementsSubsetOf(ceiling == null ? buildFullEntitlements() : ceiling, own)) {
                 throw new ProtoException(ProtoException.PERMISSION_DENIED,
                         TenantConfigAuthority.otherFieldName(stored, requested) + " requires the full tenant ceiling");
@@ -434,7 +452,6 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         // Invariant 3 (self-lockout guard): if the caller is acting on its OWN
         // tenant, the new config must still contain the authenticating
         // cred_pair, so a lockout requires a deliberate two-step rotation.
-        String callerCredPairId = callerCredPairId(caller, ns);
         if (callerCredPairId != null) {
             boolean stillPresent = false;
             for (Credentials.CredPair cp : credPairs) {
@@ -449,16 +466,70 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
                                 + "' (self-lockout guard); rotate in two steps");
             }
         }
+        return bootstrapPairId;
     }
 
-    private static void checkPairScope(List<Credentials.CredPair> pairs, Set<String> changedIds,
-            Entitlements.TokenEntitlements own) throws ProtoException {
-        for (var pair : pairs) {
-            if (changedIds.contains(pair.getId()) && !entitlementsSubsetOf(pair.getEntitlements(), own)) {
-                throw new ProtoException(ProtoException.PERMISSION_DENIED,
-                        "cred_pair '" + pair.getId() + "' requires entitlements outside the caller's delegation scope");
+    /** A grant manager can call UpdateTenantGrants, including through a catalog wildcard. */
+    private static boolean canManageGrants(Entitlements.TokenEntitlements entitlements) {
+        return Authorizer.serviceEntitlementsGrantRPC(entitlements, Kernel.getDescriptor().getPackage(),
+                TenantAdminGrpc.getUpdateTenantGrantsMethod().getFullMethodName());
+    }
+
+    private static boolean hasGrantManager(TenantConfigOuterClass.TenantConfig config) {
+        return config.getKernel().getCredPairsList().stream().anyMatch(pair -> canManageGrants(pair.getEntitlements()));
+    }
+
+    /** Pre-flag entries already holding a grant manager have consumed their bootstrap too. */
+    private static boolean isBootstrapped(Kernel.TenantConfigEntry entry) {
+        return entry.getFirstAdminBootstrapped() || hasGrantManager(entry.getConfig());
+    }
+
+    /** Exact catalog grants that no wildcard delegates. */
+    private static Set<String> exactOnlyGrants() {
+        var tokens = Grants.tokens();
+        var exact = new HashSet<>(tokens);
+        for (String token : tokens) {
+            if (Grants.isWildcard(token)) {
+                exact.remove(token);
+                exact.removeAll(Grants.expand(token));
             }
         }
+        return Set.copyOf(exact);
+    }
+
+    /** A bounded tenant uses its ceiling. An unbounded tenant adds only exact-only grants to the caller's scope. */
+    private static Entitlements.TokenEntitlements allowedBootstrapGrants(Entitlements.TokenEntitlements own,
+            Entitlements.TokenEntitlements ceiling) {
+        return ceiling != null ? ceiling : own.toBuilder().addAllGrants(EXACT_ONLY_GRANTS).build();
+    }
+
+    private static String checkPairScope(List<Credentials.CredPair> stored, List<Credentials.CredPair> requested,
+            Set<String> changedIds, Entitlements.TokenEntitlements own, Entitlements.TokenEntitlements bootstrapLimit,
+            boolean alreadyBootstrapped) throws ProtoException {
+        for (var pair : stored) {
+            if (changedIds.contains(pair.getId()) && !entitlementsSubsetOf(pair.getEntitlements(), own)) {
+                throw outsidePairScope(pair, alreadyBootstrapped);
+            }
+        }
+        String bootstrapPairId = null;
+        for (var pair : requested) {
+            if (!changedIds.contains(pair.getId()) || entitlementsSubsetOf(pair.getEntitlements(), own)) {
+                continue;
+            }
+            if (bootstrapLimit == null || bootstrapPairId != null || indexOfCredPair(stored, pair.getId()) >= 0
+                    || !canManageGrants(pair.getEntitlements())
+                    || !entitlementsSubsetOf(pair.getEntitlements(), bootstrapLimit)) {
+                throw outsidePairScope(pair, alreadyBootstrapped);
+            }
+            bootstrapPairId = pair.getId();
+        }
+        return bootstrapPairId;
+    }
+
+    private static ProtoException outsidePairScope(Credentials.CredPair pair, boolean alreadyBootstrapped) {
+        return new ProtoException(ProtoException.PERMISSION_DENIED,
+                "cred_pair '" + pair.getId() + "' requires entitlements outside the caller's delegation scope"
+                        + (alreadyBootstrapped ? "; the tenant's first admin pair was already bootstrapped" : ""));
     }
 
     /**
@@ -1106,7 +1177,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
                 kernelCfg.setCredPairs(at, cp.build());
             }
         }
-        return Kernel.TenantConfigEntry.newBuilder()
+        return current.toBuilder()
                 .setTenantName(rootNamespace)
                 .setConfig(cfg.build())
                 .build();

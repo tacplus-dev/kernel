@@ -2649,6 +2649,12 @@ message TenantRegistryService {
 message TenantConfigEntry {
   string                     tenant_name = 1 [(spec.indexed) = true, (spec.assert_required) = true];
   tenant_config.TenantConfig config      = 2;
+
+  // Kernel sets this in the same compare-and-set write that first stores a
+  // grant-manager pair through UpdateTenantGrants or UpdateTenantConfig. It is
+  // never cleared, even if every grant-manager pair is deleted. A tenant with
+  // a stored grant-manager pair counts as bootstrapped even before this is set.
+  bool first_admin_bootstrapped = 3;
 }
 
 // ProjectConfig is a project's configuration. EMPTY for now — its presence
@@ -2950,6 +2956,11 @@ service TenantAdmin {
   // both its old and new entitlements, wherever present, must be within the
   // caller's own token entitlements. UpdateTenantConfig alone cannot change
   // who holds authority. Its ceiling, min-admin and self-lockout guards apply.
+  //
+  // Once per tenant, an ancestor with grant management may add its first
+  // grant-manager pair beyond the caller's scope, within the tenant's ceiling.
+  // For an unbounded tenant this adds only exact grants covered by no catalog
+  // wildcard. Removing the pair does not reopen bootstrap.
   rpc UpdateTenantGrants(UpdateTenantGrantsRequest) returns (UpdateTenantGrantsResponse) {
     option (spec.rpc) = {principal: RPC_PRINCIPAL_USER, exposure: RPC_EXPOSURE_EXTERNAL, flags: [RPC_FLAG_AUTH_ENTITLED_USERS], target_namespace_field: "tenant_namespace"};
   }

@@ -14,7 +14,7 @@
 # its index digest and change it in a commit of its own, e.g.
 # `crane digest gcr.io/distroless/java25-debian13:latest`.
 
-ARG LAUNCHER_VERSION=v0.1.0
+ARG LAUNCHER_VERSION=v0.1.1
 
 # Both platforms' launchers, each verified; the image copies its own platform's
 # (COPY --from=launcher below). One stage, not a stage per platform picked by
@@ -22,8 +22,8 @@ ARG LAUNCHER_VERSION=v0.1.0
 # as an untagged image (DS-0001, #67).
 FROM scratch AS launcher
 ARG LAUNCHER_VERSION
-ADD --checksum=sha256:903693ab56879b5a5b54779c3e20efa3ddd5f1269fb0c2274882befb7df69e0f --chmod=755 https://github.com/tacplus-dev/launcher/releases/download/${LAUNCHER_VERSION}/launcher-linux-amd64 /launcher-linux-amd64
-ADD --checksum=sha256:f07933da11e08812afa87d814ecbd187087f20c2af7f62d0c1d356754643ec16 --chmod=755 https://github.com/tacplus-dev/launcher/releases/download/${LAUNCHER_VERSION}/launcher-linux-arm64 /launcher-linux-arm64
+ADD --checksum=sha256:f1c6685461b798eb5fc438e87db1012afccef77256d40bd8879078881a6c1a88 --chmod=755 https://github.com/tacplus-dev/launcher/releases/download/${LAUNCHER_VERSION}/launcher-linux-amd64 /launcher-linux-amd64
+ADD --checksum=sha256:34a6a263673fd53f7c55a0520068b0f218a6b8c35bcb6d18fa949808e01c3119 --chmod=755 https://github.com/tacplus-dev/launcher/releases/download/${LAUNCHER_VERSION}/launcher-linux-arm64 /launcher-linux-arm64
 
 # Pre-create /data (config mount point) and /app/data (PVC data dir) with correct
 # ownership for the distroless nonroot user (65532).

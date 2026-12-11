@@ -83,6 +83,14 @@ class StateServerAuthorizationTest {
 			}
 			""";
 
+	private static final String SERVICE_CONFIG_PROTO = """
+			syntax = "proto3";
+			package grpcconfig;
+			message ServiceConfigState {
+			  Config config = 1 [(spec.persistence) = true, (spec.deployment_config) = true];
+			}
+			""";
+
 	/** The policy tacplus computes for that state root, as codegen-config.json carries it. */
 	private static final AccessPolicy FIXTURE_POLICY = new AccessPolicy(
 			"FixtureState", "fixtures",
@@ -176,17 +184,18 @@ class StateServerAuthorizationTest {
 	 * still has a policy to find.
 	 */
 	@Test
-	void infraStatePoliciesSuppliesServiceConfigState() {
-		AccessPolicy policy = InfraStatePolicies.merge(List.of(), List.of()).stream()
-				.filter(p -> "grpcconfig.ServiceConfigState".equals(p.graphKey()))
-				.findFirst()
-				.orElseThrow(() -> new AssertionError(
-						"grpcconfig.ServiceConfigState has no computed policy and none declared"));
+	void serviceConfigNetworkWritersFollowTheConfigFieldOption(@TempDir Path tmp) throws IOException {
+		for (boolean marked : List.of(true, false)) {
+			String proto = marked ? SERVICE_CONFIG_PROTO
+					: SERVICE_CONFIG_PROTO.replace(", (spec.deployment_config) = true", "");
+			var parser = parse(tmp.resolve("marked-" + marked), proto, "sys/grpcconfig.proto");
+			AccessPolicy policy = InfraStatePolicies.merge(List.of(), parser).stream()
+					.filter(p -> "grpcconfig.ServiceConfigState".equals(p.graphKey()))
+					.findFirst().orElseThrow();
 
-		assertEquals(List.of("service:kernel"), policy.rw(),
-				"kernel is the only writer of the cluster-wide service config");
-		assertEquals(List.of("*"), policy.ro(),
-				"every service reads the shared config singleton to boot");
+			assertEquals(marked ? List.of() : List.of("service:kernel"), policy.rw());
+			assertEquals(List.of("*"), policy.ro(), "every service reads the shared config singleton to boot");
+		}
 	}
 
 	/**
@@ -195,8 +204,8 @@ class StateServerAuthorizationTest {
 	 * reads the whole root, as before.
 	 */
 	@Test
-	void infraStatePoliciesSuppliesServiceHealth() {
-		AccessPolicy policy = InfraStatePolicies.merge(List.of(), List.of()).stream()
+	void infraStatePoliciesSuppliesServiceHealth(@TempDir Path tmp) throws IOException {
+		AccessPolicy policy = InfraStatePolicies.merge(List.of(), parse(tmp, PROTO)).stream()
 				.filter(p -> "servicehealth.ServiceHealth".equals(p.graphKey()))
 				.findFirst()
 				.orElseThrow(() -> new AssertionError(
@@ -217,9 +226,8 @@ class StateServerAuthorizationTest {
 	 */
 	@Test
 	void infraStatePoliciesSuppliesTenantDeletionsToTheReadersTacplusNames(@TempDir Path tmp) throws IOException {
-		List<String> readers = InfraStatePolicies.tenantDeletionReaders(
-				parse(tmp, TENANT_DELETIONS_PROTO.formatted("\"tenantdeletion\", \"billing\", \"notes\"")));
-		AccessPolicy policy = tenantDeletionsPolicy(InfraStatePolicies.merge(List.of(), readers));
+		var parser = parse(tmp, TENANT_DELETIONS_PROTO.formatted("\"tenantdeletion\", \"billing\", \"notes\""));
+		AccessPolicy policy = tenantDeletionsPolicy(InfraStatePolicies.merge(List.of(), parser));
 
 		assertEquals(List.of("service:kernel"), policy.rw(),
 				"kernel tombstones tids, so it is the only writer of their record");
@@ -232,8 +240,9 @@ class StateServerAuthorizationTest {
 	void tenantDeletionsHasNoReaderWithoutACustodian(@TempDir Path tmp) throws IOException {
 		assertEquals(List.of(), InfraStatePolicies.tenantDeletionReaders(
 				parse(tmp.resolve("owner"), TENANT_DELETIONS_PROTO.formatted("\"tenantdeletion\""))));
-		assertEquals(List.of(), InfraStatePolicies.tenantDeletionReaders(parse(tmp.resolve("none"), PROTO)));
-		assertEquals(List.of(), tenantDeletionsPolicy(InfraStatePolicies.merge(List.of(), List.of())).ro());
+		var parser = parse(tmp.resolve("none"), PROTO);
+		assertEquals(List.of(), InfraStatePolicies.tenantDeletionReaders(parser));
+		assertEquals(List.of(), tenantDeletionsPolicy(InfraStatePolicies.merge(List.of(), parser)).ro());
 	}
 
 	/** Every service reading it would include every tenant's: refused, not granted. */
@@ -254,8 +263,7 @@ class StateServerAuthorizationTest {
 	@Test
 	void theTenantDeletionsServerServesItsSystemEntriesToItsReaders(@TempDir Path tmp) throws IOException {
 		String proto = TENANT_DELETIONS_PROTO.formatted("\"tenantdeletion\", \"billing\"");
-		List<AccessPolicy> policies = InfraStatePolicies.merge(List.of(),
-				InfraStatePolicies.tenantDeletionReaders(parse(tmp.resolve("parse"), proto)));
+		List<AccessPolicy> policies = InfraStatePolicies.merge(List.of(), parse(tmp.resolve("parse"), proto));
 
 		String src = generateStateServer(tmp.resolve("gen"), policies, proto, "TenantDeletions",
 				"sys/tenantdeletion.proto", "sys/tenantdeletion");
@@ -267,12 +275,13 @@ class StateServerAuthorizationTest {
 
 	/** A computed policy always wins over the declared infra fallback. */
 	@Test
-	void aComputedPolicyIsNotOverriddenByInfraStatePolicies() {
+	void aComputedPolicyIsNotOverriddenByInfraStatePolicies(@TempDir Path tmp) throws IOException {
 		AccessPolicy computed = new AccessPolicy("ServiceConfigState", "grpcconfig",
 				List.of("service:someone"), List.of("service:someone"), List.of(),
 				Map.of(), List.of(), false, false);
 
-		List<AccessPolicy> merged = InfraStatePolicies.merge(List.of(computed), List.of());
+		List<AccessPolicy> merged = InfraStatePolicies.merge(List.of(computed),
+				parse(tmp, SERVICE_CONFIG_PROTO, "sys/grpcconfig.proto"));
 
 		assertEquals(1, merged.stream().filter(p -> "grpcconfig.ServiceConfigState".equals(p.graphKey())).count(),
 				"merge must not add a duplicate entry for an already-computed graph key");
@@ -328,7 +337,11 @@ class StateServerAuthorizationTest {
 	}
 
 	private static ProtoDescriptorParser parse(Path tmp, String proto) throws IOException {
-		ProtoDescriptorParser parser = new ProtoDescriptorParser(layout(tmp, proto, "sys/tenantdeletion.proto"));
+		return parse(tmp, proto, "sys/tenantdeletion.proto");
+	}
+
+	private static ProtoDescriptorParser parse(Path tmp, String proto, String protoFile) throws IOException {
+		ProtoDescriptorParser parser = new ProtoDescriptorParser(layout(tmp, proto, protoFile));
 		parser.parseAll();
 		return parser;
 	}

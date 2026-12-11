@@ -10,6 +10,7 @@ import com.github.tacplusdev.kernel.model.types.services.kernel.IdentityStateSer
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.tacplusbackend.SecurityAuthenticator;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.IdentityMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.IdentityStateServiceServer;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
@@ -40,8 +41,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>Drives real gRPC calls against the real generated {@link IdentityStateServiceServer}
  * behind the real {@link SecurityAuthenticator#callerInterceptor()}, exactly as
  * {@code BackendServers.getGrpcServices()} wires it in production, and asserts the
- * generated policy for {@code kernel.Identity} (rw: kernel; ro: kernel, letsencrypt,
- * oauth) is enforced in both directions.
+ * generated policy for {@code kernel.Identity} permits reads by kernel and its
+ * importers and refuses writes from every caller.
  *
  * <p>{@code PutVerifyingKeys} is the RPC F1 names: it injects a JWK into the cluster's
  * verifying-key set, so an unauthorized caller reaching it can forge tokens for any
@@ -56,6 +57,7 @@ class StateServiceAuthorizationTest {
 	private final List<JwkOuterClass.Jwk> verifyingKeys = new CopyOnWriteArrayList<>();
 
 	private KeyRotator keyRotator;
+	private IdentityMap identity;
 	private IdentityStateServiceServer stateServer;
 	private Server server;
 	private ManagedChannel channel;
@@ -72,7 +74,9 @@ class StateServiceAuthorizationTest {
 		SecurityAuthenticator authenticator = new SecurityAuthenticator();
 		authenticator.setKeyProvider(() -> JwkOuterClass.Jwks.newBuilder().addAllKeys(verifyingKeys).build());
 
-		stateServer = new IdentityStateServiceServer(new InMemoryManager(), authenticator);
+		var manager = new InMemoryManager();
+		identity = new IdentityMap(manager);
+		stateServer = new IdentityStateServiceServer(manager, authenticator);
 
 		// A real listening gRPC server on an ephemeral port, with the same
 		// interceptForward(bindService(), callerInterceptor()) wiring
@@ -152,11 +156,16 @@ class StateServiceAuthorizationTest {
 	}
 
 	@Test
-	void serviceInPolicyIsAllowedWriteOnTheTrustRoot() {
-		// kernel holds rw on kernel.Identity.
-		stubFor("kernel").putVerifyingKeys(putRequest("kernel-kid"));
+	void kernelPublishesKeysInProcessAndCannotWriteThemOverTheNetwork() {
+		var installed = putRequest("kernel-kid");
+		identity.putVerifyingKeys(installed.getKey(), installed.getValue());
+		StatusRuntimeException e = assertThrows(StatusRuntimeException.class,
+				() -> stubFor("kernel").putVerifyingKeys(putRequest("network-kid")));
 
+		assertEquals(Status.Code.PERMISSION_DENIED, e.getStatus().getCode());
 		assertEquals(1, verifyingKeysSizeAsKernel());
+		assertEquals(installed.getValue(), stubFor("kernel").getVerifyingKeys(
+				Kernel.VerifyingKeysGetRequest.newBuilder().setKey(installed.getKey()).build()).getValue());
 	}
 
 	@Test

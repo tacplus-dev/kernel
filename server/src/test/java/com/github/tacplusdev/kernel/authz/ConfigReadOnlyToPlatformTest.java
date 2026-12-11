@@ -17,6 +17,7 @@ import com.github.tacplusdev.kernel.model.types.sys.jwkview.JwkVerifyingKeysView
 import com.github.tacplusdev.kernel.model.types.sys.minter.MinterGrpc;
 import com.github.tacplusdev.kernel.model.types.sys.spec.Spec;
 import com.github.tacplusdev.kernel.model.types.sys.tlscert.TlsCertServiceGrpc;
+import com.github.tacplusdev.kernel.model.types.sys.trace.Trace;
 import com.github.tacplusdev.kernel.model.types.sys.x509.X509;
 import com.github.tacplusdev.kernel.tacplusbackend.BackendServers;
 import com.google.protobuf.Descriptors.*;
@@ -24,6 +25,7 @@ import com.google.protobuf.Message;
 import io.grpc.CallOptions;
 import io.grpc.Channel;
 import io.grpc.ClientInterceptors;
+import io.grpc.Context;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.ServerBuilder;
 import io.grpc.ServerServiceDefinition;
@@ -45,42 +47,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ConfigReadOnlyToPlatformTest {
 
-	/**
-	 * kernel#35 finding, reported and NOT fixed in the first increment: these callers can write
-	 * deployment-config roots over the generated state plane. kernel writes them in-process
-	 * (installServices at boot, ConfigOverrides.poll, seedServiceConfig, putFqdn, installTrustedCas),
-	 * never by rpc. Pinned so a new writer, or a new caller gaining write, fails this test;
-	 * removing an entry is the fix's job.
-	 */
-	private static final SortedSet<String> REPORTED_WRITERS = Collections.unmodifiableSortedSet(new TreeSet<>(Set.of(
-			"/system/services/eventbus eventbus.EventbusConfigStateService.SetConfig -> system",
-			"/system/services/gateway gateway.GatewayConfigStateService.SetConfig -> system",
-			"/system/services/kernel grpcconfig.ServiceConfigStateService.SetConfig -> system",
-			"/system/services/kernel kernel.IdentityStateService.SetFqdn -> system",
-			"/system/services/kernel kernel.TrustedCaStateService.ClearTrustedCas -> system",
-			"/system/services/kernel kernel.TrustedCaStateService.DeleteTrustedCas -> system",
-			"/system/services/kernel kernel.TrustedCaStateService.PutIfAbsentTrustedCas -> system",
-			"/system/services/kernel kernel.TrustedCaStateService.PutTrustedCas -> system",
-			"/system/services/kernel kernel.TrustedCaStateService.RemoveTrustedCas -> system",
-			"/system/services/kernel kernel.TrustedCaStateService.SetTrustedCas -> system",
-			"/system/services/llmproxy llmproxy.LlmproxyConfigStateService.SetConfig -> system",
-			"/system/services/oauth oauth.OauthConfigStateService.SetConfig -> system",
-			"/system/services/opa opa.OpaConfigStateService.SetConfig -> system",
-			"/system/services/stratum stratum.StratumConfigStateService.SetConfig -> system",
-			"/tenants/acme0001/services/eventbus eventbus.EventbusConfigStateService.SetConfig -> tenant",
-			"/tenants/acme0001/services/gateway gateway.GatewayConfigStateService.SetConfig -> tenant",
-			"/tenants/acme0001/services/kernel grpcconfig.ServiceConfigStateService.SetConfig -> tenant",
-			"/tenants/acme0001/services/kernel kernel.IdentityStateService.SetFqdn -> tenant",
-			"/tenants/acme0001/services/kernel kernel.TrustedCaStateService.ClearTrustedCas -> tenant",
-			"/tenants/acme0001/services/kernel kernel.TrustedCaStateService.DeleteTrustedCas -> tenant",
-			"/tenants/acme0001/services/kernel kernel.TrustedCaStateService.PutIfAbsentTrustedCas -> tenant",
-			"/tenants/acme0001/services/kernel kernel.TrustedCaStateService.PutTrustedCas -> tenant",
-			"/tenants/acme0001/services/kernel kernel.TrustedCaStateService.RemoveTrustedCas -> tenant",
-			"/tenants/acme0001/services/kernel kernel.TrustedCaStateService.SetTrustedCas -> tenant",
-			"/tenants/acme0001/services/llmproxy llmproxy.LlmproxyConfigStateService.SetConfig -> tenant",
-			"/tenants/acme0001/services/oauth oauth.OauthConfigStateService.SetConfig -> tenant",
-			"/tenants/acme0001/services/opa opa.OpaConfigStateService.SetConfig -> tenant",
-			"/tenants/acme0001/services/stratum stratum.StratumConfigStateService.SetConfig -> tenant")));
+	/** tacplus#1261, Jody 2026-12-10: fleet config has no API update path. */
+	private static final Set<String> WRITERS = Set.of();
 
 	private static final String TENANT = "/tenants/acme";
 	private static final String ANONYMOUS = "no token";
@@ -88,7 +56,7 @@ class ConfigReadOnlyToPlatformTest {
 	private static Set<String> callers() {
 		var paths = new TreeSet<>(Set.of("/system/services/kernel", "/tenants/acme0001/services/kernel",
 				"/system/services/admiral", "/system/services/operator", "/tenants/acme0001/services/skipper",
-				"/users/person", ANONYMOUS));
+				"/system/services/orchestrator", "/tenants/acme0001/services/orchestrator", "/users/person", ANONYMOUS));
 		for (var field : Services.getDescriptor().getFields()) {
 			String owner = field.getMessageType().getFile().getPackage();
 			paths.add("/system/services/" + owner);
@@ -294,18 +262,65 @@ class ConfigReadOnlyToPlatformTest {
 		return new Probe(request, map, systemKey, value, removes);
 	}
 
-	private static Status.Code call(MethodDescriptor rpc, Message request, Channel channel) {
-		var method = io.grpc.MethodDescriptor.<Message, Message>newBuilder()
-				.setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+	private static io.grpc.MethodDescriptor<Message, Message> grpcMethod(MethodDescriptor rpc, Message request,
+			Message response) {
+		assertEquals(rpc.getInputType(), request.getDescriptorForType());
+		assertEquals(rpc.getOutputType(), response.getDescriptorForType());
+		return io.grpc.MethodDescriptor.<Message, Message>newBuilder()
+				.setType(rpc.isServerStreaming() ? io.grpc.MethodDescriptor.MethodType.SERVER_STREAMING
+						: io.grpc.MethodDescriptor.MethodType.UNARY)
 				.setFullMethodName(rpc.getService().getFullName() + "/" + rpc.getName())
 				.setRequestMarshaller(ProtoUtils.marshaller(request.getDefaultInstanceForType()))
-				.setResponseMarshaller(ProtoUtils.marshaller(com.google.protobuf.DynamicMessage.getDefaultInstance(rpc.getOutputType())))
+				.setResponseMarshaller(ProtoUtils.marshaller(response.getDefaultInstanceForType()))
 				.build();
+	}
+
+	private static Status.Code call(MethodDescriptor rpc, Message request, Channel channel) {
+		var method = grpcMethod(rpc, request, com.google.protobuf.DynamicMessage.getDefaultInstance(rpc.getOutputType()));
 		try {
 			ClientCalls.blockingUnaryCall(channel, method, CallOptions.DEFAULT.withDeadlineAfter(5, TimeUnit.SECONDS), request);
 			return Status.Code.OK;
 		} catch (StatusRuntimeException e) {
 			return e.getStatus().getCode();
+		}
+	}
+
+	/** Service config owners and the importers named on their generated state service. */
+	private static Set<String> readers(ServiceDescriptor service) {
+		if (service.getFile() == Grpcconfig.getDescriptor()) {
+			// The shared bootstrap config grants ro to every service, including kernel.
+			var paths = new TreeSet<>(callers());
+			paths.removeIf(path -> !path.contains("/services/"));
+			return paths;
+		}
+		var paths = new TreeSet<String>();
+		paths.add("/system/services/" + service.getFile().getPackage());
+		for (String name : service.getOptions().getExtension(Spec.serviceS2S).getAuthServicesList()) {
+			paths.add("/system/services/" + name);
+		}
+		return paths;
+	}
+
+	private static void checkReads(ServiceDescriptor service, FieldDescriptor boundary, Message seed,
+			Channel client) throws Exception {
+		var trace = Trace.TraceRequest.getDefaultInstance();
+		Message getRequest = trace;
+		Message expectedGet = seed;
+		Message expectedWatch = seed;
+		if (boundary.getContainingType() == Kernel.TrustedCa.getDescriptor()) {
+			var ca = (X509.X509Cert) seed;
+			getRequest = Kernel.TrustedCasGetRequest.newBuilder().setKey(ca.getId()).build();
+			expectedGet = Kernel.TrustedCasValueResponse.newBuilder().setFound(true).setValue(ca).build();
+			expectedWatch = Kernel.TrustedCasEntriesResponse.newBuilder().putEntries(ca.getId(), ca).build();
+		}
+		String name = boundaryName(boundary);
+		var get = grpcMethod(service.findMethodByName("Get" + name), getRequest, expectedGet);
+		var watch = grpcMethod(service.findMethodByName("Watch" + name), trace, expectedWatch);
+		assertEquals(expectedGet, ClientCalls.blockingUnaryCall(client, get,
+				CallOptions.DEFAULT.withDeadlineAfter(5, TimeUnit.SECONDS), getRequest));
+		try (var stream = Context.current().withCancellation()) {
+			assertEquals(expectedWatch, stream.call(() -> ClientCalls.blockingServerStreamingCall(client, watch,
+					CallOptions.DEFAULT.withDeadlineAfter(5, TimeUnit.SECONDS), trace).next()));
 		}
 	}
 
@@ -336,18 +351,14 @@ class ConfigReadOnlyToPlatformTest {
 			}
 			observed.add(label + " -> " + where);
 		}
-		boolean tenantWriter = REPORTED_WRITERS.contains(label + " -> tenant");
-		if (tenantWriter) {
-			assertEquals(before.get(systemKey), after.get(systemKey), label + " changed the system value");
-		}
-		boolean writer = tenantWriter || REPORTED_WRITERS.contains(label + " -> system");
 		var refused = path.equals(ANONYMOUS) ? Status.Code.UNAUTHENTICATED : Status.Code.PERMISSION_DENIED;
-		assertAll(label, () -> assertEquals(writer ? Status.Code.OK : refused, status),
-				() -> assertEquals(writer, !changed.isEmpty(), "changed keys " + changed));
+		assertAll(label, () -> assertEquals(refused, status),
+				() -> assertEquals(before.get(systemKey), after.get(systemKey), "changed the system value"),
+				() -> assertTrue(changed.isEmpty(), "changed keys " + changed));
 	}
 
 	@Test
-	void onlyReportedWritesCanReachDeploymentConfig() throws Exception {
+	void noCallerCanWriteDeploymentConfig() throws Exception {
 		var manager = new InMemoryManager();
 		var backend = new BackendServers(manager);
 		try (var services = backend.services(); var sys = backend.sys(); var keys = new MemberPortFixture()) {
@@ -376,6 +387,22 @@ class ConfigReadOnlyToPlatformTest {
 			try {
 				var observed = new TreeSet<String>();
 				var checks = new ArrayList<Executable>();
+				// Check reads against the original boot seeds before the write probes reset their maps.
+				var readBoundaries = new HashSet<FieldDescriptor>();
+				for (var entry : writers.entrySet()) {
+					var field = entry.getValue();
+					if (!readBoundaries.add(field)) {
+						continue;
+					}
+					var service = entry.getKey().getService();
+					var seed = values.get(field.getMessageType());
+					for (String path : readers(service)) {
+						checks.add(() -> assertAll(path + " reads " + field.getFullName(),
+								() -> checkReads(service, field, seed, caller(channel, path, keys))));
+					}
+				}
+				assertTrue(writers.size() >= 14, "missing deployment config write RPCs");
+				assertTrue(callers().size() >= 21, "missing callers from the write matrix");
 				for (String path : callers()) {
 					var client = caller(channel, path, keys);
 					probes.forEach((rpc, probe) -> checks.add(() -> checkCall(path, rpc, client, probe, observed)));
@@ -384,15 +411,13 @@ class ConfigReadOnlyToPlatformTest {
 				// (spec.command) kernel never implements (only SetLogLevel is), so no caller reaches one.
 				var reload = Kernel.Cluster.getDescriptor().getFile().findServiceByName("ClusterStateService")
 						.findMethodByName("ReloadConfig");
-				var reloadCallers = new TreeSet<>(callers());
-				reloadCallers.add("/system/services/orchestrator");
-				for (String path : reloadCallers) {
+				for (String path : callers()) {
 					var expected = path.equals(ANONYMOUS) ? Set.of(Status.Code.UNAUTHENTICATED)
 							: Set.of(Status.Code.UNIMPLEMENTED, Status.Code.PERMISSION_DENIED);
 					checks.add(() -> assertTrue(expected.contains(call(reload,
 							Kernel.AdminReloadConfigRequest.getDefaultInstance(), caller(channel, path, keys))), path));
 				}
-				assertAll(() -> assertAll(checks), () -> assertEquals(REPORTED_WRITERS, observed));
+				assertAll(() -> assertAll(checks), () -> assertEquals(WRITERS, observed));
 			} finally {
 				channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
 				server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);

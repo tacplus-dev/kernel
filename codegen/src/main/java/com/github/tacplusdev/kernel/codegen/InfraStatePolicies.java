@@ -2,6 +2,7 @@ package com.github.tacplusdev.kernel.codegen;
 
 import com.github.tacplusdev.kernel.codegen.model.AccessPolicy;
 import com.github.tacplusdev.kernel.codegen.model.FileDescriptor;
+import com.github.tacplusdev.kernel.codegen.model.MessageDescriptor;
 import com.github.tacplusdev.kernel.codegen.model.ServiceDescriptor;
 
 import java.util.ArrayList;
@@ -29,21 +30,19 @@ import java.util.Map;
 public final class InfraStatePolicies {
 
 	/**
-	 * {@code grpcconfig.ServiceConfigState} — the single cluster-wide runtime
-	 * config (endpoints, TLS trust, logging, SPIFFE trust domain) that every
-	 * service reads.
-	 *
-	 * <p>rw is kernel alone: kernel seeds and maintains the config
-	 * (ClusterServer's {@code getServiceConfigStateMap().putConfig}) and is the
-	 * only writer anywhere in the platform. ro is {@code *} because the config is
-	 * a singleton every service must read to boot — each service's ServiceManager
-	 * subscribes through the generated grpcconfig state client. This is the shape
-	 * {@code kernel.KernelDiskState} already uses (rw kernel, ro {@code *}).
+	 * Every service reads {@code grpcconfig.ServiceConfigState} at boot. Kernel
+	 * installs it in-process. Marking its config field with
+	 * {@code (spec.deployment_config) = true} removes kernel's network write grant.
 	 */
-	private static final AccessPolicy SERVICE_CONFIG_STATE = new AccessPolicy(
-			"ServiceConfigState", "grpcconfig",
-			List.of("service:kernel"), List.of("*"), List.of(),
-			Map.of(), List.of(), false, false);
+	private static AccessPolicy serviceConfigPolicy(MessageDescriptor state) {
+		var config = state.getFields().stream().filter(field -> "config".equals(field.getName()))
+				.findFirst().orElseThrow(() -> new IllegalStateException("Missing grpcconfig.ServiceConfigState.config"));
+		var deploymentConfig = config.getAnnotations().get("deployment_config");
+		List<String> writers = deploymentConfig != null && deploymentConfig.getBoolValue()
+				? List.of() : List.of("service:kernel");
+		return new AccessPolicy(state.getName(), "grpcconfig", writers, List.of("*"), List.of(),
+				Map.of(), List.of(), false, false);
+	}
 
 	// ServiceHealth is the sys contract's health root (sys/servicehealth.proto,
 	// routing label kernel): every service writes its own instances into it
@@ -72,16 +71,22 @@ public final class InfraStatePolicies {
 	 * these, the declaration here goes quietly unused rather than overriding it.
 	 *
 	 * <p>{@code tenantdeletion.TenantDeletions} is written by kernel alone, which
-	 * tombstones the tids it records, and read by {@code tenantDeletionReaders},
-	 * the services {@link #tenantDeletionReaders} found.
+	 * tombstones the tids it records, and read by the services {@link #tenantDeletionReaders} found.
 	 */
-	static List<AccessPolicy> merge(List<AccessPolicy> computed, List<String> tenantDeletionReaders) {
+	static List<AccessPolicy> merge(List<AccessPolicy> computed, ProtoDescriptorParser parser) {
 		AccessPolicy tenantDeletions = new AccessPolicy(
 				TENANT_DELETIONS, TENANT_DELETIONS_PACKAGE,
-				List.of("service:kernel"), List.copyOf(tenantDeletionReaders), List.of(),
+				List.of("service:kernel"), tenantDeletionReaders(parser), List.of(),
 				Map.of(), List.of(), false, false);
 		List<AccessPolicy> merged = new ArrayList<>(computed);
-		for (AccessPolicy infra : List.of(SERVICE_CONFIG_STATE, SERVICE_HEALTH, tenantDeletions)) {
+		List<AccessPolicy> infraPolicies = new ArrayList<>();
+		var serviceConfig = parser.findMessage("grpcconfig", "ServiceConfigState");
+		if (serviceConfig != null) {
+			infraPolicies.add(serviceConfigPolicy(serviceConfig));
+		}
+		infraPolicies.add(SERVICE_HEALTH);
+		infraPolicies.add(tenantDeletions);
+		for (AccessPolicy infra : infraPolicies) {
 			boolean present = computed.stream()
 					.anyMatch(p -> infra.graphKey().equals(p.graphKey()));
 			if (!present) {

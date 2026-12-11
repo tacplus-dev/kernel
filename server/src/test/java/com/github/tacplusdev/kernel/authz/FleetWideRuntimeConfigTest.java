@@ -7,6 +7,7 @@ import com.github.tacplusdev.kernel.model.types.sys.grpcconfig.Grpcconfig;
 import com.github.tacplusdev.kernel.model.types.sys.grpcconfig.Helpers;
 import com.github.tacplusdev.kernel.model.types.sys.grpcconfig.ServiceConfigStateServiceGrpc;
 import com.github.tacplusdev.kernel.model.types.sys.trace.Trace;
+import com.github.tacplusdev.kernel.tacplusbackend.sys.grpcconfig.ServiceConfigStateMap;
 import com.github.tacplusdev.kernel.tacplusbackend.sys.grpcconfig.ServiceConfigStateStateServiceServer;
 import io.grpc.ServerInterceptors;
 import io.grpc.Status;
@@ -34,16 +35,17 @@ class FleetWideRuntimeConfigTest extends StateChrootTestBase {
 
 	private ServiceConfigStateStateServiceServer configServer;
 
-	private ServiceConfigStateServiceGrpc.ServiceConfigStateServiceBlockingStub kernel;
+	private ServiceConfigStateMap configMap;
 	private ServiceConfigStateServiceGrpc.ServiceConfigStateServiceBlockingStub tenantX;
 	private ServiceConfigStateServiceGrpc.ServiceConfigStateServiceBlockingStub tenantY;
 
 	@BeforeEach
 	void startConfigServer() throws Exception {
-		configServer = new ServiceConfigStateStateServiceServer(new InMemoryManager(), authenticator);
+		var manager = new InMemoryManager();
+		configMap = new ServiceConfigStateMap(manager);
+		configServer = new ServiceConfigStateStateServiceServer(manager, authenticator);
 		startServer(ServerInterceptors.interceptForward(
 				configServer.bindService(), authenticator.callerInterceptor()));
-		kernel = stubFor(SpiffeIds.build(TRUST_DOMAIN, "kernel"), "kernel");
 		tenantX = stubFor(SpiffeIds.build(TRUST_DOMAIN, "/tenants/x", "docmanager"), "docmanager");
 		tenantY = stubFor(SpiffeIds.build(TRUST_DOMAIN, "/tenants/y", "docmanager"), "docmanager");
 	}
@@ -66,7 +68,7 @@ class FleetWideRuntimeConfigTest extends StateChrootTestBase {
 
 	@Test
 	void tenantGetConfigReadsTheSystemConfig() {
-		kernel.setConfig(config("fleet.example"));
+		configMap.putConfig(config("fleet.example"));
 
 		assertEquals("fleet.example",
 				tenantX.getConfig(Trace.TraceRequest.getDefaultInstance()).getSpiffeTrustDomain());
@@ -76,14 +78,14 @@ class FleetWideRuntimeConfigTest extends StateChrootTestBase {
 
 	@Test
 	void tenantWatchConfigStreamsTheSystemConfig() {
-		kernel.setConfig(config("fleet.example"));
+		configMap.putConfig(config("fleet.example"));
 
 		// The deadline turns a stream that never delivers into a failure, not a hang.
 		Iterator<Grpcconfig.Config> xStream = tenantX.withDeadlineAfter(10, TimeUnit.SECONDS)
 				.watchConfig(Trace.TraceRequest.getDefaultInstance());
 		assertEquals("fleet.example", xStream.next().getSpiffeTrustDomain());
 
-		kernel.setConfig(config("fleet2.example"));
+		configMap.putConfig(config("fleet2.example"));
 		assertEquals("fleet2.example", xStream.next().getSpiffeTrustDomain());
 	}
 

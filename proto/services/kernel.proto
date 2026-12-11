@@ -452,10 +452,9 @@ message ConfigOverride {
 //   1. Direct exchange: delegate presents cred_pair JWT or cloud proof → token/cert
 //   2. Delegation: broker (oauth, K8S) authenticates via header, mints on behalf
 //
-// Access: RW for kernel, RO for every service that declares a
-// (spec.state_imports) of kernel.Identity. Enforced at run time by the
-// generated SecurityAuthenticator.checkAccess on every state RPC — services
-// that only need to verify tokens read the public JWKS view instead.
+// Kernel writes Identity in-process. Kernel and services that declare a
+// (spec.state_imports) of kernel.Identity can read it over the state RPCs.
+// Services that only need to verify tokens read the public JWKS view.
 message Identity {
   option (spec.service_state) = {label: ["kernel"], export: true, identity_snapshot: true};
 
@@ -483,7 +482,7 @@ message Identity {
   // fqdn is the cluster's public hostname, published from Config on
   // each config load. Services (e.g. letsencrypt) watch this to discover
   // the cluster FQDN without needing it in their own config.
-  IdentityFqdn fqdn = 2;
+  IdentityFqdn fqdn = 2 [(spec.deployment_config) = true];
 }
 
 // IdentityFqdn wraps the cluster's FQDN for publication as a singleton
@@ -502,13 +501,13 @@ message SigningKeyRecord {
 }
 
 // TrustedCa stores trusted CA certificates for TLS verification.
-// Installed from Config.trusted_cas on each config load and delivered to
-// services inside ServiceConfigState; no service declares a state_import of
-// this root, so the state RPCs are RW/RO for kernel only.
+// Kernel writes Config.trusted_cas here in-process on each config load.
+// Only kernel can read this root over the network. Other services receive
+// the certificates inside ServiceConfigState.
 message TrustedCa {
   option (spec.service_state) = {label: ["kernel"]};
 
-  repeated x509.X509Cert trusted_cas = 1 [(spec.assert_max_size) = 16];
+  repeated x509.X509Cert trusted_cas = 1 [(spec.assert_max_size) = 16, (spec.deployment_config) = true];
 }
 
 // DeploymentConfigRead is the Admiral's troubleshooting read of kernel's runtime config (kernel#71).

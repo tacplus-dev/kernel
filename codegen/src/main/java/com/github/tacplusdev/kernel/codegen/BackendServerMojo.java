@@ -172,8 +172,7 @@ public class BackendServerMojo extends AbstractMojo {
 			// State roots declared in tacplus's own infra protos never get a computed
 			// policy (ComputeSecurityPolicies skips infra protos), so supply theirs
 			// here rather than generating a server that authorizes nothing.
-			securityPolicies = InfraStatePolicies.merge(securityPolicies,
-					InfraStatePolicies.tenantDeletionReaders(parser));
+			securityPolicies = InfraStatePolicies.merge(securityPolicies, parser);
 
 			// Step 2: Discover backend services (sorted by package name for deterministic
 			// output)

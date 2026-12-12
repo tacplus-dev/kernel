@@ -713,6 +713,8 @@ public class ClusterServer {
 			this.kernelJwkSource = new LocalJwkSource(allKeysSupplier);
 			var kernelAuthorizer = new com.github.tacplusdev.kernel.model.chassis.grpcserver.Authorizer(
 					this.kernelJwkSource);
+			// The generated Authorizer has no tid check. Apply it here to every kernel gRPC service.
+			serverBuilder.intercept(new TenantIncarnationInterceptor(allKeysSupplier, kernelConfigMap));
 			Mint.registerMethodAuth(kernelAuthorizer);
 			DeploymentConfigRead.registerMethodAuth(kernelAuthorizer);
 			com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.CliTokenBroker.registerMethodAuth(kernelAuthorizer);

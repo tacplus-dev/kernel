@@ -1588,7 +1588,9 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 * (kernel#19, tenant-deletion record): a deleted tenant mints no new token,
 	 * by any path. Every kernel-signed token carries the namespace it is for, so
 	 * this one check at the signature covers every mint path, the ones to come
-	 * included. Tokens issued before the deletion are left to expire.
+	 * included. A token issued before the deletion is refused wherever kernel reads it
+	 * ({@link TenantIncarnationInterceptor} for a bearer, {@link #refuseStaleTid} for
+	 * an exchange's source); elsewhere it expires.
 	 */
 	private void signLive(TokenWrapper token, ImmutableKey signingKey) throws StatusException {
 		refuseDeletedTenant(token.getNamespace());
@@ -1631,6 +1633,20 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		}
 		if (TenantIds.topTenantOf(namespace) != null) {
 			logger.warn("No tid for a token in {}: kernel holds no tenant record with a tid for it", namespace);
+		}
+	}
+
+	/**
+	 * Checks the signed source's incarnation before a clone drops its tid for
+	 * re-stamping. A deleted tenant is refused as deleted first, with the
+	 * message it always had; only a recreated or another tenant is stale.
+	 */
+	private void refuseStaleTid(TokenWrapper presented) throws StatusException {
+		refuseDeletedTenant(presented.getNamespace());
+		try {
+			TenantIds.requireCurrentTid(configMap, presented.getNamespace(), presented.getTid());
+		} catch (ProtoException e) {
+			throw new StatusException(Status.fromCodeValue(e.getCode()), e.getMessage());
 		}
 	}
 
@@ -4501,6 +4517,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			// Preserves all claims (profiles, azp, custom IDP claims) exactly.
 			// Only update the fields that differ for a service token. The tid is
 			// never carried over: signLive re-derives it (kernel#32).
+			refuseStaleTid(inputToken);
 			newToken = TokenWrapper.from(inputToken.getProto().toBuilder()
 					.setSignature("")
 					.setBase64("")
@@ -4577,6 +4594,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			ImmutableKey signingKey, long now, long exp, String requestedProject,
 			@Nullable Entitlements.TokenEntitlements accessEntitlements)
 			throws StatusException {
+		refuseStaleTid(refreshToken);
 		TokenWrapper accessToken = TokenWrapper.from(refreshToken.getProto().toBuilder()
 				.setSignature("")
 				.setBase64("")
@@ -4741,6 +4759,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			throw new StatusException(Status.UNAVAILABLE, "no active signing key");
 		}
 
+		refuseStaleTid(oldOt);
 		TokenWrapper freshOt = TokenWrapper.from(oldOt.getProto().toBuilder()
 				.setSignature("")
 				.setBase64("")

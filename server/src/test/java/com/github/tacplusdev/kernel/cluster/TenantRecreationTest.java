@@ -45,6 +45,7 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -55,7 +56,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** Pins the configuration and credential lifetime of a tenant incarnation (kernel#35, 2026-12-10). */
 class TenantRecreationTest {
 	private static final String ACME = "/tenants/acme";
-	private static final String DISPO = ACME + "/dispo";
+	private static final String DISPO = "/tenants/dispo";
 	private static final String DOMAIN = "test.schematic.io";
 	private static final String ISSUER = "https://idp.example.com";
 	private static final String GET = "KERNEL_TENANT_ADMIN_GET_TENANT_CONFIG";
@@ -70,6 +71,8 @@ class TenantRecreationTest {
 	private final ConfigMap configMap = new ConfigMap(manager);
 	private final KeyRotator rotator = new KeyRotator(3600, 86_400, keys::add,
 			kid -> keys.removeIf(j -> j.getKid().equals(kid)), () -> keys, null);
+	private String tenant;
+	private TenantAdminServiceImpl impl;
 	private IdentitySnapshot snapshot;
 	private ConfigStateServiceServer stateServer;
 	private Server server;
@@ -89,7 +92,7 @@ class TenantRecreationTest {
 				throw new IllegalStateException(e);
 			}
 		}, null, null, null);
-		var impl = new TenantAdminServiceImpl(configMap, () -> DOMAIN, snapshot::save);
+		impl = new TenantAdminServiceImpl(configMap, () -> DOMAIN, snapshot::save);
 		TestTenants.create(impl, configMap, ACME);
 		var full = TenantAdminServiceImpl.buildFullEntitlements();
 		var parentConfig = TenantConfig.newBuilder();
@@ -104,14 +107,19 @@ class TenantRecreationTest {
 		authenticator.setKeyProvider(() -> JwkOuterClass.Jwks.newBuilder().addAllKeys(keys).build());
 		stateServer = new ConfigStateServiceServer(manager, authenticator);
 		server = ServerBuilder.forPort(0).intercept(Authorizer.headerCaptureInterceptor())
+				.intercept(new TenantIncarnationInterceptor(() -> keys, configMap))
 				.intercept(Auth.requestIdInterceptor()).addService(new TenantAdmin(impl, authorizer))
 				.addService(ServerInterceptors.interceptForward(stateServer.bindService(), authenticator.callerInterceptor()))
 				.build().start();
 		channel = ManagedChannelBuilder.forAddress("localhost", server.getPort()).usePlaintext().build();
-		parent = as("cp-admin", ACME, full);
-		bootstrapper = as("cp-bootstrap", ACME, grants(MANAGE));
-		reader = pair(DISPO, "cp-reader", grants(GET));
-		firstAdmin = pair(DISPO, "cp-first", ADMIN_GRANTS);
+	}
+
+	private void useTenant(String namespace, String parentNamespace) {
+		tenant = namespace;
+		parent = as("cp-admin", parentNamespace, TenantAdminServiceImpl.buildFullEntitlements());
+		bootstrapper = as("cp-bootstrap", parentNamespace, grants(MANAGE));
+		reader = pair(tenant, "cp-reader", grants(GET));
+		firstAdmin = pair(tenant, "cp-first", ADMIN_GRANTS);
 	}
 
 	@AfterEach
@@ -144,8 +152,12 @@ class TenantRecreationTest {
 
 	private ClientInterceptor bearer(TokenWrapper token) {
 		token.sign(rotator.getActiveSigningKey(KeyRotator.SigAlg.ED25519));
+		return authorization("Bearer " + token.getBase64());
+	}
+
+	private ClientInterceptor authorization(String value) {
 		var headers = new Metadata();
-		headers.put(Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER), "Bearer " + token.getBase64());
+		headers.put(Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER), value);
 		return MetadataUtils.newAttachHeadersInterceptor(headers);
 	}
 
@@ -160,7 +172,7 @@ class TenantRecreationTest {
 		token.setSubType("service");
 		token.setServiceName("oauth");
 		return ConfigStateServiceGrpc.newBlockingStub(channel).withInterceptors(bearer(token))
-				.getTenantConfigs(Kernel.TenantConfigsGetRequest.newBuilder().setKey(DISPO).build());
+				.getTenantConfigs(Kernel.TenantConfigsGetRequest.newBuilder().setKey(tenant).build());
 	}
 
 	private TenantConfig configured() {
@@ -213,16 +225,21 @@ class TenantRecreationTest {
 	}
 
 	private Kernel.Tenant create() throws Exception {
-		return assertNoSentinel(parent.createTenant(Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(DISPO)
+		if (DISPO.equals(tenant)) {
+			// Top-level tenants come from the registry's bootstrap path (kernel#69).
+			return assertNoSentinel(TestTenants.create(impl, configMap, tenant,
+					Kernel.Constraints.newBuilder().setEntitlementsCeiling(ADMIN_GRANTS).build()));
+		}
+		return assertNoSentinel(parent.createTenant(Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(tenant)
 				.setConstraints(Kernel.Constraints.newBuilder().setEntitlementsCeiling(ADMIN_GRANTS)).build()));
 	}
 
 	private void recreate(Kernel.Tenant first) throws Exception {
-		assertNoSentinel(parent.deleteTenant(Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(DISPO).build()));
+		assertNoSentinel(parent.deleteTenant(Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(tenant).build()));
 		var saved = snapshot.load();
 		assertNotNull(saved);
 		assertNoSentinel(saved.toString());
-		assertFalse(saved.getTenantConfigsList().stream().anyMatch(row -> row.getTenantName().equals(DISPO)));
+		assertFalse(saved.getTenantConfigsList().stream().anyMatch(row -> row.getTenantName().equals(tenant)));
 		var next = create();
 		assertEquals(first.getName(), next.getName());
 		assertFalse(first.getTid().isEmpty());
@@ -234,25 +251,25 @@ class TenantRecreationTest {
 
 	private TenantConfig read(TenantAdminBlockingStub caller) throws Exception {
 		return assertNoSentinel(caller.getTenantConfig(Kernel.GetTenantConfigRequest.newBuilder()
-				.setTenantNamespace(DISPO).build()));
+				.setTenantNamespace(tenant).build()));
 	}
 
 	private TenantConfig write(TenantAdminBlockingStub caller, TenantConfig cfg) throws Exception {
 		return assertNoSentinel(caller.updateTenantConfig(Kernel.SetTenantConfigRequest.newBuilder()
-				.setTenantNamespace(DISPO).setConfig(cfg).build()));
+				.setTenantNamespace(tenant).setConfig(cfg).build()));
 	}
 
 	private void setGrants(CredPair... pairs) throws Exception {
 		var response = assertNoSentinel(bootstrapper.updateTenantGrants(Kernel.UpdateTenantGrantsRequest.newBuilder()
-				.setTenantNamespace(DISPO).addAllCredPairs(List.of(pairs)).build()));
+				.setTenantNamespace(tenant).addAllCredPairs(List.of(pairs)).build()));
 		assertEquals(List.of(pairs), response.getCredPairsList());
 	}
 
 	private void bootstrapOnce(CredPair admin) throws Exception {
-		assertFalse(configMap.getTenantConfigs(DISPO).getFirstAdminBootstrapped());
+		assertFalse(configMap.getTenantConfigs(tenant).getFirstAdminBootstrapped());
 		setGrants(reader, admin);
-		assertTrue(configMap.getTenantConfigs(DISPO).getFirstAdminBootstrapped());
-		var second = pair(DISPO, "cp-second", ADMIN_GRANTS);
+		assertTrue(configMap.getTenantConfigs(tenant).getFirstAdminBootstrapped());
+		var second = pair(tenant, "cp-second", ADMIN_GRANTS);
 		var error = refusal(Status.Code.PERMISSION_DENIED, () -> setGrants(reader, admin, second));
 		assertTrue(error.getStatus().getDescription().endsWith("the tenant's first admin pair was already bootstrapped"));
 	}
@@ -260,13 +277,14 @@ class TenantRecreationTest {
 	/** Deletion clears the config, its secrets, its cred pairs and its one-time bootstrap (kernel#35). */
 	@Test
 	void recreatedTenantForgetsTheOldIncarnation() throws Exception {
+		useTenant(ACME + "/dispo", ACME);
 		var first = create();
 		write(parent, configured());
 		bootstrapOnce(firstAdmin);
 
 		recreate(first);
 		refusal(Status.Code.NOT_FOUND, () -> read(parent));
-		var missing = configMap.getTenantConfigs(DISPO);
+		var missing = configMap.getTenantConfigs(tenant);
 		assertTrue(missing.getTenantName().isEmpty());
 		assertEquals(0, missing.getConfig().getKernel().getCredPairsCount());
 		assertFalse(missing.getFirstAdminBootstrapped());
@@ -277,51 +295,109 @@ class TenantRecreationTest {
 		var fresh = TenantConfig.newBuilder();
 		fresh.getKernelBuilder().addCredPairs(reader);
 		write(parent, fresh.build());
-		bootstrapOnce(pair(DISPO, "cp-new", ADMIN_GRANTS));
-		assertEquals(List.of("cp-reader", "cp-new"), configMap.getTenantConfigs(DISPO).getConfig().getKernel()
+		bootstrapOnce(pair(tenant, "cp-new", ADMIN_GRANTS));
+		assertEquals(List.of("cp-reader", "cp-new"), configMap.getTenantConfigs(tenant).getConfig().getKernel()
 				.getCredPairsList().stream().map(CredPair::getId).toList());
 	}
 
-	/**
-	 * Today's behaviour, open question for Jody (kernel#35): an access token minted for the old
-	 * incarnation's admin pair, still unexpired, reads the recreated tenant of the same name, although
-	 * its tid names the tombstoned incarnation. Decision tenant-deletion-2026-10-27 says tokens already
-	 * issued are not chased because they are short-lived; it does not address a recreation within that
-	 * lifetime. Invert this test if kernel is to refuse a token whose tid is not the tenant's current tid.
-	 */
-	@Test
-	void today_anUnexpiredTokenOfTheOldIncarnationReadsTheRecreatedTenant() throws Exception {
-		var first = create();
-		write(parent, configured());
-		bootstrapOnce(firstAdmin);
-		var token = token("cred-pair:" + firstAdmin.getId(), DISPO).setTid(first.getTid());
-		token.setServiceEntitlements(firstAdmin.getEntitlements());
-		var oldAdmin = TenantAdminGrpc.newBlockingStub(channel).withInterceptors(bearer(token));
-		assertEquals(read(parent), read(oldAdmin));
+	private TokenWrapper adminToken(CredPair admin, String tid) {
+		var token = token("cred-pair:" + admin.getId(), tenant).setTid(tid);
+		token.setServiceEntitlements(admin.getEntitlements());
+		return token;
+	}
 
-		recreate(first);
+	private TenantAdminBlockingStub adminWithTid(CredPair admin, String tid) {
+		return TenantAdminGrpc.newBlockingStub(channel).withInterceptors(bearer(adminToken(admin, tid)));
+	}
+
+	private void assertStale(Executable call) {
+		var status = refusal(Status.Code.PERMISSION_DENIED, call).getStatus();
+		assertTrue(status.getDescription().startsWith(TenantIds.STALE_TID + ": "), status::getDescription);
+	}
+
+	private CredPair bootstrapNewAdmin() throws Exception {
 		var fresh = TenantConfig.newBuilder();
 		fresh.getKernelBuilder().addCredPairs(reader);
 		write(parent, fresh.build());
-		bootstrapOnce(pair(DISPO, "cp-new", ADMIN_GRANTS));
+		var admin = pair(tenant, "cp-new", ADMIN_GRANTS);
+		bootstrapOnce(admin);
+		return admin;
+	}
+
+	/** Jody decided on 2026-12-11 to refuse the old incarnation's unexpired token (kernel#35 Q1). */
+	@Test
+	void anUnexpiredTokenOfTheOldIncarnationIsRefused() throws Exception {
+		useTenant(DISPO, "/");
+		var first = create();
+		write(parent, configured());
+		bootstrapOnce(firstAdmin);
+		var oldAdmin = adminWithTid(firstAdmin, first.getTid());
 		assertEquals(read(parent), read(oldAdmin));
-		// Its settings write is refused only because the old pair is absent (self-lockout guard).
+
+		recreate(first);
+		bootstrapNewAdmin();
 		var edit = read(parent).toBuilder();
 		edit.getKernelBuilder().getWorkloadKeyPolicyBuilder().setMaxLifetimeSeconds(60);
-		var error = refusal(Status.Code.INVALID_ARGUMENT, () -> write(oldAdmin, edit.build()));
-		assertTrue(error.getStatus().getDescription().contains("self-lockout guard"));
+		assertAll(() -> assertStale(() -> read(oldAdmin)),
+				() -> assertStale(() -> write(oldAdmin, edit.build())));
+	}
+
+	@Test
+	void aRawTokenOfTheOldIncarnationCannotRead() throws Exception {
+		useTenant(DISPO, "/");
+		var first = create();
+		write(parent, configured());
+		bootstrapOnce(firstAdmin);
+		var token = adminToken(firstAdmin, first.getTid());
+		token.sign(rotator.getActiveSigningKey(KeyRotator.SigAlg.ED25519));
+		var caller = TenantAdminGrpc.newBlockingStub(channel).withInterceptors(authorization(token.getBase64()));
+		assertEquals(read(parent), read(caller));
+
+		recreate(first);
+		bootstrapNewAdmin();
+		assertStale(() -> read(caller));
+	}
+
+	@Test
+	void aTokenNamingAnotherLiveTenantsTidIsRefused() throws Exception {
+		useTenant(DISPO, "/");
+		create();
+		write(parent, configured());
+		bootstrapOnce(firstAdmin);
+		String acmeTid = configMap.getTenants(ACME).getTid();
+		assertFalse(acmeTid.isEmpty());
+		var other = adminWithTid(firstAdmin, acmeTid);
+		assertStale(() -> read(other));
+	}
+
+	@Test
+	void aTokenCarryingTheCurrentTidIsServed() throws Exception {
+		useTenant(DISPO, "/");
+		recreate(create());
+		var admin = bootstrapNewAdmin();
+		assertEquals(read(parent), read(adminWithTid(admin, configMap.getTenants(DISPO).getTid())));
+	}
+
+	@Test
+	void aTokenOfADeletedTenantIsRefused() throws Exception {
+		useTenant(DISPO, "/");
+		var first = create();
+		var oldAdmin = adminWithTid(firstAdmin, first.getTid());
+		assertNoSentinel(parent.deleteTenant(Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(DISPO).build()));
+		assertStale(() -> read(oldAdmin));
 	}
 
 	/** The full setter plus separate secrets and grants reproduces both saved payloads (kernel#35). */
 	@Test
 	void restoreReproducesTheSavedConfig() throws Exception {
+		useTenant(ACME + "/dispo", ACME);
 		var first = create();
 		write(parent, configured());
 		var export = read(parent);
 		assertEquals(withSecrets(configured(), "REDACTED"), export);
 		bootstrapOnce(firstAdmin);
 		var bootstrappedExport = read(parent);
-		var raw = configMap.getTenantConfigs(DISPO);
+		var raw = configMap.getTenantConfigs(tenant);
 
 		recreate(first);
 		var error = refusal(Status.Code.INVALID_ARGUMENT, () -> write(parent, export));
@@ -331,11 +407,11 @@ class TenantRecreationTest {
 		bootstrapOnce(firstAdmin);
 		assertEquals(bootstrappedExport, read(parent));
 		// Compare the entire entry without printing either copy of the stored secrets on failure.
-		assertTrue(raw.equals(configMap.getTenantConfigs(DISPO)), "restored TenantConfigEntry differs");
+		assertTrue(raw.equals(configMap.getTenantConfigs(tenant)), "restored TenantConfigEntry differs");
 
 		var row = oauthRead();
 		assertTrue(row.getFound());
-		assertEquals(DISPO, row.getValue().getTenantName());
+		assertEquals(tenant, row.getValue().getTenantName());
 		var oauth = row.getValue().getConfig().getOauth();
 		assertEquals(1, oauth.getProvidersCount());
 		assertTrue(one.equals(oauth.getProviders(0).getClientSecret()), "runtime provider secret differs");

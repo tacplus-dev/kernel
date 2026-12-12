@@ -41,6 +41,8 @@ final class TenantIds {
 
 	private static final Logger logger = LoggerFactory.getLogger(TenantIds.class);
 
+	static final String STALE_TID = "stale tenant incarnation";
+
 	/** The reserved {@code people} tenant's tid (see {@link PeopleTenant}). */
 	static final String PEOPLE = "00000001";
 
@@ -313,6 +315,25 @@ final class TenantIds {
 		}
 		String tid = configMap.getTenants(top).getTid();
 		return tid.isEmpty() ? null : tid;
+	}
+
+	/**
+	 * Jody on kernel#35, 2026-12-11: deny read and write across tenant incarnations.
+	 * Under the at-or-above rule a tenant caller can only address its own
+	 * namespace or a descendant, so both have the same top tenant. A token without a tid
+	 * needs no check. With no config map the current incarnation is unknown and cannot be checked.
+	 */
+	static void requireCurrentTid(ConfigMap configMap, String namespace, String tid) throws ProtoException {
+		if (tid == null || tid.isEmpty() || configMap == null) {
+			return;
+		}
+		String current = tidOfNamespace(configMap, namespace);
+		if (!tid.equals(current)) {
+			String top = topTenantOf(namespace);
+			throw new ProtoException(ProtoException.PERMISSION_DENIED,
+					STALE_TID + ": the token's tid is not the current tid of " + (top == null ? "any tenant" : top)
+							+ "; it was issued to a deleted incarnation or another tenant");
+		}
 	}
 
 	/** True when {@code namespace} is {@code tenantNamespace} or lies below it. */

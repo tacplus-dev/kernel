@@ -11,6 +11,7 @@ import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.clients.vservices.u
 import com.github.tacplusdev.kernel.model.types.generated.entitlements.Entitlements;
 import com.github.tacplusdev.kernel.model.types.generated.services.Services;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
+import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.model.types.vservices.userentitlements.Userentitlements;
@@ -39,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -412,13 +414,9 @@ class TenantTidClaimTest {
 		assertEquals("payments", accessToken(login).getCustomField("team"), "other custom claims still land");
 	}
 
-	/**
-	 * The claim follows kernel's record, never the presented token: a tenant
-	 * created again under the same name has a new tid, and a refresh of a token
-	 * minted under the old one carries the new tid, not the one it presented.
-	 */
+	/** A refresh token can only mint access tokens while its tenant incarnation is current (kernel#35). */
 	@Test
-	void aRefreshReDerivesTheTidFromTheRecord() throws Exception {
+	void aRefreshOfTheOldIncarnationIsRefused() throws Exception {
 		TokenWrapper oldRefresh = refreshToken(tenantIdpLogin());
 		assertTid(acmeTid, oldRefresh, ACME_NS);
 
@@ -428,10 +426,34 @@ class TenantTidClaimTest {
 		String newTid = configMap.getTenants(ACME_NS).getTid();
 		assertNotEquals(acmeTid, newTid);
 
-		TokenWrapper refreshed = accessToken(mintFrom(oldRefresh.getBase64()));
-		assertTid(newTid, refreshed, ACME_NS);
+		var error = assertThrows(ProtoException.class, () -> mintFrom(oldRefresh.getBase64()));
+		assertEquals(ProtoException.PERMISSION_DENIED, error.getCode());
+		assertTrue(error.getMessage().startsWith(TenantIds.STALE_TID + ": "), error::getMessage);
 		assertEquals(acmeTid, oldRefresh.getTid(), "the token minted before keeps the tid it was minted with");
-		assertTid(newTid, accessToken(tenantIdpLogin()), ACME_NS);
+		var login = tenantIdpLogin();
+		assertTid(newTid, accessToken(login), ACME_NS);
+		assertTid(newTid, refreshToken(login), ACME_NS);
+		assertTid(newTid, accessToken(mintFrom(refreshToken(login).getBase64())), ACME_NS);
+	}
+
+	@Test
+	void aStaleRefreshCannotMintABatchOfAccessAndServiceTokens() throws Exception {
+		var old = refreshToken(tenantIdpLogin());
+		assertTid(acmeTid, old, ACME_NS);
+		admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(ACME_NS).build());
+		TestTenants.create(admin, configMap, ACME_NS);
+		assertNotEquals(acmeTid, configMap.getTenants(ACME_NS).getTid());
+
+		var request = Tokenrequest.TokenMintRequest.newBuilder().addServiceAuds("opa");
+		var error = assertThrows(ProtoException.class, () -> svc.mintToken(CALLER,
+				request.setInputToken(old.getBase64()).build()));
+		assertEquals(ProtoException.PERMISSION_DENIED, error.getCode());
+		assertTrue(error.getMessage().startsWith(TenantIds.STALE_TID + ": "), error::getMessage);
+
+		var fresh = refreshToken(tenantIdpLogin());
+		var batch = svc.mintToken(CALLER, request.setInputToken(fresh.getBase64()).build());
+		assertTid(configMap.getTenants(ACME_NS).getTid(), accessToken(batch), ACME_NS);
+		assertEquals(1, batch.getServiceTokensCount());
 	}
 
 	/**

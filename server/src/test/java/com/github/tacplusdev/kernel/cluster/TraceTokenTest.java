@@ -400,6 +400,37 @@ class TraceTokenTest {
     }
 
     @Test
+    void seatrialsRoles_requesterWatchesOwnTraceOnly() throws Exception {
+        svc.setTraceRoles(Kernel.TraceRoles.newBuilder().addTenantServices("skipper")
+                .addPlatformServices("admiral").setRequesterMayWatch(true).build());
+        String token = svc.mintTraceToken(caller(CRED_PAIR, ACME), scope("")).getTraceToken();
+
+        assertEquals("requester", watch(token, CRED_PAIR, ACME).getRole());
+        assertTrue(audited("audit: trace watch: watcher=" + CRED_PAIR_PATH, "role=requester"));
+        assertWatchRefusedAndAudited(token, CRED_PAIR, GLOBEX);
+        assertWatchRefusedAndAudited(token, "cred-pair:cp-other", ACME);
+        assertWatchRefusedAndAudited(token, USER, ACME);
+        assertWatchRefusedAndAudited(token, ACME_DOCS, ACME);
+        assertWatchRefusedAndAudited(token, GLOBEX_SKIPPER, GLOBEX);
+        assertEquals("tenant", watch(token, ACME_SKIPPER, ACME).getRole());
+        assertEquals("platform", watch(token, ADMIRAL, "").getRole());
+    }
+
+    private void assertWatchRefusedAndAudited(String token, String watcher, String tid) {
+        audit.list.clear();
+        assertEquals(ProtoException.PERMISSION_DENIED, codeOf(() -> watch(token, watcher, tid)));
+        assertTrue(audited("audit: trace watch refused"), watcher);
+    }
+
+    @Test
+    void aRequesterPersonWithAnotherTenantsTidClaimIsRefused() throws Exception {
+        svc.setTraceRoles(TraceTokens.DEFAULT_ROLES.toBuilder().setRequesterMayWatch(true).build());
+        String token = userToken().getTraceToken();
+
+        assertEquals(ProtoException.PERMISSION_DENIED, codeOf(() -> watch(token, USER, GLOBEX)));
+    }
+
+    @Test
     void theAdmiral_watchesAnyTenantsAndPlatformTraces_audited() throws Exception {
         assertEquals("platform", watch(userToken().getTraceToken(), ADMIRAL, "").getRole());
         String platform = svc.mintTraceToken(caller(ADMIRAL, null), scope("platform")).getTraceToken();
@@ -428,6 +459,26 @@ class TraceTokenTest {
         assertEquals(ProtoException.UNAUTHENTICATED, codeOf(() -> watch(token + "x", ACME_SKIPPER, ACME)));
         ProtoException refused = assertThrows(ProtoException.class, () -> watch(forged, GLOBEX_SKIPPER, GLOBEX));
         assertEquals("trace token: signature does not verify", refused.getMessage(), "the check, never the token");
+    }
+
+    @Test
+    void malformedTraceTokensAreRefusedNamingTheCheckNeverTheToken() throws Exception {
+        String token = userToken().getTraceToken();
+        String[] parts = token.split("\\.");
+        JsonObject payload = part(token, 1);
+        payload.addProperty("trace_id", "AAAAAAAAAAAAAAAAAAAAAA");
+        parts[1] = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(payload.toString().getBytes(StandardCharsets.UTF_8));
+
+        assertTokenRefused(String.join(".", parts), "signature does not verify");
+        assertTokenRefused("x".repeat(600), "too long");
+        assertTokenRefused("", "missing");
+    }
+
+    private void assertTokenRefused(String token, String check) {
+        ProtoException refused = assertThrows(ProtoException.class, () -> watch(token, ACME_SKIPPER, ACME));
+        assertEquals(ProtoException.UNAUTHENTICATED, refused.getCode());
+        assertEquals("trace token: " + check, refused.getMessage());
     }
 
     @Test

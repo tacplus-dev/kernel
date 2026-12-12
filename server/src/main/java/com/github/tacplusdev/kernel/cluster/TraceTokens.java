@@ -270,13 +270,28 @@ final class TraceTokens {
 		}
 		String[] path = watcher.split("/", -1);
 		if (path.length == 5 && path[0].isEmpty() && path[1].equals("tenants") && path[3].equals("services")
-				&& roles.getTenantServicesList().contains(path[4])) {
+				&& roles.getTenantServicesList().contains(path[4]) && namesWatcherTenant(path[2], watcherTid)) {
 			return "tenant";
 		}
 		if (roles.getRequesterMayWatch() && watcher.equals(claims.requester())) {
 			return "requester";
 		}
 		return null;
+	}
+
+	/**
+	 * True when a tenant service's subject segment {@code tenant} is the
+	 * tenant of its tid claim: the tenant role covers the tenant the subject
+	 * names, never the tid claim alone. A tenant name never has a tid's shape
+	 * (kernel#31), so a tid-shaped segment is a tid.
+	 */
+	private boolean namesWatcherTenant(String tenant, String watcherTid) {
+		if (TenantIds.isWellFormed(tenant)) {
+			return tenant.equals(watcherTid);
+		}
+		// A subject minted before kernel#23 names the tenant's namespace (a continuity token).
+		Kernel.TenantIdRow row = configMap.getTenantIds(watcherTid);
+		return row.getTombstonedAtMs() == 0 && row.getTenantNamespace().equals("/tenants/" + tenant);
 	}
 
 	/** True when {@code subject} (compact) is a /system service holding the platform role. */

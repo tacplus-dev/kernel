@@ -431,6 +431,15 @@ class TraceTokenTest {
     }
 
     @Test
+    void aTenantServiceWhoseSubjectNamesAnotherTenantThanItsTidClaimIsRefused() throws Exception {
+        String token = userToken().getTraceToken();
+
+        assertEquals(ProtoException.PERMISSION_DENIED, codeOf(() -> watch(token, GLOBEX_SKIPPER, ACME)));
+        assertEquals(ProtoException.PERMISSION_DENIED,
+                codeOf(() -> watch(token, "/tenants/globex/services/skipper", ACME)));
+    }
+
+    @Test
     void theAdmiral_watchesAnyTenantsAndPlatformTraces_audited() throws Exception {
         assertEquals("platform", watch(userToken().getTraceToken(), ADMIRAL, "").getRole());
         String platform = svc.mintTraceToken(caller(ADMIRAL, null), scope("platform")).getTraceToken();

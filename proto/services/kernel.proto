@@ -355,6 +355,11 @@ message Config {
   // must be reachable from every kernel pod; the token, not the network, is
   // the door. See docs/fenced-lock-transport.md.
   host.Host member_listener = 46 [(spec.default_host) = {host: "0.0.0.0", port: 5003}];
+
+  // k8s_service_account_audience is the audience kernel requires on a projected
+  // Kubernetes service-account token presented to Mint.MintServiceToken.
+  // Kernel requests this audience in the TokenReview and checks the response.
+  string k8s_service_account_audience = 47 [(spec.assert_max_size) = 256, (spec.default_string) = "schematic-kernel"];
 }
 
 // TraceRoles says who holds the trace roles. A role is held by a service, by

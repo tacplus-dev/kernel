@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.github.tacplusdev.kernel;
 
+import static com.github.tacplusdev.kernel.model.types.sys.grpcconfig.Helpers.BOOTSTRAP_CONFIG_PATH;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -91,7 +93,7 @@ public class Bootstrap {
 	 * Resolves the config from args/env.
 	 */
 	public static Kernel.Config resolveConfig(String[] args) throws Exception {
-		String configPath = parseConfigArg(args);
+		String configPath = parseConfigArg(args, Path.of(BOOTSTRAP_CONFIG_PATH));
 		Kernel.Config fileConfig = loadConfigFile(configPath);
 		var envConfig = Helpers.configFromEnvVar(System.getenv()).build();
 
@@ -116,17 +118,13 @@ public class Bootstrap {
 	}
 
 	// ── helpers ──────────────────────────────────────────────────────────
-	private static String parseConfigArg(String[] args) {
+	static String parseConfigArg(String[] args, Path fixedPath) {
 		for (int i = 0; i < args.length - 1; i++) {
 			if ("--config".equals(args[i]) || "-c".equals(args[i])) {
 				return args[i + 1];
 			}
 		}
-		String env = System.getenv("BOOTSTRAP_CONFIG");
-		if (env != null && !env.isEmpty()) {
-			return env;
-		}
-		return null;
+		return Files.isRegularFile(fixedPath) ? fixedPath.toString() : null;
 	}
 
 	private static Kernel.Config loadConfigFile(String configPath) throws IOException {
@@ -170,6 +168,7 @@ public class Bootstrap {
 				|| config.getNodeCount() != 0
 				|| config.hasTls()
 				|| config.getPartitionCount() != 0
+				|| !config.getK8SServiceAccountAudience().isEmpty()
 				// Config.disk_dir is kernel's one on-disk directory (identity
 				// snapshot + FencedLock Raft log); kernel does no other durability.
 				|| !config.getDiskDir().isEmpty();

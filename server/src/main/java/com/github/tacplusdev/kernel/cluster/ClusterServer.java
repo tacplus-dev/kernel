@@ -89,7 +89,6 @@ import org.slf4j.LoggerFactory;
 public class ClusterServer {
 
 	private static final Logger logger = LoggerFactory.getLogger(ClusterServer.class);
-	private static final String DEFAULT_KUBERNETES_TOKEN_AUDIENCE = "schematic-kernel";
 
 	/** Context key for the raw Bearer token (available for all methods, including auth-exempt). */
 	static final Context.Key<String> RAW_AUTH_TOKEN_KEY = Context.key("raw-auth-token");
@@ -147,9 +146,8 @@ public class ClusterServer {
 		return relyingParty;
 	}
 
-	private static String kubernetesTokenAudience() {
-		String audience = System.getenv("KERNEL_K8S_TOKEN_AUDIENCE");
-		return audience == null || audience.isBlank() ? DEFAULT_KUBERNETES_TOKEN_AUDIENCE : audience.strip();
+	static String kubernetesTokenAudience(Kernel.Config cfg) {
+		return cfg.getK8SServiceAccountAudience();
 	}
 
 	private static KubernetesTokenVerifier kubernetesTokenVerifier() {
@@ -878,7 +876,6 @@ public class ClusterServer {
 			var userEntitlementsOpa = grpcClients.vservices().userentitlementsOpaEval();
 			var proxyPolicyOpa = grpcClients.vservices().proxypolicyOpaEval();
 			KubernetesTokenVerifier kubernetesTokenVerifier = kubernetesTokenVerifier();
-			String kubernetesTokenAudience = kubernetesTokenAudience();
 
 			var identityService = new IdentityServiceImpl(
 					cfg.getDefaultTokenExpirySeconds(),
@@ -926,7 +923,7 @@ public class ClusterServer {
 					principalState,
 					this::saveIdentitySnapshot,
 					kubernetesTokenVerifier,
-					kubernetesTokenAudience,
+					kubernetesTokenAudience(cfg),
 					webauthnRelyingParty());
 			identityService.setPeopleSignupsPaused(configOverrides::peopleSignupsPaused);
 			// The tenants' sign-in settings (kernel#70): each tenant's Stratum pushes

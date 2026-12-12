@@ -108,12 +108,9 @@ final class WebauthnProof {
 	 * domain the authenticator hashed into {@code authenticatorData}, and the web
 	 * origins a browser may have collected the signature from.
 	 *
-	 * <p><b>Where the values come from.</b> Two environment variables read once
-	 * at startup, {@link #RP_ID_ENV} and {@link #ORIGINS_ENV}. That is the
-	 * mechanism kernel already uses for per-deployment values the bundle's
-	 * {@code Config} has no field for — {@code KERNEL_K8S_TOKEN_AUDIENCE},
-	 * {@code KERNEL_KUBE_API_URL} — and it is read in {@code ClusterServer}
-	 * beside those, so the service itself still takes the value by injection.
+	 * <p><b>Where the values come from.</b> At startup {@code ClusterServer} reads
+	 * {@link #RP_ID_ENV} and {@link #ORIGINS_ENV} from the environment and injects
+	 * the resulting relying party into the identity service.
 	 *
 	 * <p><b>No default, and no default is safe.</b> An RP ID is the deployment's
 	 * own domain; any constant compiled in here would be wrong for every

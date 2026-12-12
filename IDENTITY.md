@@ -1263,6 +1263,16 @@ The text after the colon is for display. Ordinary credential and caller errors r
 | ALREADY_EXISTS | ALREADY_LINKED | This XID already owns the new account. |
 | PERMISSION_DENIED | TRANSACTION_IN_USE | A binding or another person's link step holds the requested id. |
 
+A company sign-in's re-bind refusals (an unknown XID fails closed, above) use `SignInRefusal` the same way
+(`Kernel.SignInRefusal.valueOf(prefix)`; suffix after `SIGN_IN_REFUSAL_`; tacplus-dev/gateway#19 case C). A
+sign-in domain registered to another tenant has no reason yet: kernel does not refuse it (K2 is unbuilt).
+
+| gRPC code | Reason suffix | When |
+| --- | --- | --- |
+| FAILED_PRECONDITION | RELINK_NEEDED | The company account's mapping fails closed; this sign-in opened a re-bind (MintUserToken). |
+| FAILED_PRECONDITION | RELINK_NEEDS_PERSONAL | A re-bind was confirmed with the personal leg skipped (MintBoundSignIn). |
+| FAILED_PRECONDITION | RELINK_UNKNOWN_PERSONAL | The re-bind's personal account has no person kernel holds (MintBoundSignIn). |
+
 ### Proof
 
 `PersonalLinkTest` covers opening, recording a leg, preview, confirmation, and single use. It checks the

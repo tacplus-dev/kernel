@@ -21,6 +21,7 @@ import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel.PersonalLinkRefusal;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel.PersonalLinkStage;
+import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel.SignInRefusal;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.Mint;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.sys.minter.Minter;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.UserMint;
@@ -1203,7 +1204,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		Kernel.Person person = companyPerson(mapping, System.currentTimeMillis());
 		if (person == null) {
 			openSignInBinding(claims, tenant, subject, callerSub, true);
-			throw new StatusException(Status.FAILED_PRECONDITION,
+			throw signInRefused(Status.FAILED_PRECONDITION, SignInRefusal.SIGN_IN_REFUSAL_RELINK_NEEDED,
 					"this account needs re-linking: sign in with your personal account to bind it again");
 		}
 		person = identityGraph.addMembership(person.getXid(), tenant);
@@ -1366,7 +1367,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 						"sign in with your personal account first, or choose to skip it");
 			}
 			if (!personal && binding.getRebind()) {
-				throw new StatusException(Status.FAILED_PRECONDITION,
+				throw signInRefused(Status.FAILED_PRECONDITION, SignInRefusal.SIGN_IN_REFUSAL_RELINK_NEEDS_PERSONAL,
 						"re-linking needs your personal account: it never makes a new account");
 			}
 			String spent = binding.getTransactionId();
@@ -2091,6 +2092,11 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 
 	/** The stable machine-readable prefix on every personal-link refusal. */
 	static StatusException linkRefused(Status code, PersonalLinkRefusal reason, String text) {
+		return new StatusException(code, reason.name() + ": " + text);
+	}
+
+	/** The stable machine-readable prefix on a sign-in re-bind refusal. */
+	static StatusException signInRefused(Status code, SignInRefusal reason, String text) {
 		return new StatusException(code, reason.name() + ": " + text);
 	}
 

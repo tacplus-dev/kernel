@@ -10,6 +10,7 @@ import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.clients.vservices.userentitlements.OpaEvalGrpcClient;
 import com.github.tacplusdev.kernel.model.types.generated.entitlements.Entitlements;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
+import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel.SignInRefusal;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
@@ -392,16 +393,20 @@ class CompanySignInBindingTest {
 		int people = principalMap.proto().getPeopleCount();
 		String txn = transaction();
 
-		assertEquals(ProtoException.FAILED_PRECONDITION, assertThrows(ProtoException.class,
-				() -> companyLeg(ACME, ACME_SUB, txn, BROKER_NAME)).getCode());
+		ProtoException opening = assertThrows(ProtoException.class,
+				() -> companyLeg(ACME, ACME_SUB, txn, BROKER_NAME));
+		assertEquals(ProtoException.FAILED_PRECONDITION, opening.getCode());
 		assertEquals(people, principalMap.proto().getPeopleCount(), "no new XID");
 		assertTrue(principalMap.getSigninBindings(txn).getRebind());
-		assertEquals(ProtoException.FAILED_PRECONDITION,
-				assertThrows(ProtoException.class, () -> complete(txn, true, true, BROKER_NAME)).getCode(),
+		ProtoException skip = assertThrows(ProtoException.class, () -> complete(txn, true, true, BROKER_NAME));
+		assertEquals(ProtoException.FAILED_PRECONDITION, skip.getCode(),
 				"a re-bind never makes a new person");
+		assertReason(SignInRefusal.SIGN_IN_REFUSAL_RELINK_NEEDS_PERSONAL, skip);
+		assertReason(SignInRefusal.SIGN_IN_REFUSAL_RELINK_NEEDED, opening);
 
 		String again = transaction();
-		assertThrows(ProtoException.class, () -> companyLeg(ACME, ACME_SUB, again, BROKER_NAME));
+		assertReason(SignInRefusal.SIGN_IN_REFUSAL_RELINK_NEEDED, assertThrows(ProtoException.class,
+				() -> companyLeg(ACME, ACME_SUB, again, BROKER_NAME)));
 		personalLeg(GOOGLE_SUB, again, freshAuthTime(), personalClaims());
 		complete(again, true, false, BROKER_NAME);
 		assertEquals(principalMap.getIdentityLinks(IdentityServiceImpl.identityLinkKey("google", GOOGLE_SUB)).getXid(),
@@ -437,8 +442,10 @@ class CompanySignInBindingTest {
 				.setMergedAtMs(now - IdentityServiceImpl.MERGE_REDIRECT_MS - 60_000)
 				.build());
 		int people = principalMap.proto().getPeopleCount();
-		assertEquals(ProtoException.FAILED_PRECONDITION, assertThrows(ProtoException.class,
-				() -> companyLeg(ACME, ACME_SUB, transaction(), BROKER_NAME)).getCode());
+		ProtoException expired = assertThrows(ProtoException.class,
+				() -> companyLeg(ACME, ACME_SUB, transaction(), BROKER_NAME));
+		assertEquals(ProtoException.FAILED_PRECONDITION, expired.getCode());
+		assertReason(SignInRefusal.SIGN_IN_REFUSAL_RELINK_NEEDED, expired);
 		assertEquals(people, principalMap.proto().getPeopleCount(), "no new XID after the redirect");
 	}
 
@@ -530,15 +537,19 @@ class CompanySignInBindingTest {
 				.setXid("00000000000000000000000000000000").build());
 		int people = principalMap.proto().getPeopleCount();
 		String txn = transaction();
-		assertThrows(ProtoException.class, () -> companyLeg(ACME, ACME_SUB, txn, BROKER_NAME));
+		ProtoException opening = assertThrows(ProtoException.class, () -> companyLeg(ACME, ACME_SUB, txn, BROKER_NAME));
 		personalLeg("7" + GOOGLE_SUB, txn, freshAuthTime(), personalClaims());
 
-		assertEquals(ProtoException.FAILED_PRECONDITION, assertThrows(ProtoException.class,
-				() -> complete(txn, true, false, BROKER_NAME)).getCode());
+		ProtoException unknown = assertThrows(ProtoException.class, () -> complete(txn, true, false, BROKER_NAME));
+		assertEquals(ProtoException.FAILED_PRECONDITION, unknown.getCode());
+		assertReason(SignInRefusal.SIGN_IN_REFUSAL_RELINK_UNKNOWN_PERSONAL, unknown);
+		assertReason(SignInRefusal.SIGN_IN_REFUSAL_RELINK_NEEDED, opening);
 		assertEquals(people, principalMap.proto().getPeopleCount(), "no new XID");
 		assertEquals(pairwise, mapping(ACME, ACME_SUB).getPairwiseId(), "the mapping is not re-pointed");
-		assertEquals(ProtoException.FAILED_PRECONDITION, assertThrows(ProtoException.class,
-				() -> companyLeg(ACME, ACME_SUB, transaction(), BROKER_NAME)).getCode(), "it still fails closed");
+		ProtoException retry = assertThrows(ProtoException.class,
+				() -> companyLeg(ACME, ACME_SUB, transaction(), BROKER_NAME));
+		assertEquals(ProtoException.FAILED_PRECONDITION, retry.getCode(), "it still fails closed");
+		assertReason(SignInRefusal.SIGN_IN_REFUSAL_RELINK_NEEDED, retry);
 	}
 
 	/**
@@ -668,6 +679,12 @@ class CompanySignInBindingTest {
 	// ------------------------------------------------------------------
 	// Harness
 	// ------------------------------------------------------------------
+
+	private static void assertReason(SignInRefusal reason, ProtoException error) {
+		String message = error.getMessage();
+		assertTrue(message.startsWith(reason.name() + ": "), message);
+		assertEquals(reason, SignInRefusal.valueOf(message.substring(0, message.indexOf(": "))));
+	}
 
 	/** A transaction id as oauth draws one. */
 	private static String transaction() {

@@ -1065,6 +1065,25 @@ enum PersonalLinkRefusal {
   PERSONAL_LINK_REFUSAL_TRANSACTION_IN_USE = 12;
 }
 
+// A sign-in refusal's status message starts with the value's exact name
+// and ": ", as PersonalLinkRefusal's do. Clients read up to the first ": "
+// and map the prefix with the generated SignInRefusal.valueOf. The remaining
+// text is for humans. (kernel#26; tacplus-dev/gateway#19)
+enum SignInRefusal {
+  // No refusal specified.
+  SIGN_IN_REFUSAL_UNSPECIFIED = 0;
+  // A company account whose binding fails closed (its person is gone or
+  // was merged away too long ago): it needs re-linking through the binding
+  // step, which this sign-in has opened as a re-bind.
+  SIGN_IN_REFUSAL_RELINK_NEEDED = 1;
+  // A re-bind was confirmed without a personal sign-in: re-linking never
+  // makes a new account, so it cannot be skipped.
+  SIGN_IN_REFUSAL_RELINK_NEEDS_PERSONAL = 2;
+  // A re-bind's personal account has no account here: re-linking binds only
+  // to a person kernel already holds.
+  SIGN_IN_REFUSAL_RELINK_UNKNOWN_PERSONAL = 3;
+}
+
 enum PersonalLinkStage {
   PERSONAL_LINK_STAGE_UNSPECIFIED = 0;
   PERSONAL_LINK_STAGE_OPENED = 1;

@@ -527,6 +527,13 @@ class PersonalLinkTest {
 						.map(v -> v.getName()).collect(Collectors.toSet()));
 	}
 
+	@Test
+	void signInRefusalNamesAndNumbersAreStable() {
+		assertEquals(1, Kernel.SignInRefusal.SIGN_IN_REFUSAL_RELINK_NEEDED.getNumber());
+		assertEquals(2, Kernel.SignInRefusal.SIGN_IN_REFUSAL_RELINK_NEEDS_PERSONAL.getNumber());
+		assertEquals(3, Kernel.SignInRefusal.SIGN_IN_REFUSAL_RELINK_UNKNOWN_PERSONAL.getNumber());
+	}
+
 	/** Checks the public refusal and the complete principal state, including the pending step. */
 	private void refused(int code, String reason, Executable action) throws Exception {
 		assertRefusal(code, reason + ": ", action);

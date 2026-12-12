@@ -361,7 +361,8 @@ final class KernelIdentityGraph implements IdentityGraph {
 			}
 			boolean linked = personalIdpId != null && personalSubject != null;
 			if (!mayCreatePerson && (!linked || xidForLink(personalIdpId, personalSubject).isEmpty())) {
-				throw new StatusException(Status.FAILED_PRECONDITION,
+				throw IdentityServiceImpl.signInRefused(Status.FAILED_PRECONDITION,
+						Kernel.SignInRefusal.SIGN_IN_REFUSAL_RELINK_UNKNOWN_PERSONAL,
 						"re-linking needs a personal account that already has an account here: "
 								+ "it never makes a new one");
 			}

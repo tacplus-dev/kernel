@@ -14,6 +14,7 @@ import com.github.tacplusdev.kernel.model.types.services.kernel.ConfigStateServi
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.services.kernel.TenantAdminGrpc;
 import com.github.tacplusdev.kernel.model.types.services.kernel.TenantAdminGrpc.TenantAdminBlockingStub;
+import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.tacplusbackend.SecurityAuthenticator;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
@@ -44,6 +45,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -322,6 +324,104 @@ class TenantRecreationTest {
 		var admin = pair(tenant, "cp-new", ADMIN_GRANTS);
 		bootstrapOnce(admin);
 		return admin;
+	}
+
+	private List<TenantAdminBlockingStub> adminCallers(CredPair admin, String tid) {
+		var token = adminToken(admin, tid);
+		var stub = TenantAdminGrpc.newBlockingStub(channel);
+		var bearerCaller = stub.withInterceptors(bearer(token));
+		return List.of(bearerCaller, stub.withInterceptors(authorization(token.getBase64())));
+	}
+
+	private void bootstrapTopLevelAdmin(CredPair admin) throws Exception {
+		assertFalse(configMap.getTenantConfigs(tenant).getFirstAdminBootstrapped());
+		var pairs = List.of(reader, admin);
+		var response = assertNoSentinel(parent.updateTenantGrants(Kernel.UpdateTenantGrantsRequest.newBuilder()
+				.setTenantNamespace(tenant).addAllCredPairs(pairs).build()));
+		assertEquals(pairs, response.getCredPairsList());
+		assertTrue(configMap.getTenantConfigs(tenant).getFirstAdminBootstrapped());
+	}
+
+	private List<TenantAdminBlockingStub> bootstrapFirstIncarnation(String tid) throws Exception {
+		assertEquals(tid, configMap.getTenants(tenant).getTid());
+		write(parent, configured());
+		bootstrapTopLevelAdmin(firstAdmin);
+		var callers = adminCallers(firstAdmin, tid);
+		var expected = read(parent);
+		for (var caller : callers) {
+			assertEquals(expected, read(caller));
+		}
+		return callers;
+	}
+
+	private void assertRecreatedIncarnation(String tid, List<TenantAdminBlockingStub> oldCallers) throws Exception {
+		assertEquals(tid, configMap.getTenants(tenant).getTid());
+		// The new incarnation holds a config before the old token tries it, so a
+		// refusal is the incarnation check, not a NOT_FOUND of an empty tenant.
+		var admin = pair(tenant, "cp-new", ADMIN_GRANTS);
+		bootstrapTopLevelAdmin(admin);
+		var original = read(parent);
+		var edit = original.toBuilder();
+		edit.getKernelBuilder().addCredPairs(pair(tenant, "cp-extra-reader", grants(GET)));
+		// The old admin writing its own pair back into the new incarnation: a write
+		// kernel would take from a token it lets through (it keeps the caller's pair).
+		var takeover = edit.clone();
+		takeover.getKernelBuilder().addCredPairs(firstAdmin);
+		assertAll(oldCallers.stream().<Executable>flatMap(caller -> Stream.of(
+				() -> assertStale(() -> read(caller)),
+				() -> assertStale(() -> write(caller, takeover.build())))));
+		assertEquals(original, read(parent));
+
+		var callers = adminCallers(admin, tid);
+		assertEquals(original, read(callers.getFirst()));
+		assertEquals(edit.build(), write(callers.getFirst(), edit.build()));
+		assertEquals(edit.build(), read(callers.getLast()));
+		assertEquals(original, write(callers.getLast(), original));
+		assertEquals(original, read(parent));
+	}
+
+	/** Registry removal and DeleteTenant allow the same top-level name to return under a new tid (kernel#35). */
+	@Test
+	void aTopLevelTenantRecreatedThroughTheRegistryRefusesTheOldIncarnation() throws Exception {
+		useTenant("/tenants/zeta", "/");
+		var registry = new TenantRegistry(configMap, snapshot::save);
+		var first = Kernel.TenantRegistryEntry.newBuilder().setName("zeta").setTid("zeta0001")
+				.setKubernetesNamespace("zeta").setVersion(1).build();
+		var next = first.toBuilder().setTid("zeta0002").build();
+		assertEquals(TenantRegistry.Outcome.APPLIED, registry.apply(first));
+		var oldCallers = bootstrapFirstIncarnation(first.getTid());
+
+		assertTrue(registry.remove(first.getTid()));
+		var immutable = assertThrows(ProtoException.class, () -> registry.apply(next));
+		assertEquals(ProtoException.FAILED_PRECONDITION, immutable.getCode());
+		assertEquals(first.getTid(), configMap.getTenants(tenant).getTid());
+		assertNoSentinel(parent.deleteTenant(Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(tenant).build()));
+		var reused = assertThrows(ProtoException.class, () -> registry.apply(first.toBuilder().setVersion(2).build()));
+		assertEquals(ProtoException.ALREADY_EXISTS, reused.getCode());
+		assertEquals(Kernel.Tenant.getDefaultInstance(), configMap.getTenants(tenant));
+
+		assertEquals(TenantRegistry.Outcome.APPLIED, registry.apply(next));
+		assertRecreatedIncarnation(next.getTid(), oldCallers);
+	}
+
+	/** Boot seeding after DeleteTenant requires a new tid for the same top-level name (kernel#35). */
+	@Test
+	void aTopLevelTenantReseededAtBootRefusesTheOldIncarnation() throws Exception {
+		useTenant("/tenants/zeta", "/");
+		var first = Kernel.BootstrapTenant.newBuilder().setName("zeta").setTid("seed0001").build();
+		var next = first.toBuilder().setTid("seed0002").build();
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(first));
+		var oldCallers = bootstrapFirstIncarnation(first.getTid());
+
+		assertNoSentinel(parent.deleteTenant(Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(tenant).build()));
+		var reused = assertThrows(ProtoException.class,
+				() -> TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(first)));
+		assertEquals(ProtoException.FAILED_PRECONDITION, reused.getCode());
+		assertTrue(reused.getMessage().contains("bootstrap tenant(s) not seeded"));
+		assertEquals(Kernel.Tenant.getDefaultInstance(), configMap.getTenants(tenant));
+
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(next));
+		assertRecreatedIncarnation(next.getTid(), oldCallers);
 	}
 
 	/** Jody decided on 2026-12-11 to refuse the old incarnation's unexpired token (kernel#35 Q1). */

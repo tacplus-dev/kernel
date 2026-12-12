@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -456,6 +457,50 @@ class TenantTidClaimTest {
 		assertEquals(1, batch.getServiceTokensCount());
 	}
 
+	/** Registry removal, DeleteTenant and a new entry under a new tid: the old incarnation's refresh, offline renewal and exchange are refused (kernel#35). */
+	@Test
+	void onlyTokensOfTheRecreatedRegistryTenantCanBeUsed() throws Exception {
+		var registry = new TenantRegistry(configMap, () -> { });
+		var original = Kernel.TenantRegistryEntry.newBuilder()
+				.setName("acme").setTid(acmeTid).setVersion(1).setKubernetesNamespace(ACME_K8S_NS).build();
+		var replacement = original.toBuilder().setTid("acme0002").build();
+		assertEquals(TenantRegistry.Outcome.APPLIED, registry.apply(original));
+		var oldLogin = tenantIdpLogin();
+		var oldOffline = tenantOfflineToken();
+
+		assertTrue(registry.remove(acmeTid));
+		assertEquals(acmeTid, configMap.getTenants(ACME_NS).getTid());
+		var immutable = assertThrows(ProtoException.class, () -> registry.apply(replacement));
+		assertEquals(ProtoException.FAILED_PRECONDITION, immutable.getCode());
+		admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(ACME_NS).build());
+		var reused = assertThrows(ProtoException.class, () -> registry.apply(original.toBuilder().setVersion(2).build()));
+		assertEquals(ProtoException.ALREADY_EXISTS, reused.getCode());
+		assertTrue(configMap.getTenants(ACME_NS).getName().isEmpty());
+		assertEquals(TenantRegistry.Outcome.APPLIED, registry.apply(replacement));
+
+		assertTokensAfterRecreation(oldLogin, oldOffline, replacement.getTid());
+	}
+
+	/** DeleteTenant, then the boot seed under a new tid (the old one is refused): the same refusals (kernel#35). */
+	@Test
+	void onlyTokensOfTheRecreatedBootSeedTenantCanBeUsed() throws Exception {
+		var original = Kernel.BootstrapTenant.newBuilder().setName("acme").setTid(acmeTid).build();
+		var replacement = original.toBuilder().setTid("seed0002").build();
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(original));
+		var oldLogin = tenantIdpLogin();
+		var oldOffline = tenantOfflineToken();
+
+		admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(ACME_NS).build());
+		var reused = assertThrows(ProtoException.class,
+				() -> TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(original)));
+		assertEquals(ProtoException.FAILED_PRECONDITION, reused.getCode());
+		assertTrue(reused.getMessage().startsWith("bootstrap tenant(s) not seeded"));
+		assertTrue(configMap.getTenants(ACME_NS).getName().isEmpty());
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(replacement));
+
+		assertTokensAfterRecreation(oldLogin, oldOffline, replacement.getTid());
+	}
+
 	/**
 	 * A namespace a deployment names without a kernel tenant record still mints
 	 * (kernel#19), with no tid to stamp: the token carries no claim, and the
@@ -473,6 +518,62 @@ class TenantTidClaimTest {
 	// ------------------------------------------------------------------
 	// Harness
 	// ------------------------------------------------------------------
+
+	private void assertTokensAfterRecreation(Tokenrequest.TokenMintResponse oldLogin, TokenWrapper oldOffline,
+			String newTid) throws Exception {
+		var oldRefresh = refreshToken(oldLogin);
+		var oldAccess = accessToken(oldLogin);
+		assertTid(acmeTid, oldRefresh, ACME_NS);
+		assertTid(acmeTid, oldOffline, ACME_NS);
+		assertTid(acmeTid, oldAccess, ACME_NS);
+		assertAll(() -> assertStaleTid(() -> mintFrom(oldRefresh.getBase64())),
+				() -> assertStaleTid(() -> renewOfflineToken(oldOffline)),
+				() -> assertStaleTid(() -> serviceTokenFor(oldAccess)));
+
+		var login = tenantIdpLogin();
+		var refresh = refreshToken(login);
+		var access = accessToken(login);
+		assertTid(newTid, refresh, ACME_NS);
+		assertTid(newTid, access, ACME_NS);
+		assertTid(newTid, accessToken(mintFrom(refresh.getBase64())), ACME_NS);
+		var service = accessToken(serviceTokenFor(access));
+		assertEquals("opa", service.getAudience());
+		assertTid(newTid, service, ACME_NS);
+
+		var offline = tenantOfflineToken();
+		assertTid(newTid, offline, ACME_NS);
+		var renewed = renewOfflineToken(offline);
+		var renewedOffline = refreshToken(renewed);
+		assertEquals("offline", renewedOffline.getTokenUse());
+		assertNotEquals(offline.getJTI(), renewedOffline.getJTI());
+		assertTid(newTid, renewedOffline, ACME_NS);
+		assertTid(newTid, accessToken(renewed), ACME_NS);
+	}
+
+	private static void assertStaleTid(Call<?> mint) {
+		var error = assertThrows(ProtoException.class, mint::call);
+		assertEquals(ProtoException.PERMISSION_DENIED, error.getCode());
+		assertTrue(error.getMessage().startsWith(TenantIds.STALE_TID + ": "), error::getMessage);
+	}
+
+	private TokenWrapper tenantOfflineToken() throws Exception {
+		var request = Tokenrequest.MintUserTokenRequest.newBuilder()
+				.setSubject("alice")
+				.setBrokerKind(Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP)
+				.setClaims(Struct.newBuilder()
+						.putFields("origin_iss", Value.newBuilder().setStringValue(TENANT_ISSUER).build())
+						.putFields("origin_sub", Value.newBuilder().setStringValue("alice").build()))
+				.setOfflineAccess(true)
+				.build();
+		var offline = refreshToken(withBearer(serviceToken("", BROKER_NAME), () -> svc.mintUserToken(CALLER, request)));
+		assertEquals("offline", offline.getTokenUse());
+		return offline;
+	}
+
+	private Tokenrequest.TokenMintResponse renewOfflineToken(TokenWrapper offline) throws Exception {
+		return svc.mintToken(CALLER, Tokenrequest.TokenMintRequest.newBuilder()
+				.setInputToken(offline.getBase64()).setOfflineAccess(true).build());
+	}
 
 	private static void assertTid(String tid, TokenWrapper token, String namespace) {
 		assertEquals(namespace, token.getNamespace());

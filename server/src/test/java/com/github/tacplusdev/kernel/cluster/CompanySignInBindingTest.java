@@ -588,6 +588,34 @@ class CompanySignInBindingTest {
 		assertEquals(1, principalMap.proto().getPairwiseIdsCount());
 	}
 
+	/**
+	 * Pins today's behaviour under tenant-deletion-2026-10-27. Whether a recreated tenant should
+	 * see its returning people under new identifiers is a question for Jody (kernel#35).
+	 */
+	@Test
+	void aRecreatedTenantGivesAReturningPersonANewPairwiseIdentifier() throws Exception {
+		bind(ACME, ACME_SUB, GOOGLE_SUB);
+		bind(GLOBEX, "globex-7", GOOGLE_SUB);
+		String first = mapping(ACME, ACME_SUB).getPairwiseId();
+		String xid = principalMap.getPairwiseIds(first).getXid();
+		assertFalse(xid.isEmpty());
+		var globex = mapping(GLOBEX, "globex-7");
+		var globexRow = principalMap.getPairwiseIds(globex.getPairwiseId());
+
+		var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, null, svc::purgeDeletedTenant);
+		admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(ACME).build());
+		assertEquals(Kernel.PairwiseIdRow.getDefaultInstance(), principalMap.getPairwiseIds(first));
+		assertEquals(xid, principalMap.getPeople(xid).getXid());
+		TestTenants.create(admin, configMap, ACME);
+		bind(ACME, ACME_SUB, GOOGLE_SUB);
+
+		String second = mapping(ACME, ACME_SUB).getPairwiseId();
+		assertNotEquals(first, second);
+		assertEquals(xid, principalMap.getPairwiseIds(second).getXid());
+		assertEquals(globex, mapping(GLOBEX, "globex-7"));
+		assertEquals(globexRow, principalMap.getPairwiseIds(globex.getPairwiseId()));
+	}
+
 	/** The mappings and identifiers ride the disk snapshot, as people do. */
 	@Test
 	void mappingsAndIdentifiersAreRestoredFromTheSnapshot() throws Exception {

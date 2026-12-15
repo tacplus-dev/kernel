@@ -3,12 +3,14 @@
 package com.github.tacplusdev.kernel.cluster;
 
 import com.github.tacplusdev.kernel.authz.InMemoryManager;
+import com.github.tacplusdev.kernel.model.chassis.diskstore.Snapshot;
 import com.github.tacplusdev.kernel.model.chassis.key.ImmutableKey;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
 import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
 import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.clients.vservices.userentitlements.OpaEvalGrpcClient;
 import com.github.tacplusdev.kernel.model.types.generated.entitlements.Entitlements;
+import com.github.tacplusdev.kernel.model.types.services.kernel.Helpers;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel.SignInRefusal;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
@@ -26,7 +28,11 @@ import io.grpc.ClientCall;
 import io.grpc.MethodDescriptor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -625,6 +631,38 @@ class CompanySignInBindingTest {
 		assertEquals(xid, principalMap.getPairwiseIds(second).getXid());
 		assertEquals(globex, mapping(GLOBEX, "globex-7"));
 		assertEquals(globexRow, principalMap.getPairwiseIds(globex.getPairwiseId()));
+	}
+
+	@Test
+	void deletingATenantErasesItsPairwiseIdFromRotatedSnapshots(@TempDir Path dir) throws Exception {
+		bind(ACME, ACME_SUB, GOOGLE_SUB);
+		bind(GLOBEX, "globex-7", GOOGLE_SUB);
+		String removed = mapping(ACME, ACME_SUB).getPairwiseId();
+		String kept = mapping(GLOBEX, "globex-7").getPairwiseId();
+		var tid = configMap.getTenants(ACME).getTid();
+		var snapshot = new IdentitySnapshot(dir.toString(), null, null, null, configMap::proto, null, null, () -> {
+			try {
+				return principalMap.proto();
+			} catch (ProtoException e) {
+				throw new RuntimeException(e);
+			}
+		});
+		snapshot.save();
+		assertTrue(snapshot.load().getPairwiseIdsList().stream().anyMatch(row -> removed.equals(row.getPairwiseId())));
+		var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, snapshot, svc::purgeDeletedTenant);
+		admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(ACME).build());
+		try (var files = Files.walk(dir)) {
+			var copies = files.filter(Files::isRegularFile).toList();
+			assertEquals(1 + Snapshot.Opts.defaults().archiveCount, copies.size());
+			for (Path file : copies) {
+				String stored = Files.readString(file, StandardCharsets.ISO_8859_1);
+				var state = Helpers.kernelDiskStateFromJson(new String(Snapshot.readSnapshot(file), StandardCharsets.UTF_8));
+				assertTrue(state.getTenantIdsList().stream()
+						.anyMatch(row -> tid.equals(row.getTid()) && row.getTombstonedAtMs() != 0));
+				assertFalse(stored.contains(removed), "deleted pairwise ID retained in " + file);
+				assertTrue(stored.contains(kept), "the unrelated tenant survives in " + file);
+			}
+		}
 	}
 
 	/** The mappings and identifiers ride the disk snapshot, as people do. */

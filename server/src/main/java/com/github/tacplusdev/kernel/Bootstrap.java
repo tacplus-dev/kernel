@@ -12,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.github.tacplusdev.kernel.cluster.ClusterServer;
+import com.github.tacplusdev.kernel.cluster.IdentitySnapshot;
 import com.github.tacplusdev.kernel.model.chassis.logger.LogbackConfigurator;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Helpers;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
@@ -55,6 +56,10 @@ public class Bootstrap {
 				config.getListener(),
 				config.getClusterName());
 
+		// Keep ownership through process exit. gRPC termination does not
+		// guarantee that every snapshot writer has stopped.
+		IdentitySnapshot.claimVolume(config.getDiskDir());
+
 		// Kernel does no durability for service state: Hazelcast is in-memory
 		// coordination, every boundary is config-seeded, rebuildable from peers,
 		// or ephemeral, and durable data belongs in stratum records. The
@@ -86,7 +91,12 @@ public class Bootstrap {
 			logger.info("Shut down");
 		}));
 
-		server.awaitTermination();
+		try {
+			server.awaitTermination();
+		} catch (InterruptedException e) {
+			server.shutdown();
+			throw e;
+		}
 	}
 
 	/**

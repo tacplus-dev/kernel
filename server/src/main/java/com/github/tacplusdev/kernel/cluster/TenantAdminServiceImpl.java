@@ -116,7 +116,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
 
     private final ConfigMap configMap;
     private final Supplier<String> trustDomainReader;
-    private final Runnable writeIdentitySnapshot;
+    private final SnapshotWriter writeIdentitySnapshot;
     private final DeletedTenantPurge deletedTenantPurge;
     private final DeletionRecord deletionRecord;
 
@@ -128,7 +128,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
     public TenantAdminServiceImpl(
             ConfigMap configMap,
             Supplier<String> trustDomainReader,
-            Runnable writeIdentitySnapshot) {
+            SnapshotWriter writeIdentitySnapshot) {
         this(configMap, trustDomainReader, writeIdentitySnapshot, ns -> List.of());
     }
 
@@ -138,7 +138,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
     public TenantAdminServiceImpl(
             ConfigMap configMap,
             Supplier<String> trustDomainReader,
-            Runnable writeIdentitySnapshot,
+            SnapshotWriter writeIdentitySnapshot,
             DeletedTenantPurge deletedTenantPurge) {
         this(configMap, trustDomainReader, writeIdentitySnapshot, deletedTenantPurge, () -> { });
     }
@@ -149,7 +149,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
     public TenantAdminServiceImpl(
             ConfigMap configMap,
             Supplier<String> trustDomainReader,
-            Runnable writeIdentitySnapshot,
+            SnapshotWriter writeIdentitySnapshot,
             DeletedTenantPurge deletedTenantPurge,
             DeletionRecord deletionRecord) {
         this.configMap = configMap;
@@ -217,7 +217,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         // SetTenantConfig.
         putEmptyProject(ns + "/default");
 
-        writeIdentitySnapshot.run();
+        writeIdentitySnapshot.save();
         logger.info("CreateTenant ns={} leaf={} tid={}", ns, leaf, tenant.getTid());
         return tenant;
     }
@@ -262,7 +262,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         // From here the tenant mints nothing (TenantIds.deletedTenantOf). The
         // rest of what kernel holds for it goes next; the people stay.
         List<String> purged = deletedTenantPurge.purge(ns);
-        writeIdentitySnapshot.run();
+        writeIdentitySnapshot.saveAfterErasure();
         logger.info("DeleteTenant ns={} tid={}", ns, tenant.getTid());
         for (String line : purged) {
             logger.info("DeleteTenant ns={}: {}", ns, line);
@@ -364,7 +364,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         // Preflight against the stored config, then repeat the same checks on every CAS attempt.
         change.apply(configMap.getTenantConfigs(ns));
         var written = TenantConfigWrites.update(configMap, ns, change).entry().getConfig();
-        writeIdentitySnapshot.run();
+        writeIdentitySnapshot.save();
         logger.info("UpdateTenantConfig ns={} cred_pairs={}", ns, written.getKernel().getCredPairsCount());
         return TenantConfigSecrets.redact(written);
     }
@@ -395,7 +395,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         } else {
             logger.info("UpdateTenantGrants ns={} cred_pairs={}", ns, written.getKernel().getCredPairsCount());
         }
-        writeIdentitySnapshot.run();
+        writeIdentitySnapshot.save();
         return Kernel.UpdateTenantGrantsResponse.newBuilder().addAllCredPairs(written.getKernel().getCredPairsList())
                 .build();
     }
@@ -616,7 +616,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
             }
             return WorkloadKeys.withKernel(entry, kernel.toBuilder().addWorkloadKeys(key).build());
         });
-        writeIdentitySnapshot.run();
+        writeIdentitySnapshot.save();
         logger.info("audit: workload key registered: tenant={} key={} sub={} audiences={}",
                 ns, id, key.getSubject(), key.getAudiencesList());
         return key;
@@ -667,7 +667,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
         for (Credentials.WorkloadKey key : written.entry().getConfig().getKernel().getWorkloadKeysList()) {
             if (id.equals(key.getId())) {
                 if (written.wrote()) {
-                    writeIdentitySnapshot.run();
+                    writeIdentitySnapshot.save();
                     logger.info("audit: workload key revoked: tenant={} key={} sub={}", ns, id, key.getSubject());
                 }
                 return key;
@@ -704,7 +704,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
                 .setConfig(request.getConfig())
                 .build();
         configMap.putProjectConfigs(ns, entry);
-        writeIdentitySnapshot.run();
+        writeIdentitySnapshot.save();
         logger.info("SetProjectConfig ns={}", ns);
         return request.getConfig();
     }
@@ -734,7 +734,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
             throw new ProtoException(ProtoException.NOT_FOUND, "no project at " + ns);
         }
         configMap.deleteProjectConfigs(ns);
-        writeIdentitySnapshot.run();
+        writeIdentitySnapshot.save();
         logger.info("DeleteProject ns={}", ns);
         return Kernel.DeleteProjectResponse.getDefaultInstance();
     }

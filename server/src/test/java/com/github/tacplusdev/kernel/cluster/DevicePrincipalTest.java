@@ -3,6 +3,9 @@
 package com.github.tacplusdev.kernel.cluster;
 
 import com.github.tacplusdev.kernel.authz.InMemoryManager;
+import com.github.tacplusdev.kernel.model.chassis.diskstore.DiskStoreException;
+import com.github.tacplusdev.kernel.model.chassis.diskstore.Snapshot;
+import com.github.tacplusdev.kernel.model.chassis.diskstore.stores.DiskStores;
 import com.github.tacplusdev.kernel.model.chassis.key.ImmutableKey;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
 import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
@@ -26,8 +29,11 @@ import io.grpc.ClientCall;
 import io.grpc.MethodDescriptor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
@@ -327,6 +333,253 @@ class DevicePrincipalTest {
 			ProtoException ex = assertThrows(ProtoException.class, () -> exchange(token));
 			assertEquals(ProtoException.PERMISSION_DENIED, ex.getCode());
 		}
+	}
+
+	@Test
+	void restoringALegacyMergeKeepsItsRedirectButOnlyTheSurvivorOwnsTheLink() throws Exception {
+		String survivor = graph.resolveOrCreate("google", "survivor").person().getXid();
+		Kernel.Person old = graph.resolveOrCreate("google", "absorbed").person();
+		graph.mergePeople(survivor, old.getXid(), p -> { }, p -> true);
+		Kernel.Person legacy = old.toBuilder().setMergedIntoXid(survivor).setMergedAtMs(123).build();
+		var snapshot = Kernel.KernelDiskState.newBuilder().addPeople(legacy)
+				.addPeople(graph.person(survivor))
+				.addAllIdentityLinks(principalMap.proto().getIdentityLinksList()).build();
+		PrincipalMap restored = new PrincipalMap(new InMemoryManager());
+		ClusterServer.restorePeople(snapshot, restored);
+		assertEquals(legacy.toBuilder().clearLinks().build(), restored.getPeople(old.getXid()));
+		assertEquals(graph.person(survivor), restored.getPeople(survivor));
+		assertEquals(survivor, restored.getIdentityLinks("google|absorbed").getXid());
+	}
+
+	private IdentitySnapshot onDisk(Path dir) {
+		return new IdentitySnapshot(dir.toString(), null, null, null, null, null, null,
+				() -> {
+					try {
+						return principalMap.proto();
+					} catch (ProtoException e) {
+						throw new RuntimeException(e);
+					}
+				});
+	}
+
+	private static int copiesContaining(Path dir, String text) throws Exception {
+		int count = 0;
+		try (var paths = Files.walk(dir)) {
+			for (Path path : paths.filter(Files::isRegularFile).toList()) {
+				if (Files.readString(path, StandardCharsets.ISO_8859_1).contains(text)) {
+					count++;
+				}
+			}
+		}
+		return count;
+	}
+
+	@Test
+	void loadingALegacyMergeScrubsTheActiveFileAndArchives(@TempDir Path dir) throws Exception {
+		String survivor = graph.resolveOrCreate("google", "survivor").person().getXid();
+		var old = graph.resolveOrCreate("google", "absorbed-subject").person();
+		graph.mergePeople(survivor, old.getXid(), p -> { }, p -> true);
+		graph.deleteAccount(survivor);
+		principalMap.putPeople(old.getXid(), old.toBuilder().setMergedIntoXid(survivor).setMergedAtMs(123).build());
+		var snapshot = onDisk(dir);
+		snapshot.save();
+		snapshot.save();
+		assertTrue(copiesContaining(dir, "absorbed-subject") > 0);
+		assertEquals(2, snapshot.load().getPeopleCount());
+		assertEquals(0, copiesContaining(dir, "absorbed-subject"));
+	}
+
+	@Test
+	void ordinaryBootKeepsEarlierRecoveryCopies(@TempDir Path dir) throws Exception {
+		var snapshot = onDisk(dir);
+		graph.resolveOrCreate("google", "existing-subject");
+		snapshot.save();
+		graph.resolveOrCreate("google", "recent-subject");
+		snapshot.save();
+		assertEquals(2, snapshot.load().getPeopleCount());
+		assertEquals(2, copiesContaining(dir, "existing-subject"));
+		assertEquals(1, copiesContaining(dir, "recent-subject"));
+	}
+
+	@Test
+	void missingRowsAreNotProofOfErasure(@TempDir Path dir) throws Exception {
+		graph.resolveOrCreate("google", "previous-subject");
+		graph.resolveOrCreate("apple", "other-subject");
+		onDisk(dir).save();
+		var empty = new IdentitySnapshot(dir.toString(), null, null, null, null, null, null,
+				Kernel.PrincipalState::getDefaultInstance);
+		empty.save();
+		assertEquals(1, copiesContaining(dir, "previous-subject"));
+		assertEquals(0, empty.load().getPeopleCount());
+		assertEquals(1, copiesContaining(dir, "previous-subject"));
+		assertEquals(1, copiesContaining(dir, "other-subject"));
+	}
+
+	private void interruptUnlink(Path dir) throws Exception {
+		var snapshot = onDisk(dir);
+		String xid = graph.resolveOrCreate("google", "kept-subject").person().getXid();
+		graph.addPersonalLink(xid, "apple", "removed-subject", p -> { });
+		snapshot.save();
+		graph.removeLink(xid, "apple", "removed-subject");
+		var state = principalMap.proto();
+		// Simulate a stop after committing the active file, before retiring backups.
+		snapshot.beginErasure(Kernel.KernelDiskState.newBuilder()
+				.addAllPeople(state.getPeopleList()).addAllIdentityLinks(state.getIdentityLinksList()).build());
+	}
+
+	@Test
+	void ordinarySaveRetriesAnInterruptedErasure(@TempDir Path dir) throws Exception {
+		interruptUnlink(dir);
+		onDisk(dir).save();
+		assertEquals(0, copiesContaining(dir, "removed-subject"));
+	}
+
+	@Test
+	void aRestoredActiveSnapshotDoesNotInheritAnotherSnapshotsErasure(@TempDir Path dir) throws Exception {
+		interruptUnlink(dir);
+		DiskStores.saveKernelDiskState(dir, "/", Kernel.KernelDiskState.getDefaultInstance(), Snapshot.Opts.defaults());
+		assertEquals(0, onDisk(dir).load().getPeopleCount());
+		assertEquals(1, copiesContaining(dir, "removed-subject"));
+	}
+
+	@Test
+	void failedRetryCannotForgetAnEarlierCommittedUnlink(@TempDir Path dir) throws Exception {
+		interruptUnlink(dir);
+		graph.resolveOrCreate("google", "later");
+		Path namespace = dir.resolve("_root");
+		Path previous = Files.move(namespace, dir.resolve("previous"));
+		Files.writeString(namespace, "not a directory");
+		assertThrows(DiskStoreException.class, () -> onDisk(dir).save());
+		Files.delete(namespace);
+		Files.move(previous, namespace);
+		assertEquals(1, onDisk(dir).load().getIdentityLinksCount());
+		assertEquals(0, copiesContaining(dir, "removed-subject"));
+		assertTrue(copiesContaining(dir, "kept-subject") > 0);
+	}
+
+	@Test
+	void restartFinishesAnInterruptedUnlinkRotation(@TempDir Path dir) throws Exception {
+		interruptUnlink(dir);
+		assertTrue(copiesContaining(dir, "removed-subject") > 0);
+		assertEquals(1, onDisk(dir).load().getIdentityLinksCount());
+		assertEquals(0, copiesContaining(dir, "removed-subject"));
+		assertTrue(copiesContaining(dir, "kept-subject") > 0);
+	}
+
+	@Test
+	void deletingAMergedAccountErasesItsLinksAndKeysFromEverySnapshot(@TempDir Path dir) throws Exception {
+		IdentitySnapshot snapshot = onDisk(dir);
+		graph = new KernelIdentityGraph(principalMap, snapshot, () -> false);
+		DeviceKey phone = DeviceKey.generate("phone-deleted");
+		String survivor = enrol("survivor-subject", phone);
+		String absorbed = graph.resolveOrCreate("google", "absorbed-subject").person().getXid();
+		graph.mergePeople(survivor, absorbed, p -> { }, p -> true);
+		assertTrue(copiesContaining(dir, "survivor-subject") > 0);
+		assertTrue(copiesContaining(dir, phone.publicJwk.getX()) > 0);
+		graph.deleteAccount(survivor);
+
+		List<Path> copies;
+		try (var paths = Files.walk(dir)) {
+			copies = paths.filter(Files::isRegularFile).toList();
+		}
+		assertTrue(copies.size() > 1, "exercise the rotated archives too");
+		for (Path file : copies) {
+			String stored = Files.readString(file, StandardCharsets.ISO_8859_1);
+			assertFalse(stored.contains("survivor-subject"), "link retained in " + file);
+			assertFalse(stored.contains("absorbed-subject"), "merged link retained in " + file);
+			assertFalse(stored.contains(phone.publicJwk.getX()), "device retained in " + file);
+		}
+		assertEquals(survivor, principalMap.getPeople(absorbed).getMergedIntoXid());
+		assertEquals(0, principalMap.getPeople(absorbed).getLinksCount());
+	}
+
+	@Test
+	void revokedAndActiveDevicesSurviveTheDiskSnapshotOnTheSameXid(@TempDir Path dir) throws Exception {
+		DeviceKey phone = DeviceKey.generate("cred-phone");
+		DeviceKey laptop = DeviceKey.generate("cred-laptop");
+		String xid = enrol("google-sub-1", phone);
+		Kernel.PersonalCredential active = credential(laptop, "laptop");
+		graph.addDevice(xid, active);
+		Kernel.PersonalCredential revoked = graph.revokeDevice(xid, phone.credentialId);
+		assertTrue(revoked.getRevokedAtMs() > 0);
+		assertEquals(0, active.getRevokedAtMs());
+
+		IdentitySnapshot persistence = new IdentitySnapshot(
+				dir.toString(), null, null, null, null, null, null,
+				() -> {
+					try {
+						return principalMap.proto();
+					} catch (Exception e) {
+						throw new RuntimeException(e);
+					}
+				});
+		persistence.save();
+		PrincipalMap afterRestart = new PrincipalMap(new InMemoryManager());
+		ClusterServer.restorePeople(persistence.load(), afterRestart);
+
+		Kernel.Person restored = afterRestart.getPeople(xid);
+		assertEquals(xid, restored.getXid());
+		assertEquals(0, restored.getDeletedAtMs());
+		assertEquals(List.of(revoked, active), restored.getDevicesList(),
+				"both devices must retain their credential IDs, public keys and exact revocation timestamps");
+	}
+
+	/**
+	 * Deletion survives a restart. The tombstone is kept so the XID is never
+	 * reused, and it is all that is kept: round-tripped through the real disk
+	 * snapshot into a fresh principal map, the deleted XID brings back neither
+	 * its personal link nor its device's public key, and the old sign-in starts
+	 * a new person. The unrelated person beside it comes back whole — the
+	 * control half, so the absences are the deletion and not a lossy restore.
+	 */
+	@Test
+	void aDeletedPersonsLinkAndDeviceKeyDoNotComeBackFromTheDiskSnapshot(@TempDir Path dir) throws Exception {
+		DeviceKey deletedKey = DeviceKey.generate("cred-deleted");
+		DeviceKey keptKey = DeviceKey.generate("cred-kept");
+		String deleted = enrol("google-deleted", deletedKey);
+		String kept = enrol("google-kept", keptKey);
+		graph.deleteAccount(deleted);
+		Kernel.Person keptLive = principalMap.getPeople(kept);
+
+		IdentitySnapshot persistence = new IdentitySnapshot(
+				dir.toString(), null, null, null, null, null, null,
+				() -> {
+					try {
+						return principalMap.proto();
+					} catch (Exception e) {
+						throw new RuntimeException(e);
+					}
+				});
+		persistence.save();
+		Kernel.KernelDiskState written = persistence.load();
+		PrincipalMap afterRestart = new PrincipalMap(new InMemoryManager());
+		ClusterServer.restorePeople(written, afterRestart);
+		KernelIdentityGraph restored = new KernelIdentityGraph(afterRestart, () -> { }, () -> false);
+
+		// The snapshot itself holds the deleted key nowhere, under any field.
+		String onDisk = written.toByteString().toStringUtf8();
+		assertFalse(onDisk.contains(deletedKey.publicJwk.getX()), "the deleted device's public key is on disk");
+		assertTrue(onDisk.contains(keptKey.publicJwk.getX()), "the other person's key must be on disk");
+
+		Kernel.Person tombstone = afterRestart.getPeople(deleted);
+		assertEquals(deleted, tombstone.getXid(), "the tombstone is retained, so the XID is never reused");
+		assertTrue(tombstone.getDeletedAtMs() > 0);
+		assertEquals(0, tombstone.getLinksCount());
+		assertEquals(0, tombstone.getDevicesCount());
+		assertEquals("", restored.xidForLink("google", "google-deleted"));
+		assertEquals("", restored.deviceOwner("cred-deleted").getXid());
+
+		assertEquals(keptLive, afterRestart.getPeople(kept),
+				"the unrelated person must come back field-identical");
+		assertEquals(kept, restored.xidForLink("google", "google-kept"));
+		assertEquals(kept, restored.deviceOwner("cred-kept").getXid());
+		assertEquals(keptKey.publicJwk, afterRestart.getPeople(kept).getDevices(0).getPublicKey());
+
+		// The old sign-in after the restart is a new person, not the tombstone revived.
+		Kernel.Person again = restored.resolveOrCreate("google", "google-deleted").person();
+		assertNotEquals(deleted, again.getXid());
+		assertNotEquals(kept, again.getXid());
+		assertEquals(tombstone, afterRestart.getPeople(deleted), "the tombstone is untouched");
 	}
 
 	/**

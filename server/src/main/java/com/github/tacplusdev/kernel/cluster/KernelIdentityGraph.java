@@ -61,7 +61,7 @@ final class KernelIdentityGraph implements IdentityGraph {
 	static final long SIGN_IN_RECORD_GRANULARITY_MS = 3_600_000L;
 
 	private final PrincipalMap principalMap;
-	private final Runnable persist;
+	private final SnapshotWriter persist;
 	private final BooleanSupplier signupsPaused;
 	private final LongSupplier clock;
 	private final Object lock = new Object();
@@ -71,12 +71,12 @@ final class KernelIdentityGraph implements IdentityGraph {
 	 * @param persist       makes a write durable (the identity snapshot)
 	 * @param signupsPaused the sign-ups kill switch, read on every create
 	 */
-	KernelIdentityGraph(PrincipalMap principalMap, Runnable persist, BooleanSupplier signupsPaused) {
+	KernelIdentityGraph(PrincipalMap principalMap, SnapshotWriter persist, BooleanSupplier signupsPaused) {
 		this(principalMap, persist, signupsPaused, System::currentTimeMillis);
 	}
 
 	/** As above, with the clock every recorded time is read from (epoch ms). */
-	KernelIdentityGraph(PrincipalMap principalMap, Runnable persist, BooleanSupplier signupsPaused,
+	KernelIdentityGraph(PrincipalMap principalMap, SnapshotWriter persist, BooleanSupplier signupsPaused,
 			LongSupplier clock) {
 		this.principalMap = principalMap;
 		this.persist = persist;
@@ -227,7 +227,7 @@ final class KernelIdentityGraph implements IdentityGraph {
 				for (String id : pairwise) {
 					principalMap.deletePairwiseIds(id);
 				}
-			}, "membership removal");
+			}, "membership removal", persist::saveAfterErasure);
 			logger.info("Removed the memberships of deleted tenant {} from {} person(s)",
 					tenantNamespace, updated.size());
 			return updated.size();
@@ -321,7 +321,7 @@ final class KernelIdentityGraph implements IdentityGraph {
 					principalMap.putIdentityLinks(key, Kernel.IdentityLinkRow.newBuilder()
 							.setLinkKey(key).setXid(survivorXid).build());
 				}
-				principalMap.putPeople(loserXid, loser.toBuilder().clearDevices()
+				principalMap.putPeople(loserXid, loser.toBuilder().clearDevices().clearLinks()
 						.setMergedIntoXid(survivorXid).setMergedAtMs(clock.getAsLong()).build());
 			}, "merge");
 			logger.info("MergePeople: xid={} absorbed into xid={} ({} link(s) moved)",
@@ -480,7 +480,7 @@ final class KernelIdentityGraph implements IdentityGraph {
 				if (xid.equals(principalMap.getIdentityLinks(key).getXid())) {
 					principalMap.deleteIdentityLinks(key);
 				}
-			}, "unlink");
+			}, "unlink", persist::saveAfterErasure);
 			logger.info("Unlinked: xid={} idp_id={}", xid, idpId);
 			return result;
 		}
@@ -556,7 +556,7 @@ final class KernelIdentityGraph implements IdentityGraph {
 				}
 			}
 			principalMap.putPeople(xid, tombstone);
-		}, what);
+		}, what, persist::saveAfterErasure);
 	}
 
 	@Override
@@ -657,12 +657,16 @@ final class KernelIdentityGraph implements IdentityGraph {
 
 	/** One write's puts, then the snapshot that makes them durable. */
 	private void write(Puts puts, String what) throws StatusException {
+		write(puts, what, persist::save);
+	}
+
+	private void write(Puts puts, String what, Runnable save) throws StatusException {
 		try {
 			puts.run();
 		} catch (ProtoException e) {
 			throw new StatusException(Status.INTERNAL, what + " could not be recorded: " + e.getMessage());
 		}
-		persist.run();
+		save.run();
 	}
 
 	@FunctionalInterface

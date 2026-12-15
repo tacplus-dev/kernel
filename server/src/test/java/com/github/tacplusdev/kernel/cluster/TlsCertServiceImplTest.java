@@ -128,7 +128,7 @@ class TlsCertServiceImplTest {
 				.build());
 	}
 
-	private static X509.X509CertChain serviceCa(String serviceName, ImmutableCertChain signingCa)
+	static X509.X509CertChain serviceCa(String serviceName, ImmutableCertChain signingCa)
 			throws Exception {
 		KeyPair keyPair = generateEcKeyPair();
 		KeyOuterClass.PublicKey publicKey = KeyOuterClass.PublicKey.newBuilder()
@@ -149,6 +149,16 @@ class TlsCertServiceImplTest {
 				.setKey(keyProto(serviceName + "-intermediate-ca", keyPair))
 				.addChain(cert)
 				.build();
+	}
+
+	static X509.X509CertChain kernelListener(X509.X509CertChain ca, String identity) throws Exception {
+		var key = generateEcKeyPair();
+		var leaf = ImmutableCertChain.from(ca).sign(X509.X509CertRequest.newBuilder()
+				.setKey(publicKeyProto("kernel", key)).setIssuer("kernel").addDnsNames("localhost").addUriSans(identity)
+				.setExp(Instant.now().plusSeconds(3600).getEpochSecond())
+				.setKeyUsage(X509.X509KeyUsage.X509_KEY_USAGE_DIGITAL_SIGNATURE)
+				.addExtKeyUsage(X509.X509ExtKeyUsage.X509_EXT_KEY_USAGE_SERVER_AUTH).build());
+		return X509.X509CertChain.newBuilder().setId("kernel").setKey(keyProto("kernel", key)).addChain(leaf).build();
 	}
 
 	private static KeyPair generateEcKeyPair() throws Exception {

@@ -181,7 +181,7 @@ class TraceHopTidTest {
         return t.getBase64();
     }
 
-    private static <S extends AbstractStub<S>> S as(S stub, String bearer) {
+    static <S extends AbstractStub<S>> S as(S stub, String bearer) {
         Metadata h = new Metadata();
         h.put(AUTHORIZATION, "Bearer " + bearer);
         return stub.withInterceptors(MetadataUtils.newAttachHeadersInterceptor(h));

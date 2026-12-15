@@ -7,6 +7,9 @@ import com.github.tacplusdev.kernel.model.chassis.diskstore.FsUtil;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.Snapshot;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.stores.DiskStores;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Helpers;
+import com.github.tacplusdev.kernel.model.types.services.kernel.FlockHelpers.FlockClock;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
@@ -55,7 +58,7 @@ import org.slf4j.LoggerFactory;
  * read throws, so the kernel refuses to boot instead of coming up as a cold
  * start with every revocation and grant silently dropped.
  */
-public final class IdentitySnapshot implements SnapshotWriter {
+public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
 
     private static final Logger logger = LoggerFactory.getLogger(IdentitySnapshot.class);
 
@@ -65,6 +68,61 @@ public final class IdentitySnapshot implements SnapshotWriter {
     // Keep the process claim reachable until JVM exit. Reject duplicate opens
     // before opening another descriptor: closing it can release our POSIX lock.
     private static FileChannel volumeOwner;
+    private static Path ownedVolume;
+    private static boolean graphBound;
+    private final FileChannel claim;
+
+    private static synchronized FileChannel currentClaim(Path path) {
+        return path.toAbsolutePath().normalize().equals(ownedVolume) && volumeOwner.isOpen() ? volumeOwner : null;
+    }
+
+    private volatile PeopleIdentityGraph graph;
+    private long firstLoginFence;
+
+    @Override
+    public synchronized boolean acceptFirstLogin(long token) {
+        requireClaim();
+        if (peopleReader == null || durableTenantIds == null || token <= firstLoginFence) return false;
+        firstLoginFence = token;
+        return true;
+    }
+
+    @Override
+    public boolean ownsPeople(PeopleIdentityGraph caller) {
+        return caller == graph && claim != null && claim.isOpen();
+    }
+
+    // One graph (including the failed-write latch and clock) per live process volume claim.
+    synchronized PeopleIdentityGraph peopleGraph(PeopleMap people, FlockClock clock) {
+        requireClaim();
+        synchronized (IdentitySnapshot.class) {
+            if (peopleReader == null || claim == null || claim != volumeOwner || !claim.isOpen()) {
+                throw DiskStoreException.invalidData("Missing or expired people volume claim");
+            }
+            if (companyPeople != null && companyPeople != people) {
+                throw DiskStoreException.invalidData("Company registry belongs to a different people table");
+            }
+            if (graph != null) {
+                if (!graph.boundTo(people, clock)) {
+                    throw DiskStoreException.invalidData("People writer already bound to a different map or clock");
+                }
+                return graph;
+            }
+            if (graphBound) throw DiskStoreException.invalidData("Volume already has a people writer");
+            graph = new PeopleIdentityGraph(people, clock, this, companies);
+            graphBound = true;
+            return graph;
+        }
+    }
+
+    private void requireClaim() {
+        if (convertedStateInvalid) {
+            throw DiskStoreException.invalidData("Converted state incomplete; discard the partially updated store");
+        }
+        if (claim == null ? peopleReader != null : !claim.isOpen()) {
+            throw DiskStoreException.invalidData("Missing or expired kernel volume claim");
+        }
+    }
 
     private final Path base;
     private final Path pendingErasure;
@@ -79,6 +137,7 @@ public final class IdentitySnapshot implements SnapshotWriter {
     private final Supplier<List<Kernel.WorkloadRevocation>> revocationsReader;
     private final Supplier<List<Kernel.Grant>> grantsReader;
     private final Supplier<Kernel.PrincipalState> principalStateReader;
+    private final Supplier<Kernel.PeopleState> peopleReader;
     private final Supplier<List<Kernel.TenantRegistryEntry>> tenantRegistryReader;
 
     private static Path volumePath(String diskDir) {
@@ -100,7 +159,9 @@ public final class IdentitySnapshot implements SnapshotWriter {
             if (channel.tryLock() == null) {
                 throw new IOException("Kernel identity volume already in use");
             }
+            ownedVolume = dir.toAbsolutePath().normalize();
             volumeOwner = channel;
+            graphBound = false;
             return channel;
         } catch (IOException | RuntimeException e) {
             channel.close();
@@ -147,7 +208,24 @@ public final class IdentitySnapshot implements SnapshotWriter {
             Supplier<List<Kernel.Grant>> grantsReader,
             Supplier<Kernel.PrincipalState> principalStateReader,
             Supplier<List<Kernel.TenantRegistryEntry>> tenantRegistryReader) {
+        this(diskDir, keyRotator, verifyingKeysReader, caReader, configStateReader, revocationsReader,
+                grantsReader, principalStateReader, tenantRegistryReader, null);
+    }
+
+    // Only injected in the stopped-volume rehearsal. No runtime selector.
+    IdentitySnapshot(
+            String diskDir,
+            KeyRotator keyRotator,
+            Supplier<List<JwkOuterClass.Jwk>> verifyingKeysReader,
+            Supplier<Kernel.Ca> caReader,
+            Supplier<Kernel.ConfigState> configStateReader,
+            Supplier<List<Kernel.WorkloadRevocation>> revocationsReader,
+            Supplier<List<Kernel.Grant>> grantsReader,
+            Supplier<Kernel.PrincipalState> principalStateReader,
+            Supplier<List<Kernel.TenantRegistryEntry>> tenantRegistryReader,
+            Supplier<Kernel.PeopleState> peopleReader) {
         this.base = volumePath(diskDir);
+        this.claim = currentClaim(base);
         this.pendingErasure = base.resolve("identity-erasure.pending");
         this.keyRotator = keyRotator;
         this.verifyingKeysReader = verifyingKeysReader;
@@ -157,6 +235,62 @@ public final class IdentitySnapshot implements SnapshotWriter {
         this.grantsReader = grantsReader;
         this.principalStateReader = principalStateReader;
         this.tenantRegistryReader = tenantRegistryReader;
+        this.peopleReader = peopleReader;
+    }
+
+    // Stopped rehearsal only. Use the same empty generated registry for
+    // restoration, lookups and snapshot writes, with no competing reader.
+    private PrincipalMap companies;
+    private PeopleMap companyPeople;
+    private boolean convertedStateInvalid;
+
+    synchronized void invalidateConvertedState() {
+        convertedStateInvalid = true;
+    }
+
+    synchronized Kernel.KernelDiskState loadWithCompanies(PeopleMap people, PrincipalMap registry) {
+        requireClaim();
+        if (peopleReader == null || principalStateReader != null || companies != null || graph != null
+                || people.proto().getEntriesCount() != 0 || !registry.proto().equals(Kernel.PrincipalState.getDefaultInstance())) {
+            throw DiskStoreException.invalidData("Expected an empty principal registry for converted restore");
+        }
+        companies = registry;
+        companyPeople = people;
+        try {
+            var state = load();
+            PeopleIdentityGraph.validateTable(state.getPeopleState());
+            for (var row : state.getPeopleState().getEntriesList()) {
+                if (!people.putIfAbsentEntries(row.getXid(), row).equals(row)) {
+                    throw DiskStoreException.invalidData("Conflicting converted entry");
+                }
+            }
+            ClusterServer.restorePeople(state, registry);
+            return state;
+        } catch (RuntimeException failure) {
+            // The generated maps may already contain a prefix of the snapshot.
+            // Never resume in the mode that omits company rows on save.
+            convertedStateInvalid = true;
+            throw failure;
+        }
+    }
+
+    private void requireFormat(Kernel.KernelDiskState state) {
+        if (peopleReader == null) {
+            if (state != null && (state.hasPeopleState() || state.getFirstLoginFence() != 0)) {
+                throw DiskStoreException.invalidData("Converted store requires a converted writer");
+            }
+        } else if (state == null || !state.hasPeopleState() || state.getPeopleCount() != 0
+                || state.getIdentityLinksCount() != 0 || state.getPersonalPrincipalsCount() != 0
+                || state.getTenantUserLinksCount() != 0
+                || (companies == null && (state.getCompanyMappingsCount() != 0 || state.getPairwiseIdsCount() != 0))) {
+            throw DiskStoreException.invalidData("Expected exclusively converted store");
+        } else if (companies != null) {
+            try {
+                PeopleIdentityGraph.validateCompanies(state, state.getPeopleState());
+            } catch (IllegalArgumentException failure) {
+                throw DiskStoreException.invalidData(failure.getMessage());
+            }
+        }
     }
 
     /**
@@ -178,6 +312,7 @@ public final class IdentitySnapshot implements SnapshotWriter {
      * @throws DiskStoreException if a snapshot exists but cannot be read
      */
     public synchronized Kernel.KernelDiskState load() {
+        requireClaim();
         durableTenantIds = null;
         Kernel.KernelDiskState state;
         try {
@@ -187,6 +322,7 @@ public final class IdentitySnapshot implements SnapshotWriter {
                     + "start as a cold start: {}", base, e.getMessage(), e);
             throw e;
         }
+        requireFormat(state);
         if (state == null) {
             finishErasure(null, false);
             durableTenantIds = List.of();
@@ -228,6 +364,12 @@ public final class IdentitySnapshot implements SnapshotWriter {
         } else {
             finishErasure(state, false);
         }
+        // A committed erasure must reach every managed copy even if a
+        // different historical membership prevents serving this store.
+        if (state.hasPeopleState()) {
+            PeopleIdentityGraph.validateMemberships(state.getPeopleState());
+        }
+        firstLoginFence = state.getFirstLoginFence();
         durableTenantIds = state.getTenantIdsList();
         return state;
     }
@@ -247,6 +389,8 @@ public final class IdentitySnapshot implements SnapshotWriter {
     }
 
     synchronized Kernel.KernelDiskState beginErasure(Kernel.KernelDiskState state) {
+        requireClaim();
+        requireFormat(state);
         // The generated writer validates on read. Check now before retiring
         // every usable recovery copy in favor of this replacement.
         try {
@@ -300,6 +444,10 @@ public final class IdentitySnapshot implements SnapshotWriter {
             } else if (justWritten) {
                 throw DiskStoreException.invalidData("Pending erasure does not match the replacement snapshot");
             } else {
+                // Preserve an unmatched intent when this snapshot cannot be served.
+                if (state != null && state.hasPeopleState()) {
+                    PeopleIdentityGraph.validateMemberships(state.getPeopleState());
+                }
                 logger.warn("Pending erasure does not match the current snapshot, preserving recovery copies");
             }
             Files.delete(pendingErasure);
@@ -324,6 +472,10 @@ public final class IdentitySnapshot implements SnapshotWriter {
     private void requirePermanentTenantIds(Kernel.KernelDiskState next) {
         if (durableTenantIds == null) {
             var prior = DiskStores.loadKernelDiskState(base, NS);
+            requireFormat(prior);
+            if (prior != null && prior.getFirstLoginFence() > next.getFirstLoginFence()) {
+                throw DiskStoreException.invalidData("Snapshot would regress first sign-in fence");
+            }
             if (prior != null) {
                 indexTenantIds(prior);
             }
@@ -363,6 +515,7 @@ public final class IdentitySnapshot implements SnapshotWriter {
      * @throws DiskStoreException if the snapshot could not be built or written
      */
     private synchronized void save(boolean erasure) {
+        requireClaim();
         // The live mutation precedes this save. Keep its erasure intent even
         // if a reader, validation, or the first disk write fails. Only boot
         // reconciles the marker with an older or restored active snapshot.
@@ -394,8 +547,8 @@ public final class IdentitySnapshot implements SnapshotWriter {
             if (grantsReader != null) {
                 b.addAllGrants(grantsReader.get());
             }
-            if (principalStateReader != null) {
-                Kernel.PrincipalState principals = principalStateReader.get();
+            if (principalStateReader != null || companies != null) {
+                Kernel.PrincipalState principals = companies == null ? principalStateReader.get() : companies.proto();
                 // personal_principals and tenant_user_links are never written:
                 // the retired /people/<pid> rows are read once at boot and
                 // migrated (kernel#18), and the link rows only feed that
@@ -409,7 +562,12 @@ public final class IdentitySnapshot implements SnapshotWriter {
                 b.addAllTenantRegistry(tenantRegistryReader.get());
             }
 
+            if (peopleReader != null) {
+                b.setPeopleState(companyPeople == null ? peopleReader.get() : companyPeople.proto())
+                        .setFirstLoginFence(firstLoginFence);
+            }
             var state = b.build();
+            requireFormat(state);
             requirePermanentTenantIds(state);
             if (erasureOwed) {
                 finishErasure(beginErasure(state), true);

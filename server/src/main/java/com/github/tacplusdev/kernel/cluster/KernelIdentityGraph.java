@@ -43,10 +43,10 @@ final class KernelIdentityGraph implements IdentityGraph {
 	 * on the way into the disk snapshot, so every later write would be lost
 	 * rather than the one that overflowed.
 	 */
-	private static final int MAX_PEOPLE = 65536;
+	static final int MAX_PEOPLE = 65536;
 
 	/** Cap on one person's devices, matching {@code Person.devices}'s {@code assert_max_size}. */
-	private static final int MAX_DEVICES_PER_PERSON = 16;
+	static final int MAX_DEVICES_PER_PERSON = 16;
 
 	/** Separates the two halves of a link key; neither half may contain it. */
 	private static final String LINK_KEY_SEPARATOR = "|";
@@ -679,7 +679,7 @@ final class KernelIdentityGraph implements IdentityGraph {
 	 * segment as it stands. Random rather than derived, so it names no tenant,
 	 * cluster or IdP and survives every change to all three.
 	 */
-	private static String newXid() {
+	static String newXid() {
 		return newIdentifier();
 	}
 
@@ -687,7 +687,7 @@ final class KernelIdentityGraph implements IdentityGraph {
 	 * 128 random bits as lower-case hex: an XID, or a tenant's pairwise
 	 * identifier, which is shaped as one so a token's user reveals neither.
 	 */
-	private static String newIdentifier() {
+	static String newIdentifier() {
 		byte[] bytes = new byte[16];
 		XID_RANDOM.nextBytes(bytes);
 		return HexFormat.of().formatHex(bytes);

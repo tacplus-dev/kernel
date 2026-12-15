@@ -15,7 +15,9 @@ import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.x509.X509;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Helpers;
+import com.github.tacplusdev.kernel.model.types.services.kernel.FlockHelpers.FlockClock;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
+import com.github.tacplusdev.kernel.model.types.services.kernel.PeopleStateServiceGrpc;
 import com.github.tacplusdev.kernel.model.types.common.hazelcast.Hazelcast;
 import com.github.tacplusdev.kernel.tacplusbackend.BackendServers;
 import com.github.tacplusdev.kernel.tacplusbackend.SerializerRegistry;
@@ -148,6 +150,14 @@ public class ClusterServer {
 		return relyingParty;
 	}
 
+	static List<ServerServiceDefinition> networkStateServices(List<ServerServiceDefinition> generated) {
+		// PeopleState is an in-process table. Its generated RPCs would allow
+		// direct writes without unlink, deletion and credential purging.
+		return generated.stream()
+				.filter(service -> !PeopleStateServiceGrpc.SERVICE_NAME.equals(service.getServiceDescriptor().getName()))
+				.toList();
+	}
+
 	static String kubernetesTokenAudience(Kernel.Config cfg) {
 		return cfg.getK8SServiceAccountAudience();
 	}
@@ -235,6 +245,14 @@ public class ClusterServer {
 	 * @param config the kernel configuration
 	 */
 	public ClusterServer(Kernel.Config config) {
+		this(config, null);
+	}
+
+	// Single-node rehearsal only. Public boot never selects a converted graph.
+	ClusterServer(Kernel.Config config, FlockClock convertedClock) {
+		if (convertedClock != null && (config.getNodeCount() != 1 || config.getMembersCount() != 1)) {
+			throw new IllegalArgumentException("converted rehearsal requires a single node");
+		}
 
 		Kernel.Config cfg = Helpers.configDefaults(config).build();
 
@@ -341,6 +359,7 @@ public class ClusterServer {
 		final var workloadState = backendServers.services().getWorkloadMap();
 		final var kernelConfigMap = backendServers.services().getConfigMap();
 		final var principalState = backendServers.services().getPrincipalMap();
+		final var people = convertedClock == null ? null : backendServers.services().getPeopleMap();
 
 		// KeyRotator: kernel's dual-key (EdDSA + ES256) signing authority. The
 		// publisher/remover/reader operate on the IdentityState verifying_keys
@@ -402,8 +421,9 @@ public class ClusterServer {
 				// above), seeded from Config.grants at boot — the snapshot round-trip
 				// this supplier feeds is genuinely populated as of item 6, piece B.
 				() -> java.util.List.copyOf(liveGrants),
-				snapshotReader("the principal registry", principalState::proto),
-				tenantRegistry::entries);
+				people == null ? snapshotReader("the principal registry", principalState::proto) : null,
+				tenantRegistry::entries,
+				people == null ? null : snapshotReader("converted people", people::proto));
 
 		// Load the identity snapshot from disk and rehydrate Hazelcast-backed state before
 		// the rotator starts (signing_keys are restored into the rotator; the
@@ -416,10 +436,21 @@ public class ClusterServer {
 		// are dropped, and the tenant/project tree is reseeded from the bundle
 		// on every boot regardless — so a pod that rejoins live peers cannot
 		// un-revoke or roll back what the cluster did while it was down.
-		Kernel.KernelDiskState snapshot = identitySnapshot.load();
+		if (people != null && hazelcast.getCluster().getMembers().size() != 1) {
+			throw new IllegalStateException("converted rehearsal requires an empty single-node backend");
+		}
+		Kernel.KernelDiskState snapshot = people == null ? identitySnapshot.load()
+				: identitySnapshot.loadWithCompanies(people, principalState);
+		var ratisStorage = new java.io.File(cfg.getDiskDir(), "fencedlock");
+		if (people != null && snapshot.getFirstLoginFence() != 0
+				&& !RatisFencedLock.hasExistingLog(ratisStorage, RatisFencedLock.GROUP_ID)) {
+			throw DiskStoreException.invalidData("Converted first sign-in state is missing FencedLock log");
+		}
 		rehydrateFromSnapshot(snapshot, identityState, caState, workloadState, kernelConfigMap);
-		restorePeople(snapshot, principalState);
-		migratePersonalPrincipals(snapshot, principalState);
+		if (people == null) {
+			restorePeople(snapshot, principalState);
+			migratePersonalPrincipals(snapshot, principalState);
+		}
 		restoreGrantRevocations(snapshot, liveGrants);
 		// Kernel serves the registry's tenants of its snapshot at once; the
 		// registry's Watch, started below once kernel serves, brings it current.
@@ -429,11 +460,12 @@ public class ClusterServer {
 		// 5. Build gRPC server
 		StateServer backendServer = new StateServer();
 
+		var networkServices = networkStateServices(backendServers.services().getGrpcServices());
 		Hazelcast.RateLimitConfig rateLimit = cfg.getRateLimit();
 		var rateLimiter = new RateLimitInterceptor(
 				rateLimit.getPollingRate(),
 				rateLimit.getUnaryRate(),
-				backendServers.services().getGrpcServices(),
+				networkServices,
 				backendServer);
 
 		ServerTransportFilter transportFilter = new ServerTransportFilter() {
@@ -574,7 +606,7 @@ public class ClusterServer {
 
 		// Register all gRPC services
 		String clusterStateSvcName = "kernel.ClusterStateService";
-		for (ServerServiceDefinition svc : backendServers.services().getGrpcServices()) {
+		for (ServerServiceDefinition svc : networkServices) {
 			if (svc.getServiceDescriptor().getName().equals(clusterStateSvcName)) {
 				serverBuilder.addService(clusterSetLogLevelHandler.wrapWithSetLogLevel(svc));
 			} else {
@@ -844,6 +876,7 @@ public class ClusterServer {
 			var proxyPolicyOpa = grpcClients.vservices().proxypolicyOpaEval();
 			KubernetesTokenVerifier kubernetesTokenVerifier = kubernetesTokenVerifier();
 
+			var convertedGraph = people == null ? null : identitySnapshot.peopleGraph(people, convertedClock);
 			var identityService = new IdentityServiceImpl(
 					cfg.getDefaultTokenExpirySeconds(),
 					cfg.getAccessTokenLifetimeSeconds(),
@@ -891,7 +924,8 @@ public class ClusterServer {
 					identitySnapshot,
 					kubernetesTokenVerifier,
 					kubernetesTokenAudience(cfg),
-					webauthnRelyingParty());
+					webauthnRelyingParty(),
+					convertedGraph);
 			identityService.setPeopleSignupsPaused(configOverrides::peopleSignupsPaused);
 			// The tenants' sign-in settings (kernel#70): each tenant's Stratum pushes
 			// its KernelTenantSettings over configpush.ConfigPush, admitted only from
@@ -1090,15 +1124,19 @@ public class ClusterServer {
 			// The Raft log, under kernel's on-disk directory (Config.disk_dir).
 			// Raft-log durability is what makes a fence token monotonic; it is not the
 			// generic state durability kernel does not do.
-			var ratisStorage = new java.io.File(cfg.getDiskDir(), "fencedlock");
 			try {
 				var kernelMemberPort = KernelMemberPort.create(cfg, spiffeTrustDomain,
 						KernelMemberPort.tokenSource(keyRotator, tokenIssuer, () -> spiffeTrustDomain), keysByKid);
 				this.fencedLock = RatisFencedLock.start(
 						selfRatisPeerId(members, memberPort, hostname), ratisGroup, ratisStorage,
-						kernelMemberPort, new java.net.InetSocketAddress(memberListener.getHost(), memberPort));
+						kernelMemberPort, new java.net.InetSocketAddress(memberListener.getHost(), memberPort),
+						convertedGraph == null ? 0 : snapshot.getFirstLoginFence());
 			} catch (Exception e) {
 				throw new IllegalStateException("failed to start the FencedLock Ratis peer on the member port", e);
+			}
+			if (convertedGraph != null) {
+				convertedGraph.setFirstLoginFence(new RatisFirstLoginFence(fencedLock,
+						selfRatisPeerId(members, memberPort, hostname).toString()));
 			}
 			var fencedLockWrapper = new FencedLock(new FencedLockServiceImpl(fencedLock), kernelAuthorizer);
 			fencedLockWrapper.setInstanceId(instanceName);

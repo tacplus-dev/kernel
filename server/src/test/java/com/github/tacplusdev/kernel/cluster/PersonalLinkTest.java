@@ -3,18 +3,23 @@
 package com.github.tacplusdev.kernel.cluster;
 
 import com.github.tacplusdev.kernel.authz.InMemoryManager;
+import com.github.tacplusdev.kernel.model.chassis.diskstore.Snapshot;
+import com.github.tacplusdev.kernel.model.chassis.diskstore.stores.DiskStores;
 import com.github.tacplusdev.kernel.model.chassis.key.ImmutableKey;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
 import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
 import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.clients.vservices.userentitlements.OpaEvalGrpcClient;
 import com.github.tacplusdev.kernel.model.types.generated.entitlements.Entitlements;
+import com.github.tacplusdev.kernel.model.types.services.kernel.FlockHelpers;
+import com.github.tacplusdev.kernel.model.types.services.kernel.FlockHelpers.FlockClock;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.model.types.vservices.userentitlements.Userentitlements;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import com.google.protobuf.Struct;
@@ -26,8 +31,10 @@ import io.grpc.MethodDescriptor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.function.Executable;
 
+import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Base64;
@@ -77,6 +84,10 @@ class PersonalLinkTest {
 				() -> verifyingKeys,
 				null);
 		keyRotator.start();
+		startService(null);
+	}
+
+	private void startService(IdentityGraph graph) throws Exception {
 		Kernel.Delegate broker = Kernel.Delegate.newBuilder()
 				.setName(BROKER_NAME)
 				.addAuthBrokerKinds(Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP)
@@ -106,7 +117,7 @@ class PersonalLinkTest {
 				null,            // writeIdentitySnapshot
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
-				null);           // webauthnRelyingParty
+				null, graph);    // webauthnRelyingParty, identityGraph
 		// kernel#70: a sign-in into a tenant needs the settings its Stratum pushed.
 		svc.setTenantSettings(TestTenants.ANY_SIGN_IN);
 	}
@@ -285,6 +296,111 @@ class PersonalLinkTest {
 					.setCredentialA(survivor.getBase64()).setCredentialB(empty.getBase64()).setConfirm(confirm)
 					.build()));
 		}
+	}
+
+	@Test
+	void convertedPersonalLinkSurvivesRestart(@TempDir Path disk) throws Exception {
+		String xid;
+		long granted;
+		DiskStores.saveKernelDiskState(disk, "/", Kernel.KernelDiskState.newBuilder()
+				.setPeopleState(Kernel.PeopleState.getDefaultInstance()).build(), Snapshot.Opts.defaults());
+		try (var claim = IdentitySnapshot.claimVolume(disk.toString())) {
+			assertTrue(claim.isOpen());
+			var graph = converted(disk);
+			graph.setFirstLoginFence(OfflinePeopleConversionTest.grantsAfter(0));
+			var txn = transaction();
+			var anchor = open(txn);
+			xid = SessionCredential.xidOf(anchor);
+			granted = DiskStores.loadKernelDiskState(disk, "/").getFirstLoginFence();
+			assertEquals(1, granted);
+			mint(legClaims(SECOND_SUB, txn));
+			assertTrue(graph.xidForLink("google", SECOND_SUB).isEmpty());
+			var done = link(anchor, txn, true);
+			assertEquals(Kernel.PersonalLinkStage.PERSONAL_LINK_STAGE_LINKED, done.getStage());
+			var signed = TokenWrapper.parse(done.getCredential().getBase64());
+			assertEquals(xid, SessionCredential.xidOf(signed));
+			assertEquals(2, SessionCredential.proofsOf(signed).size());
+			assertEquals(xid, graph.xidForLink("google", SECOND_SUB));
+			assertEquals(xid, SessionCredential.xidOf(signIn(googleClaims(SECOND_SUB))));
+			assertEquals(0, principalMap.proto().getPeopleCount());
+			assertEquals(0, principalMap.proto().getIdentityLinksCount());
+			refused(ProtoException.NOT_FOUND, "PERSONAL_LINK_REFUSAL_NO_OPEN_LINK", () -> link(anchor, txn, true));
+		}
+		try (var claim = IdentitySnapshot.claimVolume(disk.toString())) {
+			assertTrue(claim.isOpen());
+			var graph = converted(disk);
+			for (String subject : List.of(GOOGLE_SUB, SECOND_SUB)) {
+				assertEquals(xid, SessionCredential.xidOf(signIn(googleClaims(subject))));
+			}
+			assertEquals(2, graph.person(xid).getLinksCount());
+			var duplicate = assertThrows(IdentityServiceImpl.StatusException.class,
+					() -> graph.addPersonalLink(xid, "google", SECOND_SUB, p -> { throw new AssertionError(); }));
+			assertTrue(duplicate.getMessage().startsWith("PERSONAL_LINK_REFUSAL_ALREADY_LINKED: "));
+			var saved = DiskStores.loadKernelDiskState(disk, "/");
+			assertEquals(1, saved.getPeopleState().getEntriesCount());
+			assertEquals(granted, saved.getFirstLoginFence());
+			var missing = assertThrows(IdentityServiceImpl.StatusException.class,
+					() -> graph.resolveOrCreate("google", "new-subject"));
+			assertEquals(io.grpc.Status.Code.UNAVAILABLE, missing.toGrpcStatus().getCode());
+		}
+	}
+
+	private PeopleIdentityGraph converted(Path disk) throws Exception {
+		var people = new PeopleMap(new InMemoryManager());
+		var writer = new IdentitySnapshot(disk.toString(), null, null, null, null,
+				null, null, null, List::of, people::proto);
+		for (var entry : writer.load().getPeopleState().getEntriesList()) people.putEntries(entry.getXid(), entry);
+		var graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis));
+		startService(graph);
+		svc.setPeopleSignupsPaused(() -> false);
+		return graph;
+	}
+
+	@Test
+	void convertedLinkRefusalsDoNotSpendOrWrite() throws Exception {
+		var people = new PeopleMap(new InMemoryManager());
+		var clock = new FlockClock("fixture", System::currentTimeMillis);
+		var writes = new java.util.concurrent.atomic.AtomicInteger();
+		var graph = new PeopleIdentityGraph(people, clock, OfflinePeopleConversionTest.noErasure(writes::incrementAndGet));
+		var entry = FlockHelpers.flockNewPersonEntry("existing", clock.now()).toBuilder();
+		people.putEntries("existing", entry.build());
+		IdentityGraph.LinkCheck unspent = p -> { throw new AssertionError("refusal spent step"); };
+		var noAnchor = assertThrows(IdentityServiceImpl.StatusException.class,
+				() -> graph.addPersonalLink("existing", "google", SECOND_SUB, unspent));
+		assertTrue(noAnchor.getMessage().startsWith("PERSONAL_LINK_REFUSAL_COMPANY_BORN_PERSON: "));
+		for (int i = 0; i < 63; i++) {
+			FlockHelpers.flockAddPersonEntryLinks(entry, Kernel.XidLink.newBuilder().setIdpId("google")
+					.setProviderSubject("existing-" + i).setCreatedAtMs(1).build(), clock.now());
+		}
+		people.putEntries("existing", entry.build());
+		assertEquals(0, writes.get());
+		assertEquals(64, graph.addPersonalLink("existing", "google", GOOGLE_SUB, p -> {}).getLinksCount());
+		var full = people.getEntries("existing");
+		var overCap = assertThrows(IdentityServiceImpl.StatusException.class,
+				() -> graph.addPersonalLink("existing", "google", SECOND_SUB, unspent));
+		assertEquals(io.grpc.Status.Code.INVALID_ARGUMENT, overCap.toGrpcStatus().getCode());
+		assertEquals(full, people.getEntries("existing"));
+		assertEquals(1, writes.get());
+	}
+
+	@Test
+	void convertedConfirmationRechecksOwnership() throws Exception {
+		var people = new PeopleMap(new InMemoryManager());
+		var graph = new PeopleIdentityGraph(people, new FlockClock("fixture", System::currentTimeMillis),
+				OfflinePeopleConversionTest.noErasure(() -> {}));
+		graph.setFirstLoginFence(OfflinePeopleConversionTest.grantsAfter(0));
+		startService(graph);
+		svc.setPeopleSignupsPaused(() -> false);
+		String txn = transaction();
+		var anchor = open(txn);
+		mint(legClaims(SECOND_SUB, txn));
+		var other = signIn(googleClaims(SECOND_SUB));
+		var saved = people.proto();
+		refused(ProtoException.ALREADY_EXISTS, "PERSONAL_LINK_REFUSAL_LINKED_TO_ANOTHER_PERSON",
+				() -> link(anchor, txn, true));
+		assertEquals(saved, people.proto());
+		assertEquals(SessionCredential.xidOf(other), graph.xidForLink("google", SECOND_SUB));
+		assertEquals(1, principalMap.proto().getPersonalLinkStepsCount());
 	}
 
 	/** A new sign-in is held for display and explicit confirmation, then spent exactly once. */
@@ -588,7 +704,7 @@ class PersonalLinkTest {
 	}
 
 	/** The authenticated person's subject as supplied by the user RPC wrapper. */
-	private static Caller callerOf(TokenWrapper credential) {
+	static Caller callerOf(TokenWrapper credential) {
 		return new Caller("{\"sub\":\"" + credential.getSubject() + "\",\"namespace\":\""
 				+ PeopleTenant.NAMESPACE + "\"}", "test-req");
 	}

@@ -158,4 +158,12 @@ class FencedLockServiceImplTest {
 		assertThrows(ProtoException.class, () -> release(null, "unauth", 1));
 		assertThrows(ProtoException.class, () -> acquire(caller(""), "unauth", "h1"));
 	}
+
+	@Test
+	void firstLoginNamespaceIsReservedForInternalUse() throws Exception {
+		String key = RatisFirstLoginFence.key("google", "new-user");
+		assertThrows(ProtoException.class, () -> acquire(ALICE, key, "h1"));
+		assertThrows(ProtoException.class, () -> release(ALICE, key, 1));
+		assertTrue(acquire(ALICE, "kernel/first-login-other/job", "h1").getGranted());
+	}
 }

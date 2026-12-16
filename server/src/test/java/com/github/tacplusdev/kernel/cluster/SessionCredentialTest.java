@@ -10,6 +10,9 @@ import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.clients.vservices.userentitlements.OpaEvalGrpcClient;
 import com.github.tacplusdev.kernel.model.types.generated.entitlements.Entitlements;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
+import com.github.tacplusdev.kernel.model.types.services.kernel.Helpers;
+import com.github.tacplusdev.kernel.model.types.services.kernel.UserMintGrpc;
+import com.github.tacplusdev.kernel.model.chassis.serviceconnection.ServiceConnection;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
@@ -26,6 +29,16 @@ import io.grpc.Channel;
 import io.grpc.ClientCall;
 import io.grpc.MethodDescriptor;
 import io.grpc.stub.StreamObserver;
+import com.github.tacplusdev.kernel.model.chassis.diskstore.Snapshot;
+import com.github.tacplusdev.kernel.model.chassis.diskstore.stores.DiskStores;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
+import com.github.tacplusdev.kernel.model.types.services.kernel.FlockHelpers.FlockClock;
+import java.nio.file.Path;
+import com.github.tacplusdev.kernel.model.chassis.diskstore.StorePath;
+import com.github.tacplusdev.kernel.model.chassis.diskstore.FsUtil;
+import com.github.tacplusdev.kernel.model.types.sys.flock.Flock.DeleteReason;
+import java.nio.file.Files;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -94,7 +107,15 @@ class SessionCredentialTest {
 				.setName(BROKER_NAME)
 				.addAuthBrokerKinds(Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP)
 				.build());
-		principalMap = new PrincipalMap(new InMemoryManager());
+		startService(null, new PrincipalMap(new InMemoryManager()));
+	}
+
+	private void startService(IdentityGraph graph, PrincipalMap principals) {
+		startService(graph, principals, new ConfigMap(new InMemoryManager()));
+	}
+
+	private void startService(IdentityGraph graph, PrincipalMap principals, ConfigMap config) {
+		principalMap = principals;
 		svc = new IdentityServiceImpl(
 				3600, 900, 86_400, 86_400, 86_400,
 				keyRotator,
@@ -107,14 +128,423 @@ class SessionCredentialTest {
 				ISSUER,
 				new FakeOpaEvalGrpcClient(),
 				null,
-				new ConfigMap(new InMemoryManager()),
+				config,
 				new WorkloadMap(new InMemoryManager()),
 				principalMap,
 				null, null,
 				KERNEL_AUDIENCE,
-				null);
+				null, graph);
 		// kernel#70: these sign-ins are about something else; every tenant has settings.
 		svc.setTenantSettings(TestTenants.ANY_SIGN_IN);
+	}
+
+	@Test
+	void convertedRefusesCompanyWrites() {
+		var people = new PeopleMap(new InMemoryManager());
+		var graph = new PeopleIdentityGraph(people, new FlockClock("fixture", System::currentTimeMillis),
+				OfflinePeopleConversionTest.noErasure(() -> { throw new AssertionError("unexpected write"); }));
+		var clean = new PrincipalMap(new InMemoryManager());
+		startService(graph, clean);
+		var before = clean.proto();
+		var refusal = assertThrows(IdentityServiceImpl.StatusException.class, () -> svc.identityGraph()
+				.bindCompanySubject(ACME, "subject", "google", GOOGLE_SUB, true, mapping -> true));
+		assertEquals(io.grpc.Status.Code.UNIMPLEMENTED, refusal.toGrpcStatus().getCode());
+		assertEquals(before, clean.proto());
+		assertEquals(0, people.proto().getEntriesCount());
+		var mappings = new PrincipalMap(new InMemoryManager());
+		mappings.putCompanyMappings("key", Kernel.CompanyMapping.newBuilder().setMappingKey("key")
+				.setTenantNamespace(ACME).setSubject("subject").setPairwiseId("pair").build());
+		assertThrows(IllegalArgumentException.class, () -> startService(graph, mappings));
+		var pairwise = new PrincipalMap(new InMemoryManager());
+		pairwise.putPairwiseIds("pair", Kernel.PairwiseIdRow.newBuilder().setPairwiseId("pair")
+				.setTenantNamespace(ACME).setXid("person").build());
+		assertThrows(IllegalArgumentException.class, () -> startService(graph, pairwise));
+	}
+
+	@Test
+	void convertedServiceRequiresTheRestoredRegistry(@TempDir Path disk) throws Exception {
+		var principals = new PrincipalMap(new InMemoryManager());
+		PeopleIdentityGraph graph;
+		try (var owner = IdentitySnapshot.claimVolume(disk.toString())) {
+			assertTrue(owner.isOpen());
+			var people = new PeopleMap(new InMemoryManager());
+			var writer = new IdentitySnapshot(disk.toString(), null, null, null, null,
+					null, null, null, List::of, people::proto);
+			DiskStores.saveKernelDiskState(disk, "/", Kernel.KernelDiskState.newBuilder()
+					.setPeopleState(Kernel.PeopleState.getDefaultInstance()).build(), Snapshot.Opts.defaults());
+			writer.loadWithCompanies(people, principals);
+			graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis));
+			assertThrows(IllegalArgumentException.class, () -> startService(graph, new PrincipalMap(new InMemoryManager())));
+			startService(graph, principals);
+		}
+		assertThrows(IllegalArgumentException.class, () -> startService(graph, principals));
+	}
+
+	@Test
+	void convertedServerRestart(@TempDir Path root) throws Exception {
+		var seed = new ConfigMap(new InMemoryManager());
+		PeopleTenant.seed(seed, List.of());
+		startService(null, new PrincipalMap(new InMemoryManager()), seed);
+		var initial = credential(login(GOOGLE_ISSUER, GOOGLE_SUB));
+		var xid = SessionCredential.xidOf(initial);
+		var pair = Kernel.PairwiseIdRow.newBuilder().setTenantNamespace(ACME).setXid(xid)
+				.setPairwiseId("company-pair").build();
+		var mapping = Kernel.CompanyMapping.newBuilder().setTenantNamespace(ACME).setSubject("company-user")
+				.setMappingKey(KernelIdentityGraph.mappingKey(ACME, "company-user")).setPairwiseId(pair.getPairwiseId()).build();
+		var person = principalMap.getPeople(xid).toBuilder().addMemberships(Kernel.PersonMembership.newBuilder()
+				.setTenantNamespace(ACME).setCreatedAtMs(1));
+		var source = Kernel.KernelDiskState.newBuilder().addAllVerifyingKeys(verifyingKeys)
+				.addPeople(person).addCompanyMappings(mapping).addPairwiseIds(pair)
+				.addAllIdentityLinks(principalMap.proto().getIdentityLinksList()).build();
+		var a = root.resolve("a");
+		var b = root.resolve("b");
+		for (var path : List.of(a,b)) DiskStores.saveKernelDiskState(path, "/", source, Snapshot.Opts.defaults());
+		var before = OfflinePeopleConversionTest.capture(root);
+		var conversion = OfflinePeopleConversionTest.dryRun(a,b);
+		var target = Files.createDirectory(root.resolve("kernel"));
+		try (var owner = IdentitySnapshot.claimVolume(target.toString())) {
+			assertTrue(owner.isOpen());
+			DiskStores.saveKernelDiskState(target, "/", conversion.residual().toBuilder()
+					.setPeopleState(conversion.people()).build(), Snapshot.Opts.defaults());
+		}
+		Files.writeString(root.resolve("first"), initial.getBase64());
+		var issued = svc.mintToken(CALLER, Tokenrequest.TokenMintRequest.newBuilder()
+				.setInputToken(initial.getBase64()).addServiceAuds("kernel").build());
+		Files.writeString(root.resolve("user-kernel"), issued.getServiceTokens(0).getBase64());
+		var fixture = new KernelReadinessGatedOnListenerTest();
+		fixture.disk = root;
+		var config = fixture.config(HazelcastTestMembers.freePort(), HazelcastTestMembers.freePort())
+					.toBuilder().setNodeCount(1).setSpiffeTrustDomain(TRUST_DOMAIN).build();
+		var ca = TlsCertServiceImplTest.serviceCa("kernel",
+				com.github.tacplusdev.kernel.model.chassis.x509.ImmutableCertChain.from(config.getSigningCa()));
+		config = config.toBuilder().clearTrustedCas().addTrustedCas(ca.getChain(0))
+				.setSigningCa(ca).setTls(TlsCertServiceImplTest.kernelListener(ca,
+				Spiffe.serviceSpiffeId(TRUST_DOMAIN, "", "kernel"))).build();
+		Files.write(root.resolve("fixture.bin"), Helpers.configToBinary(config));
+		for (var phase : List.of("legacy", "mixed", "missing-raft", "orphan")) {
+			var rejected = Files.createDirectory(root.resolve(phase));
+			try (var owner = IdentitySnapshot.claimVolume(rejected.toString())) {
+				assertTrue(owner.isOpen());
+				var state = phase.equals("legacy") ? source : source.toBuilder().setPeopleState(conversion.people()).build();
+				if (phase.equals("missing-raft")) state = conversion.residual().toBuilder()
+						.setPeopleState(conversion.people()).setFirstLoginFence(10).build();
+				if (phase.equals("orphan")) state = conversion.residual().toBuilder()
+						.setPeopleState(conversion.people()).clearCompanyMappings().build();
+				DiskStores.saveKernelDiskState(rejected, "/", state, Snapshot.Opts.defaults());
+			}
+			var unchanged = OfflinePeopleConversionTest.capture(rejected);
+			runNode(root, phase);
+			OfflinePeopleConversionTest.assertUnchanged(rejected, unchanged);
+		}
+		for (var phase : List.of("start", "recover")) {
+			runNode(root, phase);
+			var saved = OfflinePeopleConversionTest.converted(DiskStores.loadKernelDiskState(target, "/"));
+			assertEquals(List.of(mapping), saved.getCompanyMappingsList());
+			assertEquals(List.of(pair), saved.getPairwiseIdsList());
+			assertEquals(1, saved.getPeopleState().getEntriesCount());
+			assertEquals(xid, saved.getPeopleState().getEntries(0).getXid());
+			assertEquals(1, saved.getPeopleState().getEntries(0).getGeneration());
+			assertTrue(saved.getSigningKeysCount() > 0);
+			assertTrue(saved.getTenantIdsCount() > 0);
+			assertTrue(Files.notExists(StorePath.storePath(target, "/", "people_state", ".snapshot")));
+			for (var file : before.entrySet()) {
+				if (file.getValue() != null) org.junit.jupiter.api.Assertions.assertArrayEquals(
+						file.getValue(), Files.readAllBytes(file.getKey()));
+			}
+		}
+	}
+
+	private static void runNode(Path root, String phase) throws Exception {
+		var child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+				"-cp", System.getProperty("java.class.path"), Node.class.getName(), phase)
+				.directory(root.toFile())
+				// Child stdout would write directly into the Surefire protocol stream.
+				.redirectError(ProcessBuilder.Redirect.INHERIT)
+				.redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+		if (!child.waitFor(80, java.util.concurrent.TimeUnit.SECONDS)) {
+			child.destroyForcibly().waitFor();
+			throw new AssertionError("kernel startup test timed out in " + phase);
+		}
+		assertEquals(0, child.exitValue(), phase);
+	}
+
+	static final class Node {
+		public static void main(String[] args) throws Exception {
+			var config = Helpers.configFromBinary(Files.readAllBytes(Path.of("fixture.bin")));
+			if (List.of("legacy", "mixed", "missing-raft", "orphan").contains(args[0])) {
+				var bad = config.toBuilder().setDiskDir(Path.of(args[0]).toAbsolutePath().toString()).build();
+				try (var owner = IdentitySnapshot.claimVolume(bad.getDiskDir())) {
+					assertTrue(owner.isOpen());
+					var refusal = assertThrows(com.github.tacplusdev.kernel.model.chassis.diskstore.DiskStoreException.class,
+							() -> new ClusterServer(bad, new FlockClock("isolated", System::currentTimeMillis)));
+					assertTrue(refusal.getMessage().contains(switch (args[0]) {
+						case "missing-raft" -> "missing FencedLock log";
+						case "orphan" -> "orphan pairwise row";
+						default -> "Expected exclusively converted store";
+					}), refusal.getMessage());
+					System.out.println("Converted startup refused: " + args[0]);
+				} catch (Throwable failure) {
+					failure.printStackTrace();
+					System.exit(1);
+				}
+				// Failed construction leaves no server handle to stop the child JVM’s background threads.
+				System.exit(0);
+			}
+			try (var owner = IdentitySnapshot.claimVolume(config.getDiskDir())) {
+				assertTrue(owner.isOpen());
+				var server = new ClusterServer(config, new FlockClock("isolated", System::currentTimeMillis));
+				try {
+					server.start();
+					var session = TokenWrapper.parse(Files.readString(Path.of("first")));
+					var xid = SessionCredential.xidOf(session);
+					var channel = ServiceConnection.channelFactory(config.getTrustedCasList(), TRUST_DOMAIN)
+							.create("kernel", "localhost:" + server.getGrpcPort());
+					try {
+						var client = UserMintGrpc.newBlockingStub(channel);
+						var read = Kernel.GetLinkedAccountsRequest.getDefaultInstance();
+						var anonymous = assertThrows(io.grpc.StatusRuntimeException.class, () -> client.withDeadlineAfter(10, java.util.concurrent.TimeUnit.SECONDS).getLinkedAccounts(read));
+						if (anonymous.getStatus().getCode() != io.grpc.Status.Code.UNAUTHENTICATED) throw anonymous;
+						var user = TraceHopTidTest.as(client, Files.readString(Path.of("user-kernel")));
+						var linked = user.withDeadlineAfter(10, java.util.concurrent.TimeUnit.SECONDS).getLinkedAccounts(read);
+						assertEquals(xid, linked.getXid());
+						assertEquals(GOOGLE_SUB, linked.getLinks(0).getProviderSubject());
+						var request = Kernel.RevokeSessionsRequest.newBuilder().setCredential(session.getBase64()).build();
+						if (args[0].equals("start")) {
+							var before = OfflinePeopleConversionTest.converted(
+									DiskStores.loadKernelDiskState(Path.of(config.getDiskDir()), "/"));
+							assertEquals(0, before.getPeopleState().getEntriesList().stream()
+									.filter(row -> xid.equals(row.getXid())).findFirst().orElseThrow().getGeneration());
+							user.withDeadlineAfter(10, java.util.concurrent.TimeUnit.SECONDS).revokeSessions(request);
+						} else {
+							assertEquals("recover", args[0]);
+							var refusal = assertThrows(io.grpc.StatusRuntimeException.class, () -> user.withDeadlineAfter(10, java.util.concurrent.TimeUnit.SECONDS).revokeSessions(request));
+							assertEquals(io.grpc.Status.Code.PERMISSION_DENIED, refusal.getStatus().getCode());
+							assertTrue(refusal.getStatus().getDescription().contains("this session is no longer valid"));
+						}
+						var saved = OfflinePeopleConversionTest.converted(
+								DiskStores.loadKernelDiskState(Path.of(config.getDiskDir()), "/"));
+						assertEquals(xid, saved.getPeopleState().getEntries(0).getXid());
+						assertEquals(1, saved.getPeopleState().getEntries(0).getGeneration());
+						System.out.println("Generated TLS RPC passed before shutdown: " + args[0]);
+					} finally {
+						channel.shutdownNow().awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS);
+					}
+				} finally {
+					server.shutdown();
+				}
+			} catch (Throwable failure) {
+				failure.printStackTrace();
+				System.exit(1);
+			}
+		}
+	}
+
+	@Test
+	void wholeStoreRestart(@TempDir Path root) throws Exception {
+		var initial = credential(login(GOOGLE_ISSUER, GOOGLE_SUB));
+		var xid = SessionCredential.xidOf(initial);
+		var other = credential(microsoftLogin(MSA_TID, MSA_TID, OID, "other"));
+		svc.identityGraph().addPersonalLink(xid, "apple", APPLE_SUB, person -> { });
+		var key = DevicePrincipalTest.DeviceKey.generate("converted-device");
+		svc.identityGraph().addDevice(xid, Kernel.PersonalCredential.newBuilder().setCredentialId(key.credentialId)
+				.setPublicKey(key.publicJwk).setCreatedAtMs(17).setPlatformSynced(true).setLabel("fixture-label").build());
+		principalMap.putPeople(xid, principalMap.getPeople(xid).toBuilder().setLastSignedInAtMs(1).build());
+		var source = Kernel.KernelDiskState.newBuilder()
+				.addTenantIds(Kernel.TenantIdRow.newBuilder().setTid("abcd5678").setTenantNamespace(ACME))
+				.addAllVerifyingKeys(verifyingKeys)
+				.addAllPeople(principalMap.proto().getPeopleList())
+				.addAllIdentityLinks(principalMap.proto().getIdentityLinksList()).build();
+		var a = root.resolve("a");
+		var b = root.resolve("b");
+		for (var path : List.of(a,b)) DiskStores.saveKernelDiskState(path, "/", source, Snapshot.Opts.defaults());
+		var filesA = OfflinePeopleConversionTest.capture(a);
+		var filesB = OfflinePeopleConversionTest.capture(b);
+		var conversion = OfflinePeopleConversionTest.dryRun(a,b);
+		var store = Files.createDirectory(root.resolve("fresh"));
+		try (var owner = IdentitySnapshot.claimVolume(store.toString())) {
+			assertTrue(owner.isOpen());
+			var converted = OfflinePeopleConversionTest.converted(conversion.residual().toBuilder()
+					.setPeopleState(conversion.people()).build());
+			DiskStores.saveKernelDiskState(store, "/", converted, Snapshot.Opts.defaults());
+			assertEquals(converted, DiskStores.loadKernelDiskState(store, "/"));
+		}
+		Files.writeString(root.resolve("first"), initial.getBase64());
+		Files.writeString(root.resolve("other"), other.getBase64());
+		for (var phase : List.of("signin", "revoke", "verify", "erase", "recover")) {
+			var child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+					"-cp", System.getProperty("java.class.path"), Restart.class.getName(), phase)
+					.directory(root.toFile())
+					// Child stdout would write directly into the Surefire protocol stream.
+					.redirectError(ProcessBuilder.Redirect.INHERIT)
+					.redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+			assertEquals(0, child.waitFor(), phase);
+			var state = OfflinePeopleConversionTest.converted(DiskStores.loadKernelDiskState(store, "/"));
+			assertEquals(conversion.residual().toBuilder().clearVerifyingKeys().build(),
+					state.toBuilder().clearPeopleState().clearFirstLoginFence().clearVerifyingKeys().build());
+			assertEquals(1, state.getFirstLoginFence());
+			assertTrue(state.getVerifyingKeysList().containsAll(source.getVerifyingKeysList()));
+			assertEquals(3, state.getPeopleState().getEntriesCount());
+			var row = state.getPeopleState().getEntriesList().stream()
+					.filter(e -> xid.equals(e.getXid())).findFirst().orElseThrow();
+			if (phase.equals("erase") || phase.equals("recover")) {
+				assertTrue(row.hasDeleted());
+				assertFalse(new String(row.toByteArray(), java.nio.charset.StandardCharsets.ISO_8859_1)
+						.contains(key.publicJwk.getX()));
+			} else {
+				assertEquals(key.publicJwk.toByteString(), row.getDevices(0).getPublicKey());
+			}
+			OfflinePeopleConversionTest.assertUnchanged(a, filesA);
+			OfflinePeopleConversionTest.assertUnchanged(b, filesB);
+		}
+	}
+
+	static final class Restart {
+		public static void main(String[] args) throws Exception {
+			var test = new SessionCredentialTest();
+			try (var owner = IdentitySnapshot.claimVolume("fresh")) {
+				assertTrue(owner.isOpen());
+				test.setUp();
+				try {
+					test.runPhase(args[0]);
+				} finally {
+					test.keyRotator.stop();
+				}
+			}
+		}
+	}
+
+	private static void assertPurged(String... subjects) throws Exception {
+		var active = StorePath.storePath(Path.of("fresh"), "/", "kernel_disk_state", ".snapshot");
+		var current = Snapshot.readSnapshot(active);
+		for (int i = 0; i <= Snapshot.Opts.defaults().archiveCount; i++) {
+			var stored = Snapshot.readSnapshot(i == 0 ? active : FsUtil.archiveName(active, i));
+			org.junit.jupiter.api.Assertions.assertArrayEquals(current, stored);
+			var text = new String(stored, java.nio.charset.StandardCharsets.UTF_8);
+			for (String subject : subjects) assertFalse(text.contains(subject));
+		}
+		assertFalse(Files.exists(Path.of("fresh", "identity-erasure.pending")));
+	}
+
+	private void runPhase(String phase) throws Exception {
+		var first = TokenWrapper.parse(Files.readString(Path.of("first")));
+		var other = TokenWrapper.parse(Files.readString(Path.of("other")));
+		var xid = SessionCredential.xidOf(first);
+		var people = new PeopleMap(new InMemoryManager());
+		var config = new ConfigMap(new InMemoryManager());
+		var principals = new PrincipalMap(new InMemoryManager());
+		var writer = new IdentitySnapshot("fresh", null, () -> verifyingKeys, null, config::proto,
+				null, null, principals::proto, List::of, people::proto);
+		var state = OfflinePeopleConversionTest.converted(writer.load());
+		verifyingKeys.addAll(state.getVerifyingKeysList());
+		for (var row : state.getTenantIdsList()) config.putTenantIds(row.getTid(),row);
+		for (var row : state.getPeopleState().getEntriesList()) people.putEntries(row.getXid(),row);
+		var converted = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis));
+		converted.setFirstLoginFence(OfflinePeopleConversionTest.grantsAfter(state.getFirstLoginFence()));
+		startService(converted, principals);
+		var subject = "732849503263405215690";
+		svc.setPeopleSignupsPaused(() -> true);
+		if ("signin".equals(phase)) {
+			assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+					() -> login(GOOGLE_ISSUER, subject)).getCode());
+			assertEquals(2, people.proto().getEntriesCount());
+			svc.setPeopleSignupsPaused(() -> false);
+			var added = SessionCredential.xidOf(credential(login(GOOGLE_ISSUER, subject)));
+			assertFalse(added.isEmpty());
+			assertFalse(added.equals(xid));
+			assertFalse(added.equals(SessionCredential.xidOf(other)));
+			Files.writeString(Path.of("added"), added);
+			svc.setPeopleSignupsPaused(() -> true);
+		}
+		var expected = Files.readString(Path.of("added"));
+		assertEquals(expected, SessionCredential.xidOf(credential(login(GOOGLE_ISSUER, subject))));
+		var created = people.getEntries(expected);
+		assertEquals(1, created.getLinksCount());
+		assertEquals(subject, created.getLinks(0).getProviderSubject());
+		assertEquals(1, created.getMembershipsCount());
+		assertEquals(PeopleTenant.NAMESPACE, created.getMemberships(0).getTenantNamespace());
+		assertEquals(3, people.proto().getEntriesCount());
+		opaNamespace = ACME;
+		assertEquals(PeopleTenant.NAMESPACE, accessToken(exchange(other, "")).getNamespace());
+		if ("recover".equals(phase)) {
+			var removed = people.getEntries(xid);
+			assertEquals(DeleteReason.DELETE_REASON_USER, removed.getDeleted().getReason());
+			assertEquals(2, removed.getGeneration());
+			assertEquals(0, removed.getLinksCount());
+			assertEquals(0, removed.getDevicesCount());
+			assertFalse(removed.getMembershipsList().isEmpty());
+			assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+					() -> login(GOOGLE_ISSUER, GOOGLE_SUB)).getCode());
+			var old = TokenWrapper.parse(Files.readString(Path.of("to-delete")));
+			assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+					() -> exchange(old, ACME)).getCode());
+			assertPurged(APPLE_SUB, GOOGLE_SUB, "converted-device", "fixture-label");
+		} else if ("erase".equals(phase)) {
+			var fresh = credential(login(GOOGLE_ISSUER, GOOGLE_SUB));
+			assertEquals(2, people.getEntries(xid).getLinksCount());
+			assertEquals(ProtoException.FAILED_PRECONDITION, assertThrows(ProtoException.class,
+					() -> unlink(fresh, "google", GOOGLE_SUB)).getCode());
+			var apple = credential(login(APPLE_ISSUER, APPLE_SUB));
+			assertEquals(ACME, accessToken(exchange(apple, ACME)).getNamespace());
+			unlink(fresh, "apple", APPLE_SUB);
+			assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+					() -> exchange(apple, ACME)).getCode());
+			assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+					() -> login(APPLE_ISSUER, APPLE_SUB)).getCode());
+			assertPurged(APPLE_SUB);
+			assertEquals(1, people.getEntries(xid).getLinksCount());
+			assertEquals(ACME, accessToken(exchange(fresh, ACME)).getNamespace());
+			assertEquals(ProtoException.FAILED_PRECONDITION, assertThrows(ProtoException.class,
+					() -> deleteAccount(fresh, false)).getCode());
+			Files.writeString(Path.of("to-delete"), fresh.getBase64());
+			deleteAccount(fresh, true);
+			assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+					() -> exchange(fresh, ACME)).getCode());
+			assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+					() -> login(GOOGLE_ISSUER, GOOGLE_SUB)).getCode());
+			assertPurged(APPLE_SUB, GOOGLE_SUB, "converted-device", "fixture-label");
+		} else if ("signin".equals(phase)) {
+			var device = svc.identityGraph().deviceOwner("converted-device").getDevices(0);
+			assertEquals(17,device.getCreatedAtMs());
+			assertEquals("fixture-label",device.getLabel());
+			assertTrue(device.getPlatformSynced());
+			assertEquals("converted-device",device.getPublicKey().getKid());
+			assertEquals(1, people.getEntries(xid).getLastSignedInAtMs());
+			var again = credential(login(GOOGLE_ISSUER, GOOGLE_SUB));
+			assertEquals(xid, SessionCredential.xidOf(again));
+			assertEquals(ACME, accessToken(exchange(again, ACME)).getNamespace());
+			Files.writeString(Path.of("routed"), again.getBase64());
+		} else {
+			assertTrue(people.getEntries(xid).getLastSignedInAtMs() > 1);
+			assertTrue(people.getEntries(xid).getMembershipsList().stream().anyMatch(m ->
+					ACME.equals(m.getTenantNamespace()) && m.getRevokedAtMs() == 0));
+			var routed = TokenWrapper.parse(Files.readString(Path.of("routed")));
+			if ("revoke".equals(phase)) {
+				assertEquals(0, people.getEntries(xid).getGeneration());
+				assertEquals(ACME, accessToken(exchange(routed, ACME)).getNamespace());
+				assertTrue(svc.revokeDeviceCredential(callerOf(routed), Kernel.RevokeDeviceCredentialRequest.newBuilder()
+						.setCredential(routed.getBase64()).setCredentialId("converted-device").build()).getRevokedAtMs() > 0);
+				svc.revokeSessions(callerOf(routed), Kernel.RevokeSessionsRequest.newBuilder()
+						.setCredential(routed.getBase64()).build());
+			} else {
+				assertEquals("verify", phase);
+				assertTrue(svc.identityGraph().deviceOwner("converted-device").getDevices(0).getRevokedAtMs() > 0);
+				assertEquals(1, people.getEntries(xid).getGeneration());
+				var refusal = assertThrows(ProtoException.class, () -> exchange(routed, ACME));
+				assertEquals(ProtoException.PERMISSION_DENIED, refusal.getCode());
+				assertEquals("this session is no longer valid: sign in again", refusal.getMessage());
+				assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+						() -> exchange(first, "")).getCode());
+				var fresh = credential(login(GOOGLE_ISSUER, GOOGLE_SUB));
+				assertEquals(xid, SessionCredential.xidOf(fresh));
+				assertEquals("1", fresh.getCustomField(SessionCredential.CLAIM_GENERATION));
+				assertEquals(ACME, accessToken(exchange(fresh, ACME)).getNamespace());
+			}
+		}
+		assertEquals(0, principalMap.proto().getPeopleCount());
+		assertEquals(0, principalMap.proto().getIdentityLinksCount());
+		assertEquals(people.proto(), OfflinePeopleConversionTest.converted(
+				DiskStores.loadKernelDiskState(Path.of("fresh"), "/")).getPeopleState());
+		System.out.println("Whole-store phase passed: " + phase);
 	}
 
 	// ------------------------------------------------------------------

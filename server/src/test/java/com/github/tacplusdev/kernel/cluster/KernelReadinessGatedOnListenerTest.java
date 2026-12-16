@@ -84,7 +84,7 @@ class KernelReadinessGatedOnListenerTest {
 				.check(HealthCheckRequest.getDefaultInstance()).getStatus();
 	}
 
-	private Kernel.Config config(int grpcPort, int healthPort) throws Exception {
+	Kernel.Config config(int grpcPort, int healthPort) throws Exception {
 		X509.X509CertChain chain = selfSignedChain("kernel-readiness-test");
 		return Kernel.Config.newBuilder()
 				.setClusterName("kernel-readiness-test-" + UUID.randomUUID())

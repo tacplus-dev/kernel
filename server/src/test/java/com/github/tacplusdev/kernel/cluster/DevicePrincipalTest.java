@@ -3,6 +3,9 @@
 package com.github.tacplusdev.kernel.cluster;
 
 import com.github.tacplusdev.kernel.authz.InMemoryManager;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
+import com.github.tacplusdev.kernel.model.types.services.kernel.FlockHelpers;
+import com.github.tacplusdev.kernel.model.types.services.kernel.FlockHelpers.FlockClock;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.DiskStoreException;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.Snapshot;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.stores.DiskStores;
@@ -118,6 +121,10 @@ class DevicePrincipalTest {
 		// tid claim is read from (kernel#32).
 		ConfigMap configMap = new ConfigMap(new InMemoryManager());
 		PeopleTenant.seed(configMap, List.of());
+		startWith(configMap, null);
+	}
+
+	private void startWith(ConfigMap configMap, IdentityGraph converted) {
 		svc = new IdentityServiceImpl(
 				3600, 900, 86_400, 86_400, 86_400,
 				keyRotator,
@@ -139,9 +146,149 @@ class DevicePrincipalTest {
 				null,            // writeIdentitySnapshot
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
-				null);           // webauthnRelyingParty (fail closed)
+				null, converted);
 		// kernel#70: these sign-ins are about something else; every tenant has settings.
 		svc.setTenantSettings(TestTenants.ANY_SIGN_IN);
+	}
+
+	@Test
+	void convertedRevocationDoesNotAcknowledgeAnUncertainWrite() throws Exception {
+		var people = new PeopleMap(new InMemoryManager());
+		var clock = new FlockClock("fixture", System::currentTimeMillis);
+		var key = DeviceKey.generate("fixture-active");
+		var row = FlockHelpers.flockNewPersonEntry("one", clock.now()).toBuilder();
+		FlockHelpers.flockAddPersonEntryDevices(row,
+				PeopleIdentityGraph.storedDevice(credential(key, "test")), clock.now());
+		people.putEntries("one", row.build());
+		var graph = new PeopleIdentityGraph(people, clock, OfflinePeopleConversionTest.noErasure(
+				() -> { throw new IllegalStateException("uncertain write"); }));
+		for (int attempt = 0; attempt < 2; attempt++) {
+			assertEquals(io.grpc.Status.Code.UNAVAILABLE, assertThrows(IdentityServiceImpl.StatusException.class,
+					() -> graph.revokeDevice("one", key.credentialId)).toGrpcStatus().getCode());
+			assertTrue(people.getEntries("one").getDevices(0).getRevokedAtMs() > 0);
+		}
+		assertEquals(ProtoException.UNAVAILABLE, assertThrows(ProtoException.class,
+				() -> graph.deviceOwner(key.credentialId)).getCode());
+	}
+
+	@Test
+	void convertedDeviceOverflowPreservesBothAccounts(@TempDir Path disk) throws Exception {
+		var clock = new FlockClock("fixture", System::currentTimeMillis);
+		var people = new PeopleMap(new InMemoryManager());
+		for (String xid : List.of("one", "two")) {
+			var row = FlockHelpers.flockNewPersonEntry(xid, clock.now()).toBuilder();
+			int count = xid.equals("one") ? KernelIdentityGraph.MAX_DEVICES_PER_PERSON : 1;
+			for (int i = 0; i < count; i++) {
+				var device = credential(DeviceKey.generate(xid + "-" + i), "test");
+				FlockHelpers.flockAddPersonEntryDevices(row, PeopleIdentityGraph.storedDevice(device), clock.now());
+			}
+			people.putEntries(xid, row.build());
+		}
+		var first = people.getEntries("one");
+		var second = people.getEntries("two");
+		var before = Kernel.KernelDiskState.newBuilder().setPeopleState(people.proto()).build();
+		try (var claim = IdentitySnapshot.claimVolume(disk.toString())) {
+			assertTrue(claim.isOpen());
+			DiskStores.saveKernelDiskState(disk, "/", before, Snapshot.Opts.defaults());
+			var writer = new IdentitySnapshot(disk.toString(), null, null, null, null, null, null, null,
+					List::of, people::proto);
+			writer.load();
+			var graph = writer.peopleGraph(people, clock);
+			var files = OfflinePeopleConversionTest.capture(disk);
+			assertEquals(io.grpc.Status.Code.RESOURCE_EXHAUSTED, assertThrows(IdentityServiceImpl.StatusException.class,
+					() -> graph.mergePeople("one", "two", p -> { }, p -> true)).toGrpcStatus().getCode());
+			assertEquals(first, people.getEntries("one"));
+			assertEquals(second, people.getEntries("two"));
+			OfflinePeopleConversionTest.assertUnchanged(disk, files);
+		}
+	}
+
+	@Test
+	void convertedDeviceBoundaries() throws Exception {
+		var people = new PeopleMap(new InMemoryManager());
+		var clock = new FlockClock("fixture", System::currentTimeMillis);
+		people.putEntries("one", FlockHelpers.flockNewPersonEntry("one", clock.now()));
+		var graph = new PeopleIdentityGraph(people, clock, OfflinePeopleConversionTest.noErasure(() -> { }));
+		assertEquals(io.grpc.Status.Code.NOT_FOUND, assertThrows(IdentityServiceImpl.StatusException.class,
+				() -> graph.revokeDevice("one", "unknown")).toGrpcStatus().getCode());
+		for (int i = 0; i < KernelIdentityGraph.MAX_DEVICES_PER_PERSON; i++) {
+			graph.addDevice("one", credential(DeviceKey.generate("cap-" + i), "test"));
+		}
+		assertEquals(io.grpc.Status.Code.RESOURCE_EXHAUSTED, assertThrows(IdentityServiceImpl.StatusException.class,
+				() -> graph.addDevice("one", credential(DeviceKey.generate("excess"), "test"))).toGrpcStatus().getCode());
+		var old = people.getEntries("one");
+		PeopleIdentityGraph.validateTable(people.proto());
+		var excessive = old.toBuilder();
+		FlockHelpers.flockAddPersonEntryDevices(excessive,
+				PeopleIdentityGraph.storedDevice(credential(DeviceKey.generate("overflow"), "test")), clock.now());
+		for (var invalid : List.of(Kernel.PeopleState.newBuilder().addEntries(old.toBuilder().clearXid()).build(),
+				Kernel.PeopleState.newBuilder().addEntries(old).addEntries(old).build())) {
+			var failure = assertThrows(ProtoException.class, () -> PeopleIdentityGraph.validateTable(invalid));
+			assertEquals(ProtoException.FAILED_PRECONDITION, failure.getCode());
+			assertEquals("missing or duplicate converted XID", failure.getMessage());
+		}
+		var cap = assertThrows(ProtoException.class, () -> PeopleIdentityGraph.validateTable(
+				Kernel.PeopleState.newBuilder().addEntries(excessive).build()));
+		assertEquals(ProtoException.FAILED_PRECONDITION, cap.getCode());
+		assertEquals("converted account exceeds device cap", cap.getMessage());
+		var revoked = graph.revokeDevice("one", old.getDevices(0).getCredentialId());
+		assertEquals(io.grpc.Status.Code.RESOURCE_EXHAUSTED, assertThrows(IdentityServiceImpl.StatusException.class,
+				() -> graph.addDevice("one", credential(DeviceKey.generate("after-revoke"), "test"))).toGrpcStatus().getCode());
+		PeopleIdentityGraph.validateTable(people.proto());
+		var current = people.getEntries("one");
+		for (var merged : List.of(FlockHelpers.flockMergePersonEntry(old, current),
+				FlockHelpers.flockMergePersonEntry(current, old))) {
+			assertEquals(revoked.getRevokedAtMs(), merged.getDevices(0).getRevokedAtMs());
+		}
+		var duplicate = FlockHelpers.flockNewPersonEntry("two", clock.now()).toBuilder();
+		FlockHelpers.flockAddPersonEntryDevices(duplicate, old.getDevices(0), clock.now());
+		people.putEntries("two", duplicate.build());
+		assertEquals(ProtoException.ALREADY_EXISTS, assertThrows(ProtoException.class,
+				() -> PeopleIdentityGraph.validateTable(people.proto())).getCode());
+		assertEquals(ProtoException.FAILED_PRECONDITION, assertThrows(ProtoException.class,
+				() -> graph.deviceOwner(old.getDevices(0).getCredentialId())).getCode());
+		var malformed = FlockHelpers.flockNewPersonEntry("bad", clock.now()).toBuilder();
+		FlockHelpers.flockAddPersonEntryDevices(malformed, old.getDevices(0).toBuilder()
+				.setCredentialId("bad").setPublicKey(com.google.protobuf.ByteString.copyFromUtf8("bad")).build(), clock.now());
+		people.putEntries("bad", malformed.build());
+		assertEquals(ProtoException.FAILED_PRECONDITION, assertThrows(ProtoException.class,
+				() -> PeopleIdentityGraph.validateTable(Kernel.PeopleState.newBuilder()
+						.addEntries(malformed).build())).getCode());
+		assertEquals(ProtoException.FAILED_PRECONDITION, assertThrows(ProtoException.class,
+				() -> graph.person("bad")).getCode());
+	}
+
+	@Test
+	void convertedDevices() throws Exception {
+		var people = new PeopleMap(new InMemoryManager());
+		var clock = new FlockClock("fixture", System::currentTimeMillis);
+		for (String xid : List.of("one", "two")) {
+			people.putEntries(xid, FlockHelpers.flockNewPersonEntry(xid, clock.now()));
+		}
+		var table = new PeopleIdentityGraph(people, clock, OfflinePeopleConversionTest.noErasure(() -> { }));
+		var config = new ConfigMap(new InMemoryManager());
+		PeopleTenant.seed(config, List.of());
+		startWith(config, table);
+		var key = DeviceKey.generate("fixture-active");
+		var device = credential(key, "test");
+		var owner = table.addDevice("one", device);
+		assertEquals(List.of(device), owner.getDevicesList());
+		assertEquals(owner, table.addDevice("one", device));
+		assertEquals(owner, table.deviceOwner(key.credentialId));
+		assertEquals(io.grpc.Status.Code.PERMISSION_DENIED, assertThrows(IdentityServiceImpl.StatusException.class,
+				() -> table.addDevice("two", device)).toGrpcStatus().getCode());
+		var issued = mintWithDeviceProof(key, "").getRefreshToken();
+		assertTrue(exchange(issued.getBase64()).hasAccessToken());
+		var revoked = table.revokeDevice("one", key.credentialId);
+		assertTrue(revoked.getRevokedAtMs() > 0);
+		assertEquals(revoked, table.revokeDevice("one", key.credentialId));
+		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+				() -> exchange(issued.getBase64())).getCode());
+		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+				() -> mintWithDeviceProof(key, "")).getCode());
+		assertEquals(io.grpc.Status.Code.PERMISSION_DENIED, assertThrows(IdentityServiceImpl.StatusException.class,
+				() -> table.addDevice("one", device)).toGrpcStatus().getCode());
+		assertEquals(0, principalMap.proto().getPeopleCount());
 	}
 
 	// ------------------------------------------------------------------

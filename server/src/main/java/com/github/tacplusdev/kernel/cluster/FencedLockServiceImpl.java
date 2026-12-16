@@ -39,7 +39,7 @@ public class FencedLockServiceImpl implements FencedLock.FencedLockHandler {
 	@Override
 	public Kernel.FencedLockAcquireResponse acquire(Caller caller, Kernel.FencedLockAcquireRequest request)
 			throws ProtoException {
-		final String holderId = verifiedHolderId(caller);
+		final String holderId = verifiedHolderId(caller, request.getKey());
 		try {
 			return lock.acquire(holderId, request);
 		} catch (IOException e) {
@@ -51,7 +51,7 @@ public class FencedLockServiceImpl implements FencedLock.FencedLockHandler {
 	@Override
 	public Kernel.FencedLockReleaseResponse release(Caller caller, Kernel.FencedLockReleaseRequest request)
 			throws ProtoException {
-		final String holderId = verifiedHolderId(caller);
+		final String holderId = verifiedHolderId(caller, request.getKey());
 		try {
 			return lock.release(holderId, request);
 		} catch (IOException e) {
@@ -66,13 +66,16 @@ public class FencedLockServiceImpl implements FencedLock.FencedLockHandler {
 	 * verified caller is refused rather than recorded under an empty holder that
 	 * a second caller would match.
 	 */
-	private static String verifiedHolderId(Caller caller) throws ProtoException {
+	private static String verifiedHolderId(Caller caller, String key) throws ProtoException {
 		if (caller == null) {
 			throw ProtoException.newErrUnauthorized(null, "no verified caller");
 		}
 		final String subject = caller.getSubject();
 		if (subject.isEmpty()) {
 			throw ProtoException.newErrUnauthorized(null, "verified caller carries no subject");
+		}
+		if (key.startsWith(RatisFirstLoginFence.PREFIX)) {
+			throw new ProtoException(ProtoException.INVALID_ARGUMENT, "reserved first-login lock namespace");
 		}
 		return subject;
 	}

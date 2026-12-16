@@ -99,6 +99,12 @@ public final class RatisFencedLock implements AutoCloseable {
 	 */
 	public static RatisFencedLock start(RaftPeerId selfId, RaftGroup group, File storageDir,
 			MemberPort memberPort, InetSocketAddress listenAddress) throws IOException {
+		return start(selfId, group, storageDir, memberPort, listenAddress, 0);
+	}
+
+	/** A converted single writer must recover at least its last durable first sign-in grant. */
+	public static RatisFencedLock start(RaftPeerId selfId, RaftGroup group, File storageDir,
+			MemberPort memberPort, InetSocketAddress listenAddress, long firstLoginFence) throws IOException {
 		final RaftPeer self = group.getPeer(selfId);
 		if (self == null) {
 			memberPort.close();
@@ -134,6 +140,11 @@ public final class RatisFencedLock implements AutoCloseable {
 				.build();
 		try {
 			server.start();
+			// The log is initialized by start. Check before creating a client or accepting work.
+			if (firstLoginFence > 0 && server.getDivision(group.getGroupId()).getRaftLog()
+					.getLastCommittedIndex() < firstLoginFence) {
+				throw new IOException("FencedLock log is behind the first sign-in fence");
+			}
 		} catch (IOException | RuntimeException e) {
 			closeQuietly(server);
 			memberPort.close();
@@ -186,7 +197,7 @@ public final class RatisFencedLock implements AutoCloseable {
 	}
 
 	/** hasExistingLog reports whether this peer has already formatted storage for the group. */
-	private static boolean hasExistingLog(File storageDir, RaftGroupId groupId) {
+	public static boolean hasExistingLog(File storageDir, RaftGroupId groupId) {
 		return new File(storageDir, groupId.getUuid().toString()).isDirectory();
 	}
 

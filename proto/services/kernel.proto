@@ -9,6 +9,7 @@ syntax = "proto3";
 package kernel;
 
 import "sys/spec.proto";
+import "sys/flock.proto";
 import "sys/host.proto";
 import "sys/logger.proto";
 import "sys/key.proto";
@@ -1308,8 +1309,8 @@ service FencedLock {
 
 // FencedLockAcquireRequest names the lock and who is taking it.
 message FencedLockAcquireRequest {
-  // key is the lock's name. Opaque to kernel; callers partition the namespace
-  // themselves (e.g. "<caller spiffe>/<app>/<user>").
+  // The kernel/first-login/ prefix is reserved for internal XID creation.
+  // Callers partition all other keys (e.g. "<caller spiffe>/<app>/<user>").
   string key = 1 [(spec.assert_required) = true, (spec.assert_max_size) = 512];
   // holder_id identifies the acquiring party well enough to distinguish it
   // from any other contender and to make a retried Acquire idempotent. Caller
@@ -1328,6 +1329,7 @@ message FencedLockAcquireResponse {
 
 // FencedLockReleaseRequest drops a held lock.
 message FencedLockReleaseRequest {
+  // The same kernel/first-login/ reservation applies as on acquire.
   string key = 1 [(spec.assert_required) = true, (spec.assert_max_size) = 512];
   // fencing_token must be the token the current holder was granted.
   int64 fencing_token = 2 [(spec.assert_gt) = 0];
@@ -2171,6 +2173,85 @@ message PrincipalState {
   ];
 }
 
+// ============================================================================
+// People State (the identity graph: XIDs, personal links, tenant mappings)
+// ============================================================================
+
+// XidLink is one provider identity bound to a person (PersonEntry.links): the
+// fleet-scoped form of IdentityLink. (idp_id, provider_subject) is its
+// identity, and no two live people share one ((spec.unique) on the set).
+message XidLink {
+  string idp_id = 1 [(spec.identity) = true, (spec.assert_required) = true, (spec.assert_max_size) = 128];
+  string provider_subject = 2 [(spec.identity) = true, (spec.assert_required) = true, (spec.assert_max_size) = 128];
+  int64 created_at_ms = 3 [(spec.merge) = MERGE_RULE_MIN, (spec.assert_ge) = 0];
+}
+
+// XidMembership is one person's membership of one tenant (PersonEntry.memberships):
+// the company tenants' mappings, the fleet-scoped form of PersonMembership.
+// A revocation is a mark that only ever grows, so no copy revives one.
+message XidMembership {
+  // tenant_namespace is the canonical /tenants/<name> form, never a bare name.
+  string tenant_namespace = 1 [(spec.identity) = true, (spec.assert_required) = true, (spec.assert_max_size) = 512];
+  int64 created_at_ms = 2 [(spec.merge) = MERGE_RULE_MIN, (spec.assert_ge) = 0];
+  int64 revoked_at_ms = 3 [(spec.merge) = MERGE_RULE_MAX, (spec.assert_ge) = 0];
+}
+
+// XidDevice is one of a person's device credentials (PersonEntry.devices): the
+// fleet-scoped form of PersonalCredential. A set element holds scalars only,
+// so the public key is the jwk.Jwk's encoding.
+message XidDevice {
+  string credential_id = 1 [(spec.identity) = true, (spec.assert_required) = true, (spec.assert_max_size) = 128];
+  // public_key is the encoded jwk.Jwk of PersonalCredential.public_key.
+  bytes public_key = 2 [(spec.merge) = MERGE_RULE_LAST_WRITE, (spec.assert_required) = true];
+  string label = 3 [(spec.merge) = MERGE_RULE_LAST_WRITE, (spec.assert_max_size) = 128];
+  bool platform_synced = 4 [(spec.merge) = MERGE_RULE_LAST_WRITE];
+  int64 created_at_ms = 5 [(spec.merge) = MERGE_RULE_MIN, (spec.assert_ge) = 0];
+  int64 revoked_at_ms = 6 [(spec.merge) = MERGE_RULE_MAX, (spec.assert_ge) = 0];
+}
+
+// PersonEntry is one human, keyed by XID: the people table's entry. Every
+// field merges by the rule it names, so copies that took writes on their own
+// converge (sys/flock.proto). Change its fields through the generated
+// FlockHelpers writers so the operation history agrees with the live fields.
+//
+// Account deletion and XID ageing are the deletion mark (USER, EXPIRED);
+// Link's tombstone is the MERGED mark flockMergeEntriesPersonEntry makes,
+// whose redirect only ever points to the older person.
+message PersonEntry {
+  // xid is minted by kernel: random, immutable, never reused, the leaf of the
+  // person's SPIFFE id spiffe://<td>/users/<xid>.
+  string xid = 1 [
+    (spec.store_key) = true, (spec.indexed) = true,
+    (spec.assert_required) = true, (spec.assert_min_size) = 1, (spec.assert_max_size) = 128];
+  flock.Hlc created = 2 [(spec.merge) = MERGE_RULE_IMMUTABLE];
+  flock.Hlc written = 3 [(spec.store_epoch) = true];
+  flock.DeletionMark deleted = 4 [(spec.deleted_flag) = true];
+  int64 created_at_ms = 5 [(spec.merge) = MERGE_RULE_MIN, (spec.assert_ge) = 0];
+  int64 disabled_at_ms = 6 [(spec.merge) = MERGE_RULE_MAX, (spec.assert_ge) = 0];
+  repeated XidLink links = 7 [
+    (spec.merge) = MERGE_RULE_SET_REMOVE_WINS, (spec.unique) = true, (spec.assert_max_size) = 64];
+  repeated XidMembership memberships = 8 [
+    (spec.merge) = MERGE_RULE_SET_REMOVE_WINS, (spec.assert_max_size) = 64];
+  // generation is bumped by sign-out-everywhere; it only ever grows.
+  int64 generation = 9 [(spec.merge) = MERGE_RULE_MAX, (spec.assert_ge) = 0];
+  repeated XidDevice devices = 10 [
+    (spec.merge) = MERGE_RULE_SET_REMOVE_WINS, (spec.unique) = true, (spec.assert_max_size) = 16];
+  int64 last_signed_in_at_ms = 11 [(spec.merge) = MERGE_RULE_MAX, (spec.assert_ge) = 0];
+}
+
+// PeopleState is the people table (kernel#2; roadmap
+// items/flock-design-2026-10-28.md, "Decided: the identity graph stays in
+// kernel"). The collection name entries keeps its generated API distinct
+// from PrincipalState.people while the latter remains authoritative.
+message PeopleState {
+  option (spec.service_state) = {label: ["kernel", "flock"], identity_snapshot: true};
+
+  repeated PersonEntry entries = 1 [
+    (spec.persistence) = true,
+    (spec.assert_max_size) = 65536
+  ];
+}
+
 // PersonalIdentity is a user's own view of their approvals. It exists because
 // kernel state RPCs are service-only (checkAccess denies user tokens on every
 // policed graph), so a person cannot read or write their own registry rows
@@ -2907,6 +2988,18 @@ message KernelDiskState {
   // sign-in finds no person, and fails closed to re-binding.
   repeated CompanyMapping company_mappings = 16 [(spec.assert_max_size) = 65536];
   repeated PairwiseIdRow pairwise_ids = 17 [(spec.assert_max_size) = 65536];
+
+  // Earlier kernel snapshot prototypes were reported to use these numbers.
+  // https://github.com/tacplus-dev/kernel/issues/2#issuecomment-7590102378
+  // https://github.com/tacplus-dev/kernel/issues/2#issuecomment-7609966484
+  reserved 18, 19;
+
+  // Converted identity graph. Presence distinguishes the empty converted
+  // table from a legacy snapshot. Never store people or identity_links with it.
+  PeopleState people_state = 20;
+  // Highest local Ratis grant honored for personal first sign-in. This belongs
+  // to the cluster's disk snapshot and never participates in fleet merges.
+  int64 first_login_fence = 21 [(spec.assert_ge) = 0];
 }
 
 // ============================================================================

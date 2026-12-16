@@ -493,6 +493,42 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			@Nullable KubernetesTokenVerifier kubernetesTokenVerifier,
 			@Nullable String kubernetesTokenAudience,
 			@Nullable WebauthnProof.RelyingParty webauthnRelyingParty) {
+		this(defaultTokenExpirySeconds, accessTokenLifetimeSeconds, refreshTokenLifetimeSeconds, maxTokenLifetimeSeconds,
+				offlineTokenLifetimeSeconds, keyRotator, verifyingKeysReader, delegatesReader,
+				grantsReader, grantsWriter, serviceEntitlements, signingCa,
+				serviceCaReader, serviceCaWriter, trustDomainReader, tokenIssuer,
+				opaEvalClient, proxyPolicyOpaClient, configMap, workloadMap,
+				principalMap, writeIdentitySnapshot, kubernetesTokenVerifier, kubernetesTokenAudience,
+				webauthnRelyingParty, null);
+	}
+
+	IdentityServiceImpl(
+			long defaultTokenExpirySeconds,
+			long accessTokenLifetimeSeconds,
+			long refreshTokenLifetimeSeconds,
+			long maxTokenLifetimeSeconds,
+			long offlineTokenLifetimeSeconds,
+			KeyRotator keyRotator,
+			Supplier<List<JwkOuterClass.Jwk>> verifyingKeysReader,
+			Supplier<List<Kernel.Delegate>> delegatesReader,
+			Supplier<List<Kernel.Grant>> grantsReader,
+			@Nullable java.util.function.Consumer<Kernel.Grant> grantsWriter,
+			Map<String, List<String>> serviceEntitlements,
+			ImmutableCertChain signingCa,
+			Function<String, X509.X509CertChain> serviceCaReader,
+			BiConsumer<String, X509.X509CertChain> serviceCaWriter,
+			Supplier<String> trustDomainReader,
+			String tokenIssuer,
+			@Nullable OpaEvalGrpcClient opaEvalClient,
+			@Nullable com.github.tacplusdev.kernel.model.s2sm.internal.grpc.clients.vservices.proxypolicy.OpaEvalGrpcClient proxyPolicyOpaClient,
+			ConfigMap configMap,
+			WorkloadMap workloadMap,
+			PrincipalMap principalMap,
+			SnapshotWriter writeIdentitySnapshot,
+			@Nullable KubernetesTokenVerifier kubernetesTokenVerifier,
+			@Nullable String kubernetesTokenAudience,
+			@Nullable WebauthnProof.RelyingParty webauthnRelyingParty,
+			@Nullable IdentityGraph graph) {
 		this.defaultTokenExpirySeconds = defaultTokenExpirySeconds > 0 ? defaultTokenExpirySeconds : 3600;
 		this.accessTokenLifetimeSeconds = accessTokenLifetimeSeconds > 0 ? accessTokenLifetimeSeconds : DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS;
 		this.refreshTokenLifetimeSeconds = refreshTokenLifetimeSeconds > 0 ? refreshTokenLifetimeSeconds : DEFAULT_REFRESH_TOKEN_LIFETIME_SECONDS;
@@ -517,7 +553,15 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		this.principalMap = java.util.Objects.requireNonNull(principalMap,
 				"principalMap is required — the personal-principal registry backs device login");
 		this.writeIdentitySnapshot = writeIdentitySnapshot != null ? writeIdentitySnapshot : () -> { };
-		this.identityGraph = new KernelIdentityGraph(this.principalMap, this.writeIdentitySnapshot,
+		if (graph != null) {
+			var legacy = this.principalMap.proto();
+			boolean retained = graph instanceof PeopleIdentityGraph converted && converted.restoredCompanies(this.principalMap);
+			if (legacy.getPeopleCount() != 0 || legacy.getIdentityLinksCount() != 0
+					|| (!retained && (legacy.getCompanyMappingsCount() != 0 || legacy.getPairwiseIdsCount() != 0))) {
+				throw new IllegalArgumentException("legacy identity collections must be empty");
+			}
+		}
+		this.identityGraph = graph != null ? graph : new KernelIdentityGraph(this.principalMap, this.writeIdentitySnapshot,
 				() -> peopleSignupsPaused.getAsBoolean());
 		// Default to the fail-closed UNIMPLEMENTED verifier so an un-wired kernel
 		// never silently accepts a kubernetes_token.
@@ -544,6 +588,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	/** Wires the sign-ups kill switch; see {@link IdentityGraph#resolveOrCreate}. */
 	void setPeopleSignupsPaused(java.util.function.BooleanSupplier peopleSignupsPaused) {
 		this.peopleSignupsPaused = peopleSignupsPaused;
+		if (identityGraph instanceof PeopleIdentityGraph converted) converted.setSignupsPaused(peopleSignupsPaused);
 	}
 
 	/**
@@ -564,6 +609,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			throws ProtoException {
 		try {
 			return doTokenMint(request);
+		} catch (PeopleIdentityGraph.ReadFailure e) {
+			throw e;
 		} catch (StatusException e) {
 			throw new ProtoException(e.toGrpcStatus().getCode().value(), e.getMessage());
 		} catch (Exception e) {
@@ -627,6 +674,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 				throw new StatusException(Status.INVALID_ARGUMENT,
 						"exactly one credential proof must be set (input_token, cloud_proof, or kubernetes_token)");
 			}
+		} catch (PeopleIdentityGraph.ReadFailure e) {
+			throw e;
 		} catch (StatusException e) {
 			throw new ProtoException(e.toGrpcStatus().getCode().value(), e.getMessage());
 		} catch (Exception e) {
@@ -925,6 +974,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			Tokenrequest.MintUserTokenRequest request) throws ProtoException {
 		try {
 			return doMintUserToken(request);
+		} catch (PeopleIdentityGraph.ReadFailure e) {
+			throw e;
 		} catch (StatusException e) {
 			throw new ProtoException(e.toGrpcStatus().getCode().value(), e.getMessage());
 		} catch (Exception e) {
@@ -1315,6 +1366,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			Kernel.MintBoundSignInRequest request) throws ProtoException {
 		try {
 			return doMintBoundSignIn(request);
+		} catch (PeopleIdentityGraph.ReadFailure e) {
+			throw e;
 		} catch (StatusException e) {
 			throw new ProtoException(e.toGrpcStatus().getCode().value(), e.getMessage());
 		} catch (Exception e) {
@@ -2047,6 +2100,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			Kernel.MergeCredentialsRequest request) throws ProtoException {
 		try {
 			return doMergeCredentials(caller, request);
+		} catch (PeopleIdentityGraph.ReadFailure e) {
+			throw e;
 		} catch (StatusException e) {
 			throw new ProtoException(e.toGrpcStatus().getCode().value(), e.getMessage());
 		} catch (Exception e) {
@@ -2177,6 +2232,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			Kernel.BrokerPersonalLinkRequest request) throws ProtoException {
 		try {
 			return doBrokerPersonalLink(caller, request);
+		} catch (PeopleIdentityGraph.ReadFailure e) {
+			throw e;
 		} catch (StatusException e) {
 			throw new ProtoException(e.toGrpcStatus().getCode().value(), e.getMessage());
 		} catch (Exception e) {
@@ -2283,6 +2340,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			Kernel.MergePeopleRequest request) throws ProtoException {
 		try {
 			return doMergePeople(caller, request);
+		} catch (PeopleIdentityGraph.ReadFailure e) {
+			throw e;
 		} catch (StatusException e) {
 			throw new ProtoException(e.toGrpcStatus().getCode().value(), e.getMessage());
 		} catch (Exception e) {
@@ -2322,7 +2381,9 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 					.setCredential(resignCredential(a, personA.getGeneration(), proofs).getProto())
 					.build();
 		}
-		boolean aSurvives = personA.getCreatedAtMs() <= personB.getCreatedAtMs();
+		boolean aSurvives = identityGraph instanceof PeopleIdentityGraph converted
+				? converted.firstSurvives(personA.getXid(), personB.getXid())
+				: personA.getCreatedAtMs() <= personB.getCreatedAtMs();
 		TokenWrapper survivorCredential = aSurvives ? a : b;
 		TokenWrapper loserCredential = aSurvives ? b : a;
 
@@ -2462,6 +2523,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			Kernel.RevokeCredentialProofRequest request) throws ProtoException {
 		try {
 			return doRevokeCredentialProof(caller, request);
+		} catch (PeopleIdentityGraph.ReadFailure e) {
+			throw e;
 		} catch (StatusException e) {
 			throw new ProtoException(e.toGrpcStatus().getCode().value(), e.getMessage());
 		} catch (Exception e) {
@@ -2559,6 +2622,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			Kernel.CreateTenantUserLinkRequest request) throws ProtoException {
 		try {
 			return doCreateTenantUserLink(request);
+		} catch (PeopleIdentityGraph.ReadFailure e) {
+			throw e;
 		} catch (StatusException e) {
 			throw new ProtoException(e.toGrpcStatus().getCode().value(), e.getMessage());
 		} catch (Exception e) {
@@ -2812,6 +2877,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			Kernel.BrokerPendingApprovalRequest request) throws ProtoException {
 		try {
 			return doBrokerPendingApproval(request);
+		} catch (PeopleIdentityGraph.ReadFailure e) {
+			throw e;
 		} catch (StatusException e) {
 			throw new ProtoException(e.toGrpcStatus().getCode().value(), e.getMessage());
 		} catch (Exception e) {

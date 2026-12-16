@@ -8,6 +8,8 @@ import com.github.tacplusdev.kernel.model.types.common.credentials.Credentials;
 import com.github.tacplusdev.kernel.model.types.common.credentials.Helpers;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import javax.annotation.Nullable;
@@ -26,6 +28,8 @@ import javax.annotation.Nullable;
  * it serves every other service, since it runs no generated ServiceManager.
  */
 final class TenantSettings {
+
+	private static final Logger logger = LoggerFactory.getLogger(TenantSettings.class);
 
 	/**
 	 * Kernel's registered {@code tenant_slice_field} (proto/registry.yaml): the
@@ -53,6 +57,17 @@ final class TenantSettings {
 		})), subject);
 		this.receiver.setTrustDomain(trustDomain);
 		this.receiver.setTenantRegistry(registry);
+		// A serving Stratum may not have delivered its initial snapshot yet.
+		this.receiver.watch(this::reportSettings);
+	}
+
+	private synchronized void reportSettings(String tid, int field) {
+		ConfigPushReceiver.Value held = receiver.get(tid, field);
+		if (held == null) {
+			logger.info("Sign-in settings removed tenant={}", tid);
+		} else {
+			logger.info("Sign-in settings applied tenant={} version={}", tid, held.version());
+		}
 	}
 
 	/** The {@code configpush.ConfigPush} service kernel serves. */

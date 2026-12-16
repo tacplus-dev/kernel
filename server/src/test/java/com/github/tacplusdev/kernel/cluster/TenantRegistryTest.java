@@ -270,6 +270,51 @@ class TenantRegistryTest {
 	}
 
 	@Test
+	void oldRegistryDelegatesDoNotFollowARecreatedName() throws Exception {
+		var legacy = entry(TID, "acme", 1);
+		registry.apply(legacy);
+		assertEquals(1, registry.delegates().size());
+		var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { }, ns -> {
+			registry.purgeDeletedTenant(ns);
+			return List.of();
+		});
+		admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(NS).build());
+		admin.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(NS).build());
+		assertTrue(registry.delegates().isEmpty());
+		assertTrue(registry.entries().isEmpty());
+		var restored = new TenantRegistry(configMap, () -> { });
+		restored.restore(List.of(legacy));
+		assertTrue(restored.delegates().isEmpty());
+		assertTrue(restored.entries().isEmpty());
+	}
+
+	@Test
+	void configuredDelegatesStayWithTheIssuedTenantId() {
+		var platform = Kernel.Delegate.newBuilder().setName("operator").build();
+		var local = Kernel.Delegate.newBuilder().setTenantNamespace(NS).setName("stratum").build();
+		var seed = Kernel.BootstrapTenant.newBuilder().setName("acme").setTid(TID).build();
+		var cfg = Kernel.Config.newBuilder().addTenants(seed).addDelegates(platform).addDelegates(local).build();
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, cfg.getTenantsList());
+		registry.bindConfiguredDelegates(cfg);
+		assertEquals(List.of(platform, local), registry.trustedDelegates());
+
+		var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { }, ns -> {
+			registry.purgeDeletedTenant(ns);
+			return List.of();
+		});
+		admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(NS).build());
+		var next = admin.createTenant(TestTenants.provisioner(),
+				Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(NS).build());
+		assertEquals(List.of(platform), registry.trustedDelegates());
+		registry.bindConfiguredDelegates(cfg);
+		assertEquals(List.of(platform), registry.trustedDelegates(), "old seed after restart");
+		registry.bindConfiguredDelegates(cfg.toBuilder().clearTenants().build());
+		assertEquals(List.of(platform), registry.trustedDelegates(), "name-only delegate after reuse");
+		registry.bindConfiguredDelegates(cfg.toBuilder().setTenants(0, seed.toBuilder().setTid(next.getTid())).build());
+		assertEquals(List.of(platform, local), registry.trustedDelegates());
+	}
+
+	@Test
 	void restoredEntriesServeAtOnce() throws Exception {
 		TenantAdminServiceImpl.seedBootstrapTenants(configMap,
 				List.of(Kernel.BootstrapTenant.newBuilder().setName("acme").setTid(TID).build()));
@@ -302,17 +347,16 @@ class TenantRegistryTest {
 	// ---- TenantAdmin ---------------------------------------------------------
 
 	@Test
-	void createTenantRefusesATopLevelTenant() throws Exception {
+	void createTenantMakesAnIndependentTenantWithoutDerivingTrust() {
 		TenantAdminServiceImpl admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { });
-
-		ProtoException e = assertThrows(ProtoException.class, () -> admin.createTenant(CALLER,
-				Kernel.CreateTenantRequest.newBuilder().setTenantNamespace("/tenants/globex").build()));
-		assertEquals(ProtoException.FAILED_PRECONDITION, e.getCode());
-		assertTrue(configMap.getTenants("/tenants/globex").getName().isEmpty());
-
+		Kernel.Tenant created = admin.createTenant(TestTenants.provisioner(),
+				Kernel.CreateTenantRequest.newBuilder().setTenantNamespace("/tenants/globex").build());
+		assertEquals("globex", created.getName());
+		assertTrue(registry.entries().isEmpty());
+		assertTrue(registry.withDelegatesOf(List.of()).isEmpty());
 		registry.apply(entry(TID, "acme", 1));
-		Kernel.Tenant sub = admin.createTenant(CALLER,
-				Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(NS + "/sub").build());
-		assertEquals("sub", sub.getName(), "a registered tenant's sub-tenants are TenantAdmin's");
+		ProtoException e = assertThrows(ProtoException.class, () -> admin.createTenant(TestTenants.provisioner(),
+				Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(NS + "/sub").build()));
+		assertEquals(ProtoException.INVALID_ARGUMENT, e.getCode());
 	}
 }

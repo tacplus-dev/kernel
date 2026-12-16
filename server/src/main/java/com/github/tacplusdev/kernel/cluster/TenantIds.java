@@ -351,7 +351,7 @@ final class TenantIds {
 	 */
 	static void backfill(ConfigMap configMap) throws ProtoException {
 		Kernel.ConfigState state = configMap.proto();
-		for (String namespace : ClusterServer.tenantNamespaces(
+		for (String namespace : ClusterServer.tenantNamespaces(state.getTenantIdsList(),
 				state.getTenantConfigsList(), state.getProjectConfigsList())) {
 			Kernel.Tenant tenant = configMap.getTenants(namespace);
 			if (tenant.getName().isEmpty() || !tenant.getTid().isEmpty()) {
@@ -373,7 +373,7 @@ final class TenantIds {
 	static java.util.List<String> tidShapedTenants(ConfigMap configMap) throws ProtoException {
 		Kernel.ConfigState state = configMap.proto();
 		java.util.List<String> found = new java.util.ArrayList<>();
-		for (String namespace : ClusterServer.tenantNamespaces(
+		for (String namespace : ClusterServer.tenantNamespaces(state.getTenantIdsList(),
 				state.getTenantConfigsList(), state.getProjectConfigsList())) {
 			String name = configMap.getTenants(namespace).getName();
 			if (isWellFormed(name)) {

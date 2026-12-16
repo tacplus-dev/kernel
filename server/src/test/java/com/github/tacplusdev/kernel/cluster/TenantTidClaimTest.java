@@ -422,8 +422,8 @@ class TenantTidClaimTest {
 		assertTid(acmeTid, oldRefresh, ACME_NS);
 
 		admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(ACME_NS).build());
-		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(
-				Kernel.BootstrapTenant.newBuilder().setName("acme").build()));
+		admin.createTenant(TestTenants.provisioner(),
+				Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(ACME_NS).build());
 		String newTid = configMap.getTenants(ACME_NS).getTid();
 		assertNotEquals(acmeTid, newTid);
 

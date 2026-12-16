@@ -8,6 +8,7 @@ import com.github.tacplusdev.kernel.authz.InMemoryManager;
 import com.github.tacplusdev.kernel.model.chassis.jwk.ImmutableJwk;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
 import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
+import com.github.tacplusdev.kernel.model.types.services.kernel.Helpers;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
@@ -17,6 +18,7 @@ import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.protobuf.util.JsonFormat;
 import java.nio.charset.StandardCharsets;
 import java.security.Signature;
 import java.time.Instant;
@@ -248,6 +250,53 @@ class TraceTokenTest {
     }
 
     // ---- Who may request which scope -----------------------------------------
+
+    @Test
+    void explicitlyEmptyTraceRolesDisableIssuanceAndWatchingUntilReconfigured() throws Exception {
+        String before = userToken().getTraceToken();
+        assertEquals("tenant", watch(before, ACME_SKIPPER, ACME).getRole());
+        svc.setTraceRoles(Kernel.TraceRoles.getDefaultInstance());
+        assertEquals(ProtoException.PERMISSION_DENIED,
+                codeOf(() -> svc.mintTraceToken(caller("", ACME), scope(""))));
+        assertEquals(ProtoException.PERMISSION_DENIED, codeOf(() -> userToken()));
+        assertEquals(ProtoException.PERMISSION_DENIED,
+                codeOf(() -> svc.mintTraceToken(caller(CRED_PAIR, ACME), scope(ACME))));
+        assertEquals(ProtoException.PERMISSION_DENIED, codeOf(() -> watch(before, ACME_SKIPPER, ACME)));
+        svc.setTraceRoles(null);
+        assertEquals(ACME, userToken().getScope());
+        assertEquals("tenant", watch(before, ACME_SKIPPER, ACME).getRole());
+    }
+
+    @Test
+    void configuredRolesKeepIssuanceEnabled() throws Exception {
+        for (Kernel.TraceRoles roles : List.of(
+                Kernel.TraceRoles.newBuilder().setRequesterMayWatch(true).build(),
+                Kernel.TraceRoles.newBuilder().addTenantServices("skipper").build(),
+                Kernel.TraceRoles.newBuilder().addPlatformServices("admiral").build())) {
+            svc.setTraceRoles(roles);
+            assertEquals(ACME, userToken().getScope());
+        }
+    }
+
+    @Test
+    void configDefaultsPreserveExplicitlyEmptyTraceRoles() throws Exception {
+        assertFalse(Helpers.configDefaults(Kernel.Config.getDefaultInstance()).hasTraceRoles());
+        Kernel.Config.Builder parsed = Kernel.Config.newBuilder();
+        JsonFormat.parser().merge("{\"trace_roles\":{}}", parsed);
+        Kernel.Config cfg = Helpers.configDefaults(parsed.build()).build();
+        assertTrue(cfg.hasTraceRoles());
+        assertEquals(Kernel.TraceRoles.getDefaultInstance(), cfg.getTraceRoles());
+        String before = userToken().getTraceToken();
+        assertEquals("tenant", watch(before, ACME_SKIPPER, ACME).getRole());
+        ClusterServer.configureTraceRoles(svc, cfg);
+        var denied = assertThrows(ProtoException.class, () -> userToken());
+        assertEquals(ProtoException.PERMISSION_DENIED, denied.getCode());
+        assertEquals("tracing is disabled for this fleet", denied.getMessage());
+        assertEquals(ProtoException.PERMISSION_DENIED, codeOf(() -> watch(before, ACME_SKIPPER, ACME)));
+        ClusterServer.configureTraceRoles(svc, Helpers.configDefaults(Kernel.Config.getDefaultInstance()).build());
+        assertEquals(ACME, userToken().getScope());
+        assertEquals("tenant", watch(before, ACME_SKIPPER, ACME).getRole());
+    }
 
     @Test
     void anyCaller_getsItsOwnTenantsToken() throws Exception {

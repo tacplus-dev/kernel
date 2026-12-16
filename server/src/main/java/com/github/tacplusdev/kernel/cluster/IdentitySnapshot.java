@@ -14,6 +14,8 @@ import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.TenantDirectoryMap;
+
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -133,6 +135,8 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
     private final KeyRotator keyRotator;
     private final Supplier<List<JwkOuterClass.Jwk>> verifyingKeysReader;
     private final Supplier<Kernel.Ca> caReader;
+    private TenantDirectoryMap directory;
+    private long committedWrites;
     private final Supplier<Kernel.ConfigState> configStateReader;
     private final Supplier<List<Kernel.WorkloadRevocation>> revocationsReader;
     private final Supplier<List<Kernel.Grant>> grantsReader;
@@ -417,6 +421,7 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
             throw DiskStoreException.io(e.getMessage(), e);
         }
         DiskStores.saveKernelDiskState(base, NS, state, Snapshot.Opts.defaults());
+        committedWrites++;
         return state;
     }
 
@@ -501,6 +506,45 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
         save(false);
     }
 
+    // Only compared while the same owner holds this monitor across a write.
+    synchronized long committedWrites() {
+        return committedWrites;
+    }
+
+    /** Called after boot restoration. Only a committed snapshot can become ready. */
+    synchronized void startDirectory(TenantDirectoryMap directory) {
+        this.directory = directory;
+        directory.putDirectory(Kernel.TenantDirectorySnapshot.getDefaultInstance());
+        save();
+    }
+
+    private static Kernel.TenantDirectorySnapshot directoryOf(Kernel.KernelDiskState state) {
+        var active = new java.util.TreeMap<String, Kernel.TenantDirectoryEntry>();
+        var ids = new java.util.HashMap<String, String>();
+        for (var id : state.getTenantIdsList()) {
+            if (id.getTombstonedAtMs() == 0) {
+                ids.put(id.getTid(), id.getTenantNamespace());
+            }
+        }
+        for (var tenant : state.getTenantsList()) {
+            String ns = tenant.getName();
+            if (!ns.equals(TenantIds.topTenantOf(ns)) || PeopleTenant.NAMESPACE.equals(ns)
+                    || RestoreTenant.NAMESPACE.equals(ns)) {
+                continue;
+            }
+            String tid = tenant.getTid();
+            if (!TenantIds.isWellFormed(tid) || TenantIds.isReserved(tid) || !ns.equals(ids.get(tid))) {
+                logger.error("Tenant directory unavailable: tenant has no matching live ID");
+                return Kernel.TenantDirectorySnapshot.getDefaultInstance();
+            }
+            if (tenant.getStatus() == Kernel.TenantStatus.TENANT_STATUS_ACTIVE) {
+                active.put(tid, Kernel.TenantDirectoryEntry.newBuilder()
+                        .setName(ns.substring("/tenants/".length())).setTid(tid).setStatus(tenant.getStatus()).build());
+            }
+        }
+        return Kernel.TenantDirectorySnapshot.newBuilder().setReady(true).addAllTenants(active.values()).build();
+    }
+
     /**
      * Builds the current {@code KernelDiskState} from live state and writes it
      * atomically. Synchronized so the KeyRotator hook and TenantAdmin writes do
@@ -582,8 +626,15 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
                 }
                 durableTenantIds = null;
                 DiskStores.saveKernelDiskState(base, NS, state, Snapshot.Opts.defaults());
+                committedWrites++;
             }
             durableTenantIds = state.getTenantIdsList();
+            if (directory != null) {
+                var view = directoryOf(state);
+                if (!view.equals(directory.getDirectory())) {
+                    directory.putDirectory(view);
+                }
+            }
             logger.debug("Wrote kernel identity snapshot to {}", base);
         } catch (RuntimeException e) {
             logger.error("Failed to write kernel identity snapshot to {}: {}", base, e.getMessage(), e);

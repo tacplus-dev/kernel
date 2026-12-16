@@ -69,9 +69,13 @@ class SanitizedConfigCoverageTest {
 	}
 
 	static Fixture plantedConfig() throws Exception {
+		return plantedConfig(0, new int[]{1});
+	}
+
+	private static Fixture plantedConfig(int variant, int[] variants) throws Exception {
 		List<Plant> plants = new ArrayList<>();
 		Kernel.Config.Builder config = Kernel.Config.newBuilder();
-		plantFields(config, "", false, new HashSet<>(), plants);
+		plantFields(config, "", false, new HashSet<>(), plants, variant, variants);
 		config.setClusterName("read-test").setNodeCount(1)
 				.addMembers(HostOuterClass.Host.newBuilder().setHost("127.0.0.1").setPort(5001))
 				.setNetwork(com.github.tacplusdev.kernel.model.types.common.hazelcast.Helpers
@@ -98,8 +102,15 @@ class SanitizedConfigCoverageTest {
 	// Follow each field edge once per path, including one nested level of a recursive
 	// Directory. A map entry's key and tacplus's injected trace_id are identifiers.
 	private static void plantFields(Message.Builder builder, String prefix, boolean service,
-			Set<FieldDescriptor> ancestors, List<Plant> plants) {
+			Set<FieldDescriptor> ancestors, List<Plant> plants, int variant, int[] variants) throws Exception {
 		for (FieldDescriptor field : builder.getDescriptorForType().getFields()) {
+			// One write replaces every other arm of a oneof. Exercise each arm
+			// in a separate fixture so every marker actually exists on the wire.
+			var oneof = field.getContainingOneof();
+			if (oneof != null) {
+				variants[0] = Math.max(variants[0], oneof.getFieldCount());
+				if (field != oneof.getFields().get(variant % oneof.getFieldCount())) continue;
+			}
 			String name = field.getName();
 			if ((name.equals("trace_id") && field.getNumber() == 200)
 					|| (field.getContainingType().getOptions().getMapEntry() && name.equals("key"))) {
@@ -107,10 +118,15 @@ class SanitizedConfigCoverageTest {
 			}
 			String path = prefix + name + (field.isRepeated() ? "[]" : "");
 			if (field.getJavaType() == JavaType.MESSAGE && ancestors.add(field)) {
+				if (service && field.getMessageType().equals(X509.X509CertChain.getDescriptor())) {
+					set(builder, field, chain(path, plants));
+					ancestors.remove(field);
+					continue;
+				}
 				Message.Builder child = builder.newBuilderForField(field);
 				boolean plantAll = service || field.getFullName().equals("kernel.Config.configs")
 						|| (field.isMapField() && SENSITIVE_NAME.matcher(name).find());
-				plantFields(child, path + ".", plantAll, ancestors, plants);
+				plantFields(child, path + ".", plantAll, ancestors, plants, variant, variants);
 				ancestors.remove(field);
 				if (!child.getAllFields().isEmpty()) {
 					set(builder, field, child.build());
@@ -133,7 +149,7 @@ class SanitizedConfigCoverageTest {
 					}
 				} else if (field.getOptions().getExtension(Spec.assertEnumDefined)) {
 					builder.setField(field, field.getEnumType().getValues().get(1));
-				} else if (field.getFullName().equals("opalib.OpaPolicy.created")) {
+				} else if (field.getFullName().equals("opalib.OpaPolicy.created") || field.getFullName().equals("jwk.Jwk.created")) {
 					builder.setField(field, 1_800_000_000L);
 				}
 			}
@@ -151,6 +167,13 @@ class SanitizedConfigCoverageTest {
 	private static String marker(FieldDescriptor field, int index) {
 		String marker = "PLANTED-" + index + "-" + UUID.randomUUID();
 		var options = field.getOptions();
+		// A merged service may have a shorter byte bound than a UUID marker.
+		if (!field.isRepeated() && options.hasExtension(Spec.assertMaxSize)) {
+			int max = options.getExtension(Spec.assertMaxSize);
+			if (max > 0 && max < marker.length()) {
+				marker = marker.substring(marker.length() - max);
+			}
+		}
 		if (options.hasExtension(Spec.assertUrl)) {
 			return "https://example.test/" + marker;
 		}
@@ -171,7 +194,13 @@ class SanitizedConfigCoverageTest {
 
 	@Test
 	void redactsEveryPlantedLeafWithoutChangingTheInput() throws Exception {
-		Fixture fixture = plantedConfig();
+		int[] variants = {1};
+		for (int variant = 0; variant < variants[0]; variant++) {
+			checkRedaction(plantedConfig(variant, variants));
+		}
+	}
+
+	private void checkRedaction(Fixture fixture) throws Exception {
 		Kernel.Config full = fixture.config();
 		byte[] before = full.toByteArray();
 		Kernel.Config copy = Kernel.Config.parseFrom(before);

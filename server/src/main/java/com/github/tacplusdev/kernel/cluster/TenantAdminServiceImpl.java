@@ -6,8 +6,10 @@ package com.github.tacplusdev.kernel.cluster;
 import com.github.tacplusdev.kernel.model.chassis.collection.CollectionRuntime;
 import com.github.tacplusdev.kernel.model.chassis.grpcserver.Authorizer;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
+import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
 import com.github.tacplusdev.kernel.model.grants.Grants;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.TenantAdmin;
+import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.TenantProvisioning;
 import com.github.tacplusdev.kernel.model.types.common.credentials.Credentials;
 import com.github.tacplusdev.kernel.model.types.generated.entitlements.Entitlements;
 import com.github.tacplusdev.kernel.model.types.generated.tenant_config.TenantConfigOuterClass;
@@ -35,9 +37,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * TenantAdminServiceImpl is kernel's single tenant/project control plane
- * (the {@code TenantAdmin} C2S service). It implements the
- * RPCs over the uniform namespace tree (ROOT "/" + tenants + projects).
+ * TenantProvisioning serves approved fleet services. TenantAdmin lets
+ * entitled users administer existing tenants and projects.
  *
  * <p>Tenants/projects live in the kernel {@link ConfigMap} keyed by their full
  * namespace path. Tenants are canonically rooted at {@code /tenants}
@@ -59,7 +60,7 @@ import org.slf4j.LoggerFactory;
  * <p>After every mutating RPC the handler invokes {@code writeIdentitySnapshot}
  * so the kernel writes a fresh identity snapshot (see {@link IdentitySnapshot}).
  */
-public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
+public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, TenantProvisioning.TenantProvisioningHandler {
     private static final Logger logger = LoggerFactory.getLogger(TenantAdminServiceImpl.class);
 
     static final String GRANT_MANAGEMENT = "KERNEL_TENANT_ADMIN_UPDATE_TENANT_GRANTS";
@@ -117,6 +118,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
     private final ConfigMap configMap;
     private final Supplier<String> trustDomainReader;
     private final SnapshotWriter writeIdentitySnapshot;
+    private final IdentitySnapshot lifecycleSnapshot;
     private final DeletedTenantPurge deletedTenantPurge;
     private final DeletionRecord deletionRecord;
 
@@ -152,6 +154,13 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
             SnapshotWriter writeIdentitySnapshot,
             DeletedTenantPurge deletedTenantPurge,
             DeletionRecord deletionRecord) {
+        this(configMap, trustDomainReader, writeIdentitySnapshot, deletedTenantPurge, deletionRecord, null);
+    }
+
+    TenantAdminServiceImpl(
+            ConfigMap configMap, Supplier<String> trustDomainReader, SnapshotWriter writeIdentitySnapshot,
+            DeletedTenantPurge deletedTenantPurge, DeletionRecord deletionRecord, IdentitySnapshot lifecycleSnapshot) {
+        this.lifecycleSnapshot = lifecycleSnapshot;
         this.configMap = configMap;
         this.trustDomainReader = trustDomainReader;
         this.writeIdentitySnapshot = writeIdentitySnapshot != null ? writeIdentitySnapshot : () -> {};
@@ -165,42 +174,49 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
     // ========================================================================
 
     @Override
-    public Kernel.Tenant createTenant(Caller caller, Kernel.CreateTenantRequest request)
+    public synchronized Kernel.Tenant createTenant(Caller caller, Kernel.CreateTenantRequest request)
             throws ProtoException {
+        // The generated allowlist identifies services by name. Provisioning also
+        // requires the system layer of the verified service identity.
+        Spiffe.Layer layer;
+        try {
+            layer = Spiffe.callerLayer(caller == null ? "" : caller.getNamespace(),
+                    caller == null ? "" : caller.getSubject(), true);
+        } catch (IllegalArgumentException e) {
+            throw new ProtoException(ProtoException.PERMISSION_DENIED, "invalid provisioning service identity");
+        }
+        if (layer.kind != Spiffe.LayerKind.SYSTEM) {
+            throw new ProtoException(ProtoException.PERMISSION_DENIED, "tenant provisioning requires a system service");
+        }
         String ns = require(request.getTenantNamespace(), "tenant_namespace");
-        if (!ns.startsWith(TENANTS_PREFIX)) {
+        if (!isImmediateChild(ns, TENANTS_ROOT)) {
             throw new ProtoException(ProtoException.INVALID_ARGUMENT,
-                    "tenant_namespace must be under \"" + TENANTS_PREFIX + "\"");
+                    "tenant_namespace must be /tenants/<name> with one top-level name");
         }
         rejectReserved(ns);
+        String leaf = ns.substring(TENANTS_PREFIX.length());
+        // The operator renders each tenant as a Kubernetes DNS label.
+        if (!leaf.matches("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")) {
+            throw new ProtoException(ProtoException.INVALID_ARGUMENT, "tenant name must be a DNS label");
+        }
+        TenantIds.rejectTidShapedName(leaf);
         if (!configMap.getTenants(ns).getName().isEmpty()) {
             throw new ProtoException(ProtoException.ALREADY_EXISTS, "tenant already exists at " + ns);
         }
-        String leaf = leafOf(ns);
-        if (leaf.isEmpty()) {
-            throw new ProtoException(ProtoException.INVALID_ARGUMENT, "tenant_namespace must have a leaf segment");
-        }
-        TenantIds.rejectTidShapedName(leaf);
-        // A top-level tenant exists because the operator approved it: the
-        // tenant registry is the only source of those (kernel#69).
-        if (ns.indexOf('/', TENANTS_PREFIX.length()) < 0) {
-            throw new ProtoException(ProtoException.FAILED_PRECONDITION,
-                    "a top-level tenant (" + ns + ") comes from the tenant registry, not CreateTenant;"
-                            + " CreateTenant creates sub-tenants");
-        }
-
-        // Validate the new tenant's ceiling against the parent's ceiling. The
-        // parent is the namespace one level up and must already exist (only
-        // TENANTS_ROOT, and a top-level tenant with no ceiling, are unbounded).
         Kernel.Constraints constraints = request.hasConstraints()
                 ? request.getConstraints() : Kernel.Constraints.getDefaultInstance();
-        Entitlements.TokenEntitlements parentCeiling = parentCeiling(ns);
-        if (parentCeiling != null
-                && !entitlementsSubsetOf(constraints.getEntitlementsCeiling(), parentCeiling)) {
-            throw new ProtoException(ProtoException.INVALID_ARGUMENT,
-                    "constraints.entitlements_ceiling exceeds the parent tenant's ceiling");
-        }
 
+        // Key rotation and every other snapshot save share this monitor.
+        // A failed create must be undone before any unrelated save can capture it.
+        synchronized (lifecycleSnapshot == null ? this : lifecycleSnapshot) {
+            return createAndSave(ns, leaf, constraints);
+        }
+    }
+
+    private Kernel.Tenant createAndSave(String ns, String leaf, Kernel.Constraints constraints) {
+        long before = lifecycleSnapshot == null ? 0 : lifecycleSnapshot.committedWrites();
+        String project = ns + "/default";
+        var prior = configMap.getProjectConfigs(project);
         Timestamp now = nowTs();
         Kernel.Tenant tenant = Kernel.Tenant.newBuilder()
                 .setName(leaf)
@@ -210,20 +226,30 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
                 .setCreatedAt(now)
                 .setUpdatedAt(now)
                 .build();
-        configMap.putTenants(ns, tenant);
-
-        // Auto-create an empty "/{tenant}/default" project (existence only). No
-        // config or key material is produced — bootstrap cred_pairs via
-        // SetTenantConfig.
-        putEmptyProject(ns + "/default");
-
-        writeIdentitySnapshot.save();
+        try {
+            configMap.putTenants(ns, tenant);
+            putEmptyProject(project);
+            writeIdentitySnapshot.save();
+        } catch (RuntimeException failure) {
+            // The volume itself may be unreadable. Distinguish failed writes from
+            // failed directory publication without needing another disk read.
+            if (lifecycleSnapshot == null || lifecycleSnapshot.committedWrites() == before) {
+                configMap.deleteTenants(ns);
+                if (prior.getProjectNamespace().isEmpty()) {
+                    configMap.deleteProjectConfigs(project);
+                } else {
+                    configMap.putProjectConfigs(project, prior);
+                }
+                TenantIds.tombstone(configMap, tenant.getTid());
+            }
+            throw failure;
+        }
         logger.info("CreateTenant ns={} leaf={} tid={}", ns, leaf, tenant.getTid());
         return tenant;
     }
 
     @Override
-    public Kernel.DeleteTenantResponse deleteTenant(Caller caller, Kernel.DeleteTenantRequest request)
+    public synchronized Kernel.DeleteTenantResponse deleteTenant(Caller caller, Kernel.DeleteTenantRequest request)
             throws ProtoException {
         String ns = require(request.getTenantNamespace(), "tenant_namespace");
         rejectReserved(ns);
@@ -276,34 +302,12 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
             throws ProtoException {
         String parentNs = require(request.getParentNamespace(), "parent_namespace");
         Kernel.ConfigState state = configMap.proto();
-        // tenants are keyed by full namespace path, but proto() loses the map
-        // keys. Recover candidate immediate-child tenant namespaces from the
-        // keyed sibling collections: tenant_configs (configured tenants) and
-        // project_configs (every tenant has an auto-created "/{tenant}/default"
-        // project at creation, so a brand-new tenant with no config yet is still
-        // discoverable). Verify each candidate against the tenants map.
-        java.util.Set<String> candidates = new java.util.LinkedHashSet<>();
-        for (Kernel.TenantConfigEntry e : state.getTenantConfigsList()) {
-            String key = e.getTenantName();
-            if (isImmediateChild(key, parentNs)) {
-                candidates.add(key);
-            }
-        }
-        String prefix = parentNs.endsWith("/") ? parentNs : parentNs + "/";
-        for (Kernel.ProjectConfigEntry e : state.getProjectConfigsList()) {
-            String pk = e.getProjectNamespace();
-            if (pk.startsWith(prefix)) {
-                String rest = pk.substring(prefix.length());
-                int slash = rest.indexOf('/');
-                // A project key is "/parent/<tenant>/<project>"; its first
-                // segment under parentNs is an immediate child tenant.
-                if (slash > 0) {
-                    candidates.add(prefix + rest.substring(0, slash));
-                }
-            }
-        }
         List<Kernel.Tenant> tenants = new ArrayList<>();
-        for (String key : candidates) {
+        for (String key : ClusterServer.tenantNamespaces(state.getTenantIdsList(),
+                state.getTenantConfigsList(), state.getProjectConfigsList())) {
+            if (!isImmediateChild(key, parentNs)) {
+                continue;
+            }
             Kernel.Tenant t = configMap.getTenants(key);
             if (!t.getName().isEmpty()) {
                 tenants.add(t);
@@ -751,50 +755,9 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
                 .build());
     }
 
-    /** Leaf segment of a full namespace path ("/acme/sub" -> "sub"). */
-    private static String leafOf(String ns) {
-        int slash = ns.lastIndexOf('/');
-        return slash < 0 ? ns : ns.substring(slash + 1);
-    }
-
     /**
-     * Returns the parent tenant's entitlements ceiling, or {@code null} when the
-     * parent is {@link #TENANTS_ROOT}, or a top-level tenant with no ceiling of
-     * its own ({@link #ceilingOf}): unbounded, no validation needed.
-     *
-     * <p>Every other parent MUST already hold a tenant record: a tenant is only
-     * ever created one level below an existing tenant, so a namespace whose
-     * immediate parent segment does not exist is rejected rather than treated as
-     * unbounded. Treating it as unbounded let a tenant admin skip a level
-     * ({@code /tenants/acme/ghost/evil} with no {@code /tenants/acme/ghost}) and
-     * escape its own ceiling entirely.
-     *
-     * <p>Because every existing tenant was itself validated against its parent
-     * at creation, the immediate parent's ceiling is already a subset of every
-     * ceiling above it — so it IS the tightest ceiling on the ancestor chain and
-     * no walk is needed.
-     */
-    private Entitlements.TokenEntitlements parentCeiling(String ns) throws ProtoException {
-        String parentNs = ns.substring(0, ns.lastIndexOf('/'));
-        if (TENANTS_ROOT.equals(parentNs)) {
-            // Parent is the tenants root — a top-level tenant, unbounded ceiling.
-            return null;
-        }
-        Kernel.Tenant parent = configMap.getTenants(parentNs);
-        if (parent.getName().isEmpty()) {
-            throw new ProtoException(ProtoException.NOT_FOUND,
-                    "no parent tenant at " + parentNs);
-        }
-        return ceilingOf(parentNs, parent);
-    }
-
-    /**
-     * The ceiling bounding tenant {@code ns}, or null when it is unbounded. A
-     * top-level tenant comes from the tenant registry or the boot seed, which
-     * write no ceiling, and no RPC sets one (kernel#81): unset, its ceiling is
-     * the tenants root's, unbounded (decisions/2026-09-21-people-tenant-bootstrap.md
-     * §3). A sub-tenant's ceiling is the one CreateTenant gave it, bounded by its
-     * parent's, and unset there means nothing granted.
+     * A top-level tenant inherits the root's unbounded ceiling when none was
+     * specified. An existing legacy descendant without a ceiling has no grants.
      */
     private static Entitlements.TokenEntitlements ceilingOf(String ns, Kernel.Tenant tenant) {
         Kernel.Constraints constraints = tenant.getConstraints();
@@ -1210,6 +1173,11 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler {
                 if (PeopleTenant.NAMESPACE.equals(ns)) {
                     requirePeopleSliceOnly(configMap, t);
                 } else {
+                    // A stale name-only bootstrap entry cannot recreate a deleted tenant.
+                    if (t.getTid().isEmpty() && TenantIds.deletedTenantOf(configMap, ns) != null) {
+                        throw new ProtoException(ProtoException.FAILED_PRECONDITION,
+                                "recreating a deleted bootstrap tenant requires a new tid");
+                    }
                     seedBootstrapTenant(configMap, ns, t);
                 }
                 seedStratumSlice(configMap, ns, Stratum.StratumTenantConfig.newBuilder()

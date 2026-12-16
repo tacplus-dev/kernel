@@ -21,10 +21,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * The tenant registry as kernel holds it (kernel#69): the top-level tenants the
- * operator approved, one {@link Kernel.TenantRegistryEntry} per tid, read from
- * the system tenant's Stratum ({@link TenantRegistryWatch}) and kept in the
- * disk snapshot ({@code KernelDiskState.tenant_registry}).
+ * Legacy trust entries kept in the disk snapshot. Tenant existence comes
+ * from kernel's tenant records. No external registry is followed at startup.
  *
  * <p>Applying an entry makes its tenant exist, {@code /tenants/<name>} under the
  * entry's tid, taken as given, exactly as the boot seed of
@@ -53,6 +51,7 @@ final class TenantRegistry {
 	private final Map<String, Kernel.TenantRegistryEntry> entries = new TreeMap<>();
 	/** The delegates the held entries derive, rebuilt on every change. */
 	private volatile List<Kernel.Delegate> delegates = List.of();
+	private volatile List<Kernel.Delegate> configured = List.of();
 
 	/**
 	 * @param configMap     kernel ConfigState accessor, where the tenants live
@@ -65,16 +64,68 @@ final class TenantRegistry {
 
 	/**
 	 * Takes the entries of the disk snapshot as held, without applying them: their
-	 * tenants are in the same snapshot. Kernel serves them at once, before its
-	 * Watch of the registry connects.
+	 * tenants are in the same snapshot. A deleted or superseded identity
+	 * cannot delegate to a later tenant sharing its name.
 	 */
 	synchronized void restore(Collection<Kernel.TenantRegistryEntry> restored) {
 		for (Kernel.TenantRegistryEntry entry : restored) {
+			String current = configMap.getTenants(TENANTS_PREFIX + entry.getName()).getTid();
+			if (configMap.getTenantIds(entry.getTid()).getTombstonedAtMs() != 0
+					|| (!current.isEmpty() && !current.equals(entry.getTid()))) {
+				continue;
+			}
 			entries.put(entry.getTid(), entry);
 		}
 		rebuild();
 		if (!restored.isEmpty()) {
 			logger.info("Restored {} tenant registry entries from the disk snapshot", restored.size());
+		}
+	}
+
+	/** Bind rendered workload trust only to the incarnation for which it was issued. */
+	synchronized void bindConfiguredDelegates(Kernel.Config config) {
+		Map<String, String> expected = new TreeMap<>();
+		for (var seed : config.getTenantsList()) {
+			expected.put(TENANTS_PREFIX + seed.getName(), seed.getTid());
+		}
+		// A legacy name-only configuration is ambiguous after reuse.
+		Set<String> retiredNames = new java.util.HashSet<>();
+		for (var row : configMap.proto().getTenantIdsList()) {
+			if (row.getTombstonedAtMs() != 0) {
+				retiredNames.add(row.getTenantNamespace());
+			}
+		}
+		List<Kernel.Delegate> accepted = new ArrayList<>();
+		for (var delegate : config.getDelegatesList()) {
+			String ns = delegate.getTenantNamespace();
+			if (!ns.isEmpty()) {
+				var tenant = configMap.getTenants(ns);
+				String tid = tenant.getTid();
+				String pinned = expected.getOrDefault(ns, "");
+				if (tid.isEmpty() || (!pinned.isEmpty() && !tid.equals(pinned))
+						|| (pinned.isEmpty() && retiredNames.contains(ns))
+						|| tenant.getStatus() == Kernel.TenantStatus.TENANT_STATUS_SUSPENDED) {
+					continue;
+				}
+				var row = configMap.getTenantIds(tid);
+				if (!ns.equals(row.getTenantNamespace()) || row.getTombstonedAtMs() != 0) {
+					continue;
+				}
+			}
+			accepted.add(delegate);
+		}
+		configured = List.copyOf(accepted);
+	}
+
+	List<Kernel.Delegate> trustedDelegates() {
+		return withDelegatesOf(configured);
+	}
+
+	/** DeleteTenant saves the resulting snapshot together with its other removals. */
+	synchronized void purgeDeletedTenant(String namespace) {
+		configured = configured.stream().filter(d -> !namespace.equals(d.getTenantNamespace())).toList();
+		if (entries.values().removeIf(e -> namespace.equals(TENANTS_PREFIX + e.getName()))) {
+			rebuild();
 		}
 	}
 
@@ -171,14 +222,25 @@ final class TenantRegistry {
 			if (tid == null || tid.isEmpty()) {
 				return false;
 			}
-			if (holdsTenant(tid)) {
-				return true;
-			}
 			try {
+				var row = configMap.getTenantIds(tid);
+				String ns = row.getTenantNamespace();
+				if (!row.getTid().isEmpty() && row.getTombstonedAtMs() != 0) {
+					return false;
+				}
+				// A terminal ID always overrides restored trust and bootstrap settings.
+				if (holdsTenant(tid)) {
+					return true;
+				}
 				for (Kernel.BootstrapTenant tenant : configured) {
 					if (tid.equals(configMap.getTenants(TENANTS_PREFIX + tenant.getName()).getTid())) {
 						return true;
 					}
+				}
+				if (TenantIds.isWellFormed(tid) && !TenantIds.isReserved(tid)
+						&& ns.equals(TenantIds.topTenantOf(ns))) {
+					var record = configMap.getTenants(ns);
+					return tid.equals(record.getTid()) && record.getStatus() == Kernel.TenantStatus.TENANT_STATUS_ACTIVE;
 				}
 			} catch (ProtoException e) {
 				return false;

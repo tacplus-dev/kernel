@@ -61,6 +61,7 @@ import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.ke
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.PersonalIdentity;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.UserMint;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.TenantAdmin;
+import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.TenantProvisioning;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -160,6 +161,10 @@ public class ClusterServer {
 
 	static String kubernetesTokenAudience(Kernel.Config cfg) {
 		return cfg.getK8SServiceAccountAudience();
+	}
+
+	static void configureTraceRoles(IdentityServiceImpl identityService, Kernel.Config cfg) {
+		identityService.setTraceRoles(cfg.hasTraceRoles() ? cfg.getTraceRoles() : null);
 	}
 
 	private static KubernetesTokenVerifier kubernetesTokenVerifier() {
@@ -403,9 +408,7 @@ public class ClusterServer {
 		// data instead of the former List::of stub.
 		final var liveGrants = new java.util.concurrent.CopyOnWriteArrayList<>(cfg.getGrantsList());
 
-		// The tenant registry (kernel#69): the top-level tenants the operator
-		// approved, restored from the disk snapshot below and then followed in
-		// the system tenant's Stratum. Each entry derives its tenant's delegates.
+		// Retain legacy workload delegates without deriving trust from a new tenant.
 		final var tenantRegistry = new TenantRegistry(kernelConfigMap, this::saveIdentitySnapshot);
 
 		// IdentitySnapshot builds the KernelDiskState snapshot from the rotator's
@@ -452,8 +455,7 @@ public class ClusterServer {
 			migratePersonalPrincipals(snapshot, principalState);
 		}
 		restoreGrantRevocations(snapshot, liveGrants);
-		// Kernel serves the registry's tenants of its snapshot at once; the
-		// registry's Watch, started below once kernel serves, brings it current.
+		// Restore existing workload trust separately from the active directory.
 		tenantRegistry.restore(snapshot != null ? snapshot.getTenantRegistryList() : List.of());
 		keyRotator.restore(snapshot != null ? snapshot.getSigningKeysList() : List.of());
 
@@ -630,7 +632,6 @@ public class ClusterServer {
 
 		// Kernel identity + tenancy control plane (the cluster trust root).
 		{
-			final var delegates = cfg.getDelegatesList();
 			// SPIFFE trust domain (URI authority, no slash) plus deployment
 			// location path. These replace the retired combined spiffe_prefix.
 			String configuredTrustDomain = cfg.getSpiffeTrustDomain();
@@ -716,6 +717,7 @@ public class ClusterServer {
 			DeploymentConfigRead.registerMethodAuth(kernelAuthorizer);
 			com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.CliTokenBroker.registerMethodAuth(kernelAuthorizer);
 			TenantAdmin.registerMethodAuth(kernelAuthorizer);
+			TenantProvisioning.registerMethodAuth(kernelAuthorizer);
 			FencedLock.registerMethodAuth(kernelAuthorizer);
 
 			seedServiceConfig(backendServers.sys().getServiceConfigStateMap(), spiffeTrustDomain, spiffeLocationPath);
@@ -758,8 +760,7 @@ public class ClusterServer {
 			}
 
 			var opaConn = new com.github.tacplusdev.kernel.model.chassis.serviceconnection.ServiceConnection("opa", s2sChannelFactory);
-			// Stratum is one instance per tenant: its connections are pooled by tid,
-			// and the tenant registry's Watch goes to the system tenant's.
+			// Per-tenant Stratum connections are pooled by tid.
 			var stratumConns = new com.github.tacplusdev.kernel.model.chassis.serviceconnection.TenantConnections("stratum", s2sChannelFactory);
 			// Eventbus takes kernel's hops of a traced call (kernel#113): the
 			// generated wrappers' TraceEvents, through tracePublisher below.
@@ -851,24 +852,9 @@ public class ClusterServer {
 			var tracePublisher = new KernelTracePublisher(traceBus::publishToTraceEvents);
 			tracePublisher.start();
 
-			// The tenant registry's Watch, on the system tenant's Stratum. Stratum
-			// takes its own tokens from kernel, so the first streams fail until
-			// kernel serves and Stratum is up; the Watch retries until one holds.
-			String registryTid = cfg.getTenantRegistryTid();
-			boolean registryFollowed = !registryTid.isEmpty();
-			if (!registryFollowed) {
-				logger.info("No tenant registry (Config.tenant_registry_tid is empty): kernel serves the "
-						+ "tenants of its disk snapshot and Config.tenants");
-			} else {
-				var recordMap = grpcClients.vservices().recordMap();
-				Thread registryWatch = new Thread(new TenantRegistryWatch(tenantRegistry,
-						fromRevision -> StratumTenantRegistryFeed.stream(recordMap.watchTenantRegistryEntryChanges(
-								StratumTenantRegistryFeed.request(registryTid, fromRevision))),
-						5000), "tenant-registry-watch");
-				registryWatch.setDaemon(true);
-				registryWatch.start();
-				logger.info("Following the tenant registry in the Stratum of tenant {}", registryTid);
-			}
+			// Publish committed tenant identities after restoration, reserved tenants and backfill.
+			tenantRegistry.bindConfiguredDelegates(cfg);
+			identitySnapshot.startDirectory(backendServers.services().getTenantDirectoryMap());
 
 			// Both OPA clients (user-entitlement eval + proxy-policy eval). Each is
 			// @Nullable in IdentityServiceImpl — null when OPA isn't reachable.
@@ -886,7 +872,7 @@ public class ClusterServer {
 					keyRotator,
 					allKeysSupplier,
 					// Config.delegates, then the ones the tenant registry derives.
-					() -> tenantRegistry.withDelegatesOf(delegates),
+					tenantRegistry::trustedDelegates,
 					() -> liveGrants,
 					// RevokeGrant's single write path: replace the record carrying the
 					// same id in place, so the live list a concurrent mint reads is
@@ -930,11 +916,10 @@ public class ClusterServer {
 			// The tenants' sign-in settings (kernel#70): each tenant's Stratum pushes
 			// its KernelTenantSettings over configpush.ConfigPush, admitted only from
 			// spiffe://<td>/tenants/<tid>/services/stratum for a tid the tenant
-			// registry holds (with no registry followed, also the tid of a tenant of
-			// Config.tenants), and kernel holds them in memory only. tacplus generates
+			// registry holds. Kernel keeps the settings in memory only. tacplus generates
 			// the receiver; kernel serves it, as it runs no generated ServiceManager.
 			var tenantSettings = new TenantSettings(kernelConfigMap,
-					tenantRegistry.pushers(registryFollowed, cfg.getTenantsList()),
+					tenantRegistry.pushers(false, cfg.getTenantsList()),
 					spiffeTrustDomain, () -> {
 						try {
 							return kernelAuthorizer.authenticateWithToken(
@@ -956,7 +941,7 @@ public class ClusterServer {
 				logger.info("Taking GCE instance identity tokens for audience {}", gceIdentityAudience);
 			}
 			// The trace roles (kernel#113): unset is the Skipper and the Admiral.
-			identityService.setTraceRoles(cfg.hasTraceRoles() ? cfg.getTraceRoles() : null);
+			configureTraceRoles(identityService, cfg);
 			this.xidAgeing = new XidAgeing(identityService.identityGraph(), cfg.getXidAgeingPeriodSeconds(),
 					System::currentTimeMillis);
 
@@ -999,7 +984,7 @@ public class ClusterServer {
 			// issuance is bounded per caller.
 			rateLimiter.registerServices(List.of(mintServiceDefinition, minterServiceDefinition));
 			logger.info("MintService registered on gRPC server ({} delegates, methods={})",
-					delegates.size(), methodNames(mintServiceDefinition));
+					tenantRegistry.trustedDelegates().size(), methodNames(mintServiceDefinition));
 			logger.info("minter.Minter (sys minting contract) registered on gRPC server (methods={})",
 					methodNames(minterServiceDefinition));
 
@@ -1080,12 +1065,19 @@ public class ClusterServer {
 			var tenantDeletionsMap = backendServers.sys().getTenantDeletionsMap();
 			var tenantAdminImpl = new TenantAdminServiceImpl(
 					kernelConfigMap, () -> spiffeTrustDomain, identitySnapshot,
-					identityService::purgeDeletedTenant,
-					() -> TenantIds.recordDeletions(kernelConfigMap, tenantDeletionsMap));
+					ns -> {
+						tenantRegistry.purgeDeletedTenant(ns);
+						return identityService.purgeDeletedTenant(ns);
+					},
+					() -> TenantIds.recordDeletions(kernelConfigMap, tenantDeletionsMap), identitySnapshot);
 			var tenantAdminWrapper = new TenantAdmin(tenantAdminImpl, kernelAuthorizer);
 			tenantAdminWrapper.setInstanceId(instanceName);
 			tenantAdminWrapper.setTracePublisher(tracePublisher::publish);
 			serverBuilder.addService(tenantAdminWrapper);
+			var provisioning = new TenantProvisioning(tenantAdminImpl, kernelAuthorizer);
+			provisioning.setInstanceId(instanceName);
+			provisioning.setTracePublisher(tracePublisher::publish);
+			serverBuilder.addService(provisioning);
 			logger.info("TenantAdminService registered on gRPC server");
 
 			// A user's own links and approvals. auth_any_user: the wrapper
@@ -1679,15 +1671,18 @@ public class ClusterServer {
 	/**
 	 * Collects every full tenant namespace a {@code ConfigState} implies.
 	 *
-	 * <p>{@code tenant_configs} is keyed by the full tenant path and kept in
-	 * lockstep with {@code tenants}; each {@code project_configs} key is
-	 * "/tenant/project", so its parent is a tenant path too. This is the only
-	 * place the full paths survive: {@code ConfigMap.proto()} projects each
-	 * boundary to its values and drops the map keys.
+	 * <p>Live ID rows retain a tenant's namespace even if it has no config
+	 * and its last project was deleted. The sibling keys also cover stores
+	 * written before tenant IDs existed.
 	 */
-	static java.util.Set<String> tenantNamespaces(
+	static java.util.Set<String> tenantNamespaces(List<Kernel.TenantIdRow> ids,
 			List<Kernel.TenantConfigEntry> tenantConfigs, List<Kernel.ProjectConfigEntry> projectConfigs) {
 		java.util.Set<String> keys = new java.util.LinkedHashSet<>();
+		for (Kernel.TenantIdRow row : ids) {
+			if (row.getTombstonedAtMs() == 0) {
+				keys.add(row.getTenantNamespace());
+			}
+		}
 		for (Kernel.TenantConfigEntry e : tenantConfigs) {
 			keys.add(e.getTenantName());
 		}
@@ -1720,7 +1715,7 @@ public class ClusterServer {
 			throws Exception {
 		Kernel.ConfigState live = configMap.proto();
 		Kernel.ConfigState.Builder b = live.toBuilder().clearTenants();
-		for (String namespace : tenantNamespaces(live.getTenantConfigsList(), live.getProjectConfigsList())) {
+		for (String namespace : tenantNamespaces(live.getTenantIdsList(), live.getTenantConfigsList(), live.getProjectConfigsList())) {
 			Kernel.Tenant t = configMap.getTenants(namespace);
 			if (t.getName().isEmpty()) {
 				continue;
@@ -1804,7 +1799,7 @@ public class ClusterServer {
 						+ "(pre-namespace snapshot) — falling back to leaf matching, which cannot "
 						+ "distinguish same-named tenants under different parents", byLeaf.size());
 			}
-			for (String key : tenantNamespaces(
+			for (String key : tenantNamespaces(snapshot.getTenantIdsList(),
 					snapshot.getTenantConfigsList(), snapshot.getProjectConfigsList())) {
 				Kernel.Tenant t = byNamespace.get(key);
 				if (t == null) {

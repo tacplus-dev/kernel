@@ -188,6 +188,22 @@ class ConfigReadOnlyToPlatformTest {
 		bundle.getOpaConfigBuilder().getEntitlementsPolicyBuilder().setEntryPoint("test/authz").setCreated(1_770_000_000L);
 		bundle.getStratumConfigBuilder().setHazelcastMemoryMb(1024);
 		bundle.getLlmproxyConfigBuilder().addBlockedCallers("spiffe://test.local/system/services/test");
+		// Fleet-only services are absent from standalone kernel builds.
+		for (var service : Services.getDescriptor().getFields()) {
+			if (bundle.hasField(service)) continue;
+			var seed = bundle.newBuilderForField(service);
+			String name = switch (service.getName()) {
+				case "operator_config" -> "deployment";
+				case "doppelganger_config" -> "model_alias";
+				case "tenantecho_config" -> "greeting";
+				case "coop_config" -> "mode";
+				case "redo_config" -> "data_dir";
+				default -> throw new AssertionError("Missing config seed for " + service.getName());
+			};
+			var field = service.getMessageType().findFieldByName(name);
+			seed.setField(field, name.equals("mode") ? field.getEnumType().getValues().get(1) : "test");
+			bundle.setField(service, seed.build());
+		}
 		var configs = com.github.tacplusdev.kernel.model.types.generated.services_config.Helpers
 				.servicesDefaults(bundle.build()).build();
 		assertEquals(Services.getDescriptor().getFields().size(), backend.services().installServices(configs));

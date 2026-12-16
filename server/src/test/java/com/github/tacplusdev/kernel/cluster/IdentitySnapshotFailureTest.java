@@ -77,7 +77,7 @@ class IdentitySnapshotFailureTest {
 	@Test
 	void incompleteReadCannotRetirePermanentIds(@TempDir Path dir) throws Exception {
 		var live = Kernel.TenantIdRow.newBuilder().setTid("abcd1234").setTenantNamespace("/tenants/one").build();
-		var gone = live.toBuilder().setTid("efgh1234").setTombstonedAtMs(100).build();
+		var gone = live.toBuilder().clearTenantNamespace().setTid("efgh1234").setTombstonedAtMs(100).build();
 		var config = Kernel.ConfigState.newBuilder().addTenantIds(live).addTenantIds(gone).build();
 		var input = new AtomicReference<>(config);
 		var disk = new IdentitySnapshot(dir.toString(), null, null, null, input::get, null, null, null);
@@ -88,7 +88,7 @@ class IdentitySnapshotFailureTest {
 		assertFalse(Files.exists(dir.resolve("identity-erasure.pending")));
 		assertEquals(original, Files.readString(snapshotFile(dir)));
 		assertCleanCopies(dir);
-		input.set(config.toBuilder().setTenantIds(0, live.toBuilder().setTombstonedAtMs(120)).build());
+		input.set(config.toBuilder().setTenantIds(0, live.toBuilder().clearTenantNamespace().setTombstonedAtMs(120)).build());
 		disk.save();
 		assertEquals(input.get().getTenantIdsList(), disk.load().getTenantIdsList());
 		assertCleanCopies(dir);
@@ -96,13 +96,16 @@ class IdentitySnapshotFailureTest {
 
 	@Test
 	void ordinarySnapshotCannotReviveOrReassignAnId(@TempDir Path dir) {
-		var row = Kernel.TenantIdRow.newBuilder().setTid("abcd1234").setTenantNamespace("/tenants/one")
+		var row = Kernel.TenantIdRow.newBuilder().setTid("abcd1234")
 				.setTombstonedAtMs(100).build();
 		var config = Kernel.ConfigState.newBuilder().addTenantIds(row).build();
 		var input = new AtomicReference<>(config);
 		var disk = new IdentitySnapshot(dir.toString(), null, null, null, input::get, null, null, null);
 		disk.save();
 		for (var change : List.of(row.toBuilder().clearTombstonedAtMs().build(),
+				row.toBuilder().setTombstonedAtMs(101).build(),
+				row.toBuilder().setCreatedAtMs(20).build(),
+				row.toBuilder().clearTombstonedAtMs().setTenantNamespace("/tenants/one").build(),
 				row.toBuilder().setTenantNamespace("/tenants/other").build())) {
 			input.set(config.toBuilder().setTenantIds(0, change).build());
 			assertThrows(DiskStoreException.class, disk::save);
@@ -112,7 +115,7 @@ class IdentitySnapshotFailureTest {
 
 	@Test
 	void knownWriterRepairsDamageButUnknownWriterMustReadHistory(@TempDir Path dir) throws IOException {
-		var row = Kernel.TenantIdRow.newBuilder().setTid("abcd1234").setTenantNamespace("/tenants/one")
+		var row = Kernel.TenantIdRow.newBuilder().setTid("abcd1234")
 				.setTombstonedAtMs(100).build();
 		var input = new AtomicReference<>(Kernel.ConfigState.newBuilder().addTenantIds(row).build());
 		var disk = new IdentitySnapshot(dir.toString(), null, null, null, input::get, null, null, null);
@@ -186,7 +189,7 @@ class IdentitySnapshotFailureTest {
 	void interruptedErasureMustPreserveNewlyDurableTombstone(@TempDir Path dir) {
 		var disk = persistence(dir);
 		disk.save();
-		var row = Kernel.TenantIdRow.newBuilder().setTid("abcd1234").setTenantNamespace("/tenants/one")
+		var row = Kernel.TenantIdRow.newBuilder().setTid("abcd1234")
 				.setTombstonedAtMs(100).build();
 		disk.beginErasure(Kernel.KernelDiskState.newBuilder().addTenantIds(row).build());
 		assertThrows(DiskStoreException.class, disk::save);

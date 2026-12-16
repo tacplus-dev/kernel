@@ -902,17 +902,11 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		if (tenantNamespace.isEmpty()) {
 			return SpiffeIds.build(trustDomainReader.get(), "", delegate.getName());
 		}
-		refuseDeletedTenant(tenantNamespace);
-		String tid;
-		try {
-			tid = configMap == null ? "" : configMap.getTenants(tenantNamespace).getTid();
-		} catch (ProtoException e) {
-			throw new StatusException(Status.UNAVAILABLE, "tenant records unavailable: " + e.getMessage());
-		}
-		if (tid.isEmpty()) {
-			throw new StatusException(Status.PERMISSION_DENIED,
-					"delegate " + delegate.getName() + " names tenant " + tenantNamespace
-							+ ", which has no tenant record with a tid: it mints nothing");
+		// Recheck the pin at use: deletion can race an already selected delegate.
+		String tid = requireLiveTenant(tenantNamespace);
+		if (tid == null || !tenantNamespace.equals(TenantIds.topTenantOf(tenantNamespace))
+				|| (!delegate.getTid().isEmpty() && !delegate.getTid().equals(tid))) {
+			throw new StatusException(Status.PERMISSION_DENIED, "delegate does not match the live tenant ID");
 		}
 		return SpiffeIds.build(trustDomainReader.get(), SpiffeIds.tenantRoot(tid), delegate.getName());
 	}
@@ -1147,7 +1141,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		// left behind in policy) creates no person and no membership, nor does one
 		// into a tenant whose settings kernel does not hold or do not offer this
 		// provider (kernel#70).
-		refuseDeletedTenant(routedTenant);
+		requireLiveTenant(routedTenant);
 		requireSignInSettings(routedTenant, provider);
 
 		IdentityGraph.Resolved resolved = identityGraph.resolveOrCreate(idpId, providerSubject);
@@ -1522,7 +1516,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		if (!known) {
 			throw new StatusException(Status.PERMISSION_DENIED, CLAIM_SIGNIN_TENANT + " names no company tenant");
 		}
-		refuseDeletedTenant(tenant);
+		requireLiveTenant(tenant);
 	}
 
 	private void requirePrincipalMap() throws StatusException {
@@ -1647,7 +1641,6 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 * an exchange's source); elsewhere it expires.
 	 */
 	private void signLive(TokenWrapper token, ImmutableKey signingKey) throws StatusException {
-		refuseDeletedTenant(token.getNamespace());
 		stampTid(token);
 		token.sign(signingKey);
 	}
@@ -1656,7 +1649,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 * Stamps the {@code tid} claim (kernel#32; tacplus#284 option 1): the tid of
 	 * the tenant at the top of the token's namespace ({@code /tenants/<name>}, or
 	 * anything below it), read from that tenant's record at the signature
-	 * ({@link TenantIds#tidOfNamespace}). Every mint path signs here, so every
+	 * ({@link TenantIds#liveTid}). Every mint path signs here, so every
 	 * token kernel signs into a tenant carries it, and a refresh or exchange
 	 * re-derives it from the namespace rather than carrying it over from the
 	 * presented token (the clone paths drop the input's first). A request can
@@ -1665,18 +1658,11 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 * value written here is kernel's own. A token whose namespace is in no tenant
 	 * (root, {@code /system}) carries none; one reaching the signature with a tid
 	 * kernel did not resolve is refused, since no path of kernel's puts one there.
-	 * A tenant namespace kernel holds no record (or no tid) for gets none: the
-	 * generated readers refuse a tenant-scoped call that carries no claim, so
-	 * such a token fails closed where the tid would be used.
+	 * Refuse tenant tokens unless a live record supplies the tid.
 	 */
 	private void stampTid(TokenWrapper token) throws StatusException {
 		String namespace = token.getNamespace();
-		String tid;
-		try {
-			tid = TenantIds.tidOfNamespace(configMap, namespace);
-		} catch (ProtoException e) {
-			throw new StatusException(Status.UNAVAILABLE, "tenant records unavailable: " + e.getMessage());
-		}
+		String tid = requireLiveTenant(namespace);
 		if (tid != null) {
 			token.setTid(tid);
 			return;
@@ -1685,18 +1671,11 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			throw new StatusException(Status.INTERNAL,
 					"a token in " + namespace + " carries a tid kernel did not resolve");
 		}
-		if (TenantIds.topTenantOf(namespace) != null) {
-			logger.warn("No tid for a token in {}: kernel holds no tenant record with a tid for it", namespace);
-		}
 	}
 
-	/**
-	 * Checks the signed source's incarnation before a clone drops its tid for
-	 * re-stamping. A deleted tenant is refused as deleted first, with the
-	 * message it always had; only a recreated or another tenant is stale.
-	 */
+	/** Check the source incarnation before a clone drops its tid for re-stamping. */
 	private void refuseStaleTid(TokenWrapper presented) throws StatusException {
-		refuseDeletedTenant(presented.getNamespace());
+		requireLiveTenant(presented.getNamespace());
 		try {
 			TenantIds.requireCurrentTid(configMap, presented.getNamespace(), presented.getTid());
 		} catch (ProtoException e) {
@@ -1704,27 +1683,22 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		}
 	}
 
-	/** PERMISSION_DENIED when {@code namespace} lies in a deleted tenant; see {@link #signLive}. */
-	private void refuseDeletedTenant(String namespace) throws StatusException {
-		refuseDeletedTenant(configMap, namespace);
-	}
-
-	/**
-	 * PERMISSION_DENIED when {@code namespace} lies in a deleted tenant, for the
-	 * paths that do not sign a token (ManageCert); see {@link #signLive}.
-	 */
-	static void refuseDeletedTenant(@Nullable ConfigMap configMap, String namespace) throws StatusException {
-		String deleted;
+	/** Root and system credentials have no tenant. Project tokens use their top tenant. */
+	private String requireLiveTenant(String namespace) throws StatusException {
+		String tenant = TenantIds.topTenantOf(namespace);
+		if (tenant == null) {
+			return null;
+		}
+		String tid;
 		try {
-			deleted = TenantIds.deletedTenantOf(configMap, namespace);
+			tid = TenantIds.liveTid(configMap, tenant);
 		} catch (ProtoException e) {
 			throw new StatusException(Status.UNAVAILABLE, "tenant records unavailable: " + e.getMessage());
 		}
-		if (deleted != null) {
-			logger.info("Refused a mint into deleted tenant {} (namespace {})", deleted, namespace);
-			throw new StatusException(Status.PERMISSION_DENIED,
-					"tenant " + deleted + " was deleted: it mints no tokens");
+		if (tid == null) {
+			throw new StatusException(Status.PERMISSION_DENIED, "no live tenant for " + tenant);
 		}
+		return tid;
 	}
 
 	/**
@@ -1813,9 +1787,6 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		String namespace;
 		try {
 			namespace = TenantIds.namespaceOfSubject(configMap, subject);
-			if (namespace == null) {
-				refuseDeletedTenant(configMap, TenantIds.mintedNamespaceOfSubject(configMap, subject));
-			}
 		} catch (ProtoException e) {
 			throw new StatusException(Status.UNAVAILABLE, "tenant records unavailable: " + e.getMessage());
 		}
@@ -5774,7 +5745,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 *       the deployment's; every mint through one is refused.</li>
 	 * </ul>
 	 */
-	List<String> purgeDeletedTenant(String tenantNamespace) throws ProtoException {
+	List<String> purgeDeletedTenant(String tenantNamespace, String tid) throws ProtoException {
 		List<String> report = new java.util.ArrayList<>();
 		try {
 			int people = identityGraph.removeTenantMemberships(tenantNamespace);
@@ -5812,8 +5783,10 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 
 		int localities = 0;
 		for (Kernel.WorkloadLocality locality : workloadMap.proto().getLocalitiesList()) {
-			if (SpiffeIds.isSpiffeUri(locality.getSpiffeId()) && TenantIds.isWithin(
-					TenantIds.mintedNamespaceOfSubject(configMap, locality.getSpiffeId()), tenantNamespace)) {
+			if (!SpiffeIds.isSpiffeUri(locality.getSpiffeId())) continue;
+			// Issued subjects carry the ID. Its permanent reservation no longer carries the name.
+			String root = Spiffe.namespaceFromSpiffe(locality.getSpiffeId());
+			if (TenantIds.isWithin(root, tenantNamespace) || (!tid.isEmpty() && TenantIds.isWithin(root, SpiffeIds.tenantRoot(tid)))) {
 				workloadMap.deleteLocalities(locality.getSpiffeId());
 				localities++;
 			}
@@ -6060,7 +6033,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			throw ProtoException.newErrMissingInvalidData(null, "user_token missing namespace");
 		}
 		try {
-			refuseDeletedTenant(namespace);
+			requireLiveTenant(namespace);
 		} catch (StatusException e) {
 			throw new ProtoException(e.toGrpcStatus().getCode().value(), e.getMessage());
 		}

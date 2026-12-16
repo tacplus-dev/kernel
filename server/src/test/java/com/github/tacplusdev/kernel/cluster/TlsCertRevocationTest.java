@@ -230,8 +230,8 @@ class TlsCertRevocationTest {
 
 		StatusRuntimeException e = recorder.awaitError();
 		assertEquals(Status.Code.PERMISSION_DENIED, e.getStatus().getCode());
-		assertTrue(e.getStatus().getDescription().contains("tenant " + acme + " was deleted"),
-				"description should name the deleted tenant, got: " + e.getStatus().getDescription());
+		assertTrue(e.getStatus().getDescription().contains("no live tenant"),
+				"description should explain the denial, got: " + e.getStatus().getDescription());
 		assertEquals(0, recorder.certCount());
 	}
 

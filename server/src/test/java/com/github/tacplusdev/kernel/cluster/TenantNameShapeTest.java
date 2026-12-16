@@ -53,7 +53,7 @@ class TenantNameShapeTest {
 
 	private void seed(String name) throws ProtoException {
 		TenantAdminServiceImpl.seedBootstrapTenants(configMap,
-				List.of(Kernel.BootstrapTenant.newBuilder().setName(name).build()));
+				List.of(Kernel.BootstrapTenant.newBuilder().setName(name).setTid("seed0001").build()));
 	}
 
 	// ---- Create ------------------------------------------------------------
@@ -108,8 +108,8 @@ class TenantNameShapeTest {
 	@Test
 	void aRefusedSeedLeavesTheOthersSeeded() {
 		assertThrows(ProtoException.class, () -> TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(
-				Kernel.BootstrapTenant.newBuilder().setName("acmecorp").build(),
-				Kernel.BootstrapTenant.newBuilder().setName("acme").build())));
+				Kernel.BootstrapTenant.newBuilder().setName("acmecorp").setTid("seed0001").build(),
+				Kernel.BootstrapTenant.newBuilder().setName("acme").setTid("seed0002").build())));
 		assertEquals("acme", configMap.getTenants("/tenants/acme").getName());
 	}
 

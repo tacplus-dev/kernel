@@ -77,12 +77,22 @@ class KernelReadinessGatedOnListenerTest {
 	}
 
 	@Test
+	void refusesUnpinnedBootstrapTenantBeforeStartup() throws Exception {
+		var base = config(HazelcastTestMembers.freePort(), HazelcastTestMembers.freePort());
+		var invalid = base.toBuilder().addClusterCa(base.getSigningCa().getChain(0))
+				.addTenants(Kernel.BootstrapTenant.newBuilder().setName("acme")).build();
+		owner = IdentitySnapshot.claimVolume(invalid.getDiskDir());
+		var failure = assertThrows(IllegalArgumentException.class, () -> server = new ClusterServer(invalid));
+		assertTrue(failure.getMessage().contains("tid"));
+	}
+
+	@Test
 	void healthProbeReportsNotServingUntilTheGrpcListenerHasStarted() throws Exception {
 		int grpcPort = HazelcastTestMembers.freePort();
 		int healthPort = HazelcastTestMembers.freePort();
 		var base = config(grpcPort, healthPort);
 		var config = base.toBuilder().addClusterCa(base.getSigningCa().getChain(0))
-				.addTenants(Kernel.BootstrapTenant.newBuilder().setName("acme")).build();
+				.addTenants(Kernel.BootstrapTenant.newBuilder().setName("acme").setTid("acme0001")).build();
 		owner = IdentitySnapshot.claimVolume(config.getDiskDir());
 		server = new ClusterServer(config);
 		probe = NettyChannelBuilder.forAddress("127.0.0.1", healthPort).usePlaintext().build();

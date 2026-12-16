@@ -259,6 +259,18 @@ public class ClusterServer {
 			throw new IllegalArgumentException("A permanent fleet-provided cluster_id is required");
 		}
 
+		// Reject ambiguous deployment identities before opening any listeners.
+		var seedNames = new java.util.HashSet<String>();
+		for (var seed : cfg.getTenantsList()) {
+			if (!seedNames.add(seed.getName())) {
+				throw new IllegalArgumentException("Duplicate bootstrap tenant name");
+			}
+			if (!PeopleTenant.NAME.equals(seed.getName())
+					&& (!TenantIds.isWellFormed(seed.getTid()) || TenantIds.isReserved(seed.getTid()))) {
+				throw new IllegalArgumentException("A bootstrap tenant requires a permanent tid");
+			}
+		}
+
 		this.grpcPort = cfg.getListener().getPort();
 		int hzPort = cfg.getHazelcastListener().getPort();
 		var members = cfg.getMembersList();
@@ -640,26 +652,14 @@ public class ClusterServer {
 			// tenant exists ahead of time — that is the one deliberate special case
 			// (see PeopleTenant) — so it is seeded here rather than created through
 			// TenantAdmin, which refuses the name.
-			try {
-				PeopleTenant.seed(kernelConfigMap, cfg.getPeopleIdpCredentialsList());
-			} catch (Exception e) {
-				logger.warn("Failed to seed the reserved people tenant: {}", e.getMessage());
-			}
+			PeopleTenant.seed(kernelConfigMap, cfg.getPeopleIdpCredentialsList());
 			// The RESERVED `restore` tenant, which hosts redo: seeded as `people` is.
-			try {
-				RestoreTenant.seed(kernelConfigMap);
-			} catch (Exception e) {
-				logger.warn("Failed to seed the reserved restore tenant: {}", e.getMessage());
-			}
+			RestoreTenant.seed(kernelConfigMap);
 			// The tenants the deployment lists, under the tids it gave them (the
 			// operator names their Kubernetes namespaces by tid before kernel
 			// runs). Then every tenant still without a tid — written by a kernel
 			// from before tids — gets one.
-			try {
-				TenantAdminServiceImpl.seedBootstrapTenants(kernelConfigMap, cfg.getTenantsList());
-			} catch (Exception e) {
-				logger.error("Failed to seed bootstrap tenants: {}", e.getMessage());
-			}
+			TenantAdminServiceImpl.restoreBootstrapTenants(kernelConfigMap, cfg.getTenantsList());
 			try {
 				TenantIds.backfill(kernelConfigMap);
 			} catch (Exception e) {
@@ -1050,9 +1050,9 @@ public class ClusterServer {
 			var tenantDeletionsMap = backendServers.sys().getTenantDeletionsMap();
 			var tenantAdminImpl = new TenantAdminServiceImpl(
 					kernelConfigMap, () -> spiffeTrustDomain, identitySnapshot,
-					ns -> {
+					(ns, tid) -> {
 						tenantRegistry.purgeDeletedTenant(ns);
-						return identityService.purgeDeletedTenant(ns);
+						return identityService.purgeDeletedTenant(ns, tid);
 					},
 					() -> TenantIds.recordDeletions(kernelConfigMap, tenantDeletionsMap), identitySnapshot);
 			var tenantAdminWrapper = new TenantAdmin(tenantAdminImpl, kernelAuthorizer);
@@ -1457,19 +1457,17 @@ public class ClusterServer {
 	 */
 	static void restoreGrantRevocations(
 			Kernel.KernelDiskState snapshot, java.util.List<Kernel.Grant> liveGrants) {
-		if (snapshot == null || snapshot.getGrantsCount() == 0) {
+		if (snapshot == null || snapshot.getGrantRevocationsCount() == 0) {
 			return;
 		}
 		java.util.Map<String, Long> revokedById = new java.util.HashMap<>();
-		for (Kernel.Grant g : snapshot.getGrantsList()) {
-			if (g.getRevokedAtMs() != 0) {
-				revokedById.put(g.getId(), g.getRevokedAtMs());
-			}
+		for (var row : snapshot.getGrantRevocationsList()) {
+			revokedById.put(row.getGrantIdSha256(), row.getRevokedAtMs());
 		}
 		int restored = 0;
 		for (int i = 0; i < liveGrants.size(); i++) {
 			Kernel.Grant live = liveGrants.get(i);
-			Long revokedAtMs = revokedById.get(live.getId());
+			Long revokedAtMs = revokedById.get(IdentitySnapshot.grantKey(live.getId()));
 			if (revokedAtMs != null && live.getRevokedAtMs() == 0) {
 				liveGrants.set(i, live.toBuilder().setRevokedAtMs(revokedAtMs).build());
 				restored++;

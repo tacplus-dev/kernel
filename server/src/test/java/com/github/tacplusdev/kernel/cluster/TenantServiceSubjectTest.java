@@ -98,8 +98,7 @@ class TenantServiceSubjectTest {
 		admin.deleteTenant(null, Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(ACME).build());
 
 		assertNull(TenantIds.namespaceOfSubject(configMap, subject));
-		// The sweep that clears a deleted tenant's state still finds it.
-		assertEquals(ACME, TenantIds.mintedNamespaceOfSubject(configMap, subject));
+		assertEquals("", TenantIds.mintedNamespaceOfSubject(configMap, subject));
 
 		// A tenant created again under the same name is another tid: the old
 		// identity does not reach it.

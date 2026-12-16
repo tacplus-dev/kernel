@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class IdentityVolumeTest {
 	private static IdentitySnapshot snapshot(String dir) {
-		var id = Kernel.TenantIdRow.newBuilder().setTid("abcd1234").setTenantNamespace("/tenants/one")
+		var id = Kernel.TenantIdRow.newBuilder().setTid("abcd1234")
 				.setTombstonedAtMs(100).build();
 		var config = Kernel.ConfigState.newBuilder().addTenantIds(id).build();
 		return new IdentitySnapshot(dir, null, null, null, () -> config, null, null, null);

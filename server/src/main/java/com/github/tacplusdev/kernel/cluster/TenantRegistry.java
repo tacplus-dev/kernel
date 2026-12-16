@@ -84,31 +84,23 @@ final class TenantRegistry {
 
 	/** Bind rendered workload trust only to the incarnation for which it was issued. */
 	synchronized void bindConfiguredDelegates(Kernel.Config config) {
-		Map<String, String> expected = new TreeMap<>();
-		for (var seed : config.getTenantsList()) {
-			expected.put(TENANTS_PREFIX + seed.getName(), seed.getTid());
-		}
-		// A legacy name-only configuration is ambiguous after reuse.
-		Set<String> retiredNames = new java.util.HashSet<>();
-		for (var row : configMap.proto().getTenantIdsList()) {
-			if (row.getTombstonedAtMs() != 0) {
-				retiredNames.add(row.getTenantNamespace());
-			}
-		}
 		List<Kernel.Delegate> accepted = new ArrayList<>();
 		for (var delegate : config.getDelegatesList()) {
 			String ns = delegate.getTenantNamespace();
-			if (!ns.isEmpty()) {
-				var tenant = configMap.getTenants(ns);
-				String tid = tenant.getTid();
-				String pinned = expected.getOrDefault(ns, "");
-				if (tid.isEmpty() || (!pinned.isEmpty() && !tid.equals(pinned))
-						|| (pinned.isEmpty() && retiredNames.contains(ns))
-						|| tenant.getStatus() == Kernel.TenantStatus.TENANT_STATUS_SUSPENDED) {
+			String pinned = delegate.getTid();
+			if (ns.isEmpty()) {
+				if (!pinned.isEmpty()) {
 					continue;
 				}
-				var row = configMap.getTenantIds(tid);
-				if (!ns.equals(row.getTenantNamespace()) || row.getTombstonedAtMs() != 0) {
+			} else {
+				if (pinned.isEmpty()) {
+					if (PeopleTenant.NAMESPACE.equals(ns)) {
+						pinned = TenantIds.PEOPLE;
+					} else if (RestoreTenant.NAMESPACE.equals(ns)) {
+						pinned = TenantIds.RESTORE;
+					}
+				}
+				if (pinned.isEmpty() || !pinned.equals(TenantIds.liveTid(configMap, ns))) {
 					continue;
 				}
 			}
@@ -285,6 +277,7 @@ final class TenantRegistry {
 				derived.add(Kernel.Delegate.newBuilder()
 						.setName(service.getName())
 						.setTenantNamespace(TENANTS_PREFIX + entry.getName())
+						.setTid(entry.getTid())
 						.addKubernetesServiceAccounts(Kernel.KubernetesServiceAccountMatcher.newBuilder()
 								.setKubernetesNamespace(entry.getKubernetesNamespace())
 								.setKubernetesServiceAccount(service.getKubernetesServiceAccount()))

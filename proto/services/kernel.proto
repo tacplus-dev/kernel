@@ -385,9 +385,8 @@ message TraceRoles {
 message BootstrapTenant {
   // name is the bare tenant name; the tenant is /tenants/<name>.
   string name = 1 [(spec.assert_required) = true, (spec.assert_min_size) = 1, (spec.assert_max_size) = 128];
-  // tid is the tenant's id when the deployment already gave it one: exactly 8
-  // of [0-9a-z], not all digits (that range is the platform's). Empty: kernel
-  // mints one.
+  // Bootstrap requires a permanent tid of 8 lowercase letters or digits,
+  // not all digits. The reserved people seed may omit its fixed tid.
   string tid = 2 [(spec.assert_max_size) = 8];
   // stratum_seed_members are this tenant's Stratum seed members, state the
   // operator derives (kernel#34): one
@@ -1539,6 +1538,12 @@ message Delegate {
   // coop, which runs pigeons for the dogs that ask, so each pigeon is its
   // dog's tenant's by construction. Nothing else should carry it.
   bool workload_broker = 10;
+
+  // The immutable tenant ID this trust was issued for. Required on configured
+  // tenant delegates except for fixed platform tenants. A later bootstrap
+  // tenant with the same name must never inherit the earlier delegate.
+  // Shared platform delegates leave this empty.
+  string tid = 11 [(spec.assert_max_size) = 8];
 }
 
 // ============================================================================
@@ -2633,11 +2638,11 @@ message Tenant {
 // unique; the row is never deleted, so a tid is never reused.
 message TenantIdRow {
   string tid              = 1 [(spec.indexed) = true, (spec.assert_required) = true, (spec.assert_max_size) = 8];
-  // tenant_namespace is the canonical /tenants/<...> the tid was issued to.
-  string tenant_namespace = 2 [(spec.assert_required) = true, (spec.assert_max_size) = 512];
+  // Required while live. A permanent reservation forgets the name on deletion.
+  string tenant_namespace = 2 [(spec.assert_max_size) = 512];
   int64  created_at_ms    = 3;
   // tombstoned_at_ms is when that tenant was deleted; 0 while it lives.
-  int64  tombstoned_at_ms = 4;
+  int64  tombstoned_at_ms = 4 [(spec.assert_ge) = 0];
 }
 
 // TenantRegistryEntry is the legacy shape for workload trust restored from
@@ -2872,6 +2877,13 @@ message GrantRevokeRequest {
   string grant_id = 1 [(spec.assert_required) = true, (spec.assert_max_size) = 512];
 }
 
+// Only the revocation survives removal of a grant from the fleet catalog.
+// A supplied grant ID can contain a tenant name, so persist its SHA-256 digest.
+message GrantRevocation {
+  string grant_id_sha256 = 1 [(spec.assert_required) = true, (spec.assert_min_size) = 64, (spec.assert_max_size) = 64];
+  int64 revoked_at_ms = 2 [(spec.assert_gt) = 0];
+}
+
 // ============================================================================
 // Kernel disk persistence (UC1 whole-state snapshot)
 // ============================================================================
@@ -2921,10 +2933,8 @@ message KernelDiskState {
   // checked on refresh. Localities are ephemeral and not persisted.
   repeated WorkloadRevocation workload_revocations = 8 [(spec.assert_max_size) = 4096];
 
-  // grants are standing delegation grants (see Grant). Durable state lives in
-  // kernel so one snapshot restores the whole control plane; the gating service
-  // that consumes them stays stateless.
-  repeated Grant grants = 9 [(spec.assert_max_size) = 4096];
+  reserved 9; // retired full grant catalog
+  repeated GrantRevocation grant_revocations = 23 [(spec.assert_max_size) = 65536];
 
   // personal_principals are the RETIRED /people/<pid> device principals,
   // written by kernels before kernel#18 and never since. Read once at boot:

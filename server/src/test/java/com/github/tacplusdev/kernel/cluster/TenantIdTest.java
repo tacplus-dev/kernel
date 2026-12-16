@@ -187,7 +187,7 @@ class TenantIdTest {
 		delete(ACME);
 
 		Kernel.TenantIdRow row = configMap.getTenantIds(first);
-		assertEquals(ACME, row.getTenantNamespace(), "the row is kept, not freed");
+		assertTrue(row.getTenantNamespace().isEmpty(), "only the ID reservation survives");
 		assertTrue(row.getTombstonedAtMs() > 0, "the row is tombstoned");
 
 		String second = create(ACME).getTid();
@@ -321,10 +321,10 @@ class TenantIdTest {
 
 	@Test
 	void aBootstrapTenantKeepsItsTidOnEveryBoot(@TempDir Path dir) throws Exception {
-		List<Kernel.BootstrapTenant> bundle = List.of(bootstrap("acme", "q1w2e3r4"), bootstrap("beta", ""));
+		List<Kernel.BootstrapTenant> bundle = List.of(bootstrap("acme", "q1w2e3r4"), bootstrap("beta", "beta0001"));
 		TenantAdminServiceImpl.seedBootstrapTenants(configMap, bundle);
 		String betaTid = configMap.getTenants(BETA).getTid();
-		assertTrue(betaTid.matches(MINTED), "a bootstrap tenant without a tid gets a minted one: " + betaTid);
+		assertEquals("beta0001", betaTid);
 
 		ConfigMap after = restart(configMap, dir);
 		TenantAdminServiceImpl.seedBootstrapTenants(after, bundle);

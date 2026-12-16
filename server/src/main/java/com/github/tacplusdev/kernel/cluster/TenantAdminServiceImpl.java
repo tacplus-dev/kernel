@@ -100,7 +100,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
     @FunctionalInterface
     interface DeletedTenantPurge {
         /** Returns one line per kind of state found, saying what was removed. */
-        List<String> purge(String tenantNamespace) throws ProtoException;
+        List<String> purge(String tenantNamespace, String tid) throws ProtoException;
     }
 
     /**
@@ -131,7 +131,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
             ConfigMap configMap,
             Supplier<String> trustDomainReader,
             SnapshotWriter writeIdentitySnapshot) {
-        this(configMap, trustDomainReader, writeIdentitySnapshot, ns -> List.of());
+        this(configMap, trustDomainReader, writeIdentitySnapshot, (ns, tid) -> List.of());
     }
 
     /**
@@ -285,9 +285,9 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
         for (String projectNs : childProjectKeys(ns)) {
             configMap.deleteProjectConfigs(projectNs);
         }
-        // From here the tenant mints nothing (TenantIds.deletedTenantOf). The
+        // From here the tenant mints nothing (TenantIds.liveTid). The
         // rest of what kernel holds for it goes next; the people stay.
-        List<String> purged = deletedTenantPurge.purge(ns);
+        List<String> purged = deletedTenantPurge.purge(ns, tenant.getTid());
         writeIdentitySnapshot.saveAfterErasure();
         logger.info("DeleteTenant ns={} tid={}", ns, tenant.getTid());
         for (String line : purged) {
@@ -1146,14 +1146,32 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
                 .build();
     }
 
+    /** A rendered config can predate a runtime deletion. Never replay that seed or its Stratum slice. */
+    static void restoreBootstrapTenants(ConfigMap configMap, List<Kernel.BootstrapTenant> tenants) {
+        List<Kernel.BootstrapTenant> current = new ArrayList<>();
+        for (var seed : tenants) {
+            String ns = TENANTS_PREFIX + seed.getName();
+            if (!PeopleTenant.NAMESPACE.equals(ns) && !RestoreTenant.NAMESPACE.equals(ns)
+                    && TenantIds.isWellFormed(seed.getTid()) && !TenantIds.isReserved(seed.getTid())) {
+                String held = configMap.getTenants(ns).getTid();
+                if (configMap.getTenantIds(seed.getTid()).getTombstonedAtMs() != 0
+                        || (!held.isEmpty() && !held.equals(seed.getTid()))) {
+                    logger.warn("Skipping retired or superseded bootstrap tenant ID {}", seed.getTid());
+                    continue;
+                }
+            }
+            current.add(seed);
+        }
+        seedBootstrapTenants(configMap, current);
+    }
+
     /**
      * Seeds the tenants the deployment's bootstrap config lists
      * ({@code kernel.Config.tenants}) at every boot, after the disk snapshot is
      * rehydrated.
      *
      * <p>A listed tenant that does not exist is created active, unconstrained,
-     * with its empty {@code default} project, under the tid the entry carries or, without
-     * one, a freshly minted tid. One that exists keeps its record: a tid is
+     * with its empty {@code default} project, under the tid the entry carries. One that exists keeps its record: a tid is
      * immutable, so an entry whose tid differs from the record's is refused,
      * and a record from before tids existed takes the listed tid. Each entry is
      * seeded on its own; the ones refused are reported together at the end.
@@ -1166,6 +1184,12 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
      */
     static void seedBootstrapTenants(ConfigMap configMap, List<Kernel.BootstrapTenant> tenants)
             throws ProtoException {
+        Set<String> names = new HashSet<>();
+        for (var t : tenants) {
+            if (!names.add(t.getName())) {
+                throw new ProtoException(ProtoException.INVALID_ARGUMENT, "duplicate bootstrap tenant " + t.getName());
+            }
+        }
         List<String> refused = new ArrayList<>();
         for (Kernel.BootstrapTenant t : tenants) {
             String ns = TENANTS_PREFIX + t.getName();
@@ -1173,10 +1197,9 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
                 if (PeopleTenant.NAMESPACE.equals(ns)) {
                     requirePeopleSliceOnly(configMap, t);
                 } else {
-                    // A stale name-only bootstrap entry cannot recreate a deleted tenant.
-                    if (t.getTid().isEmpty() && TenantIds.deletedTenantOf(configMap, ns) != null) {
+                    if (t.getTid().isEmpty()) {
                         throw new ProtoException(ProtoException.FAILED_PRECONDITION,
-                                "recreating a deleted bootstrap tenant requires a new tid");
+                                "bootstrap tenant requires an immutable tid");
                     }
                     seedBootstrapTenant(configMap, ns, t);
                 }

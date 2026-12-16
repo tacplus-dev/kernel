@@ -106,6 +106,7 @@ class CompanySignInBindingTest {
 				.build());
 		principalMap = new PrincipalMap(new InMemoryManager());
 		configMap = new ConfigMap(new InMemoryManager());
+		PeopleTenant.seed(configMap, List.of());
 		TenantAdminServiceImpl admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { });
 		TestTenants.create(admin, configMap, ACME);
 		TestTenants.create(admin, configMap, GLOBEX);

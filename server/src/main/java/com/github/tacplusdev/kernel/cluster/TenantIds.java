@@ -153,10 +153,10 @@ final class TenantIds {
 		if (held.getTid().isEmpty() || held.getTombstonedAtMs() != 0) {
 			return;
 		}
-		configMap.putTenantIds(tid, held.toBuilder()
+		configMap.putTenantIds(tid, held.toBuilder().clearTenantNamespace()
 				.setTombstonedAtMs(System.currentTimeMillis())
 				.build());
-		logger.info("Tombstoned tid {} of {}", tid, held.getTenantNamespace());
+		logger.info("Tombstoned tid {}", tid);
 	}
 
 	/**
@@ -188,44 +188,18 @@ final class TenantIds {
 		return written;
 	}
 
-	/**
-	 * The deleted tenant {@code namespace} lies in, or null when it lies in none
-	 * (kernel#19). A tenant is deleted when its tid is tombstoned and no live
-	 * tenant record holds its namespace: a tenant created again under the same
-	 * name is a new, live tenant, and the loser of a backfill race (a tombstoned
-	 * tid beside a live record) is no deletion at all.
-	 *
-	 * <p>{@code namespace} is a token's: a tenant, a project, or one nested below
-	 * them, so every {@code /tenants/...} prefix of it is checked. A prefix with
-	 * a live tenant or project record is live and costs one keyed read; only
-	 * when some prefix has neither (a deleted tenant, or one a deployment names
-	 * in its delegates without a kernel record) are the tid rows read.
-	 */
-	static String deletedTenantOf(ConfigMap configMap, String namespace) throws ProtoException {
-		if (configMap == null || namespace == null || !namespace.startsWith(TENANTS_PREFIX)) {
+	/** A tenant is live only when its record and permanent ID agree in both directions. */
+	static String liveTid(ConfigMap configMap, String tenantNamespace) {
+		if (configMap == null) {
 			return null;
 		}
-		java.util.Set<String> unrecorded = new java.util.HashSet<>();
-		for (int end = namespace.indexOf('/', TENANTS_PREFIX.length()); ;
-				end = namespace.indexOf('/', end + 1)) {
-			String prefix = end < 0 ? namespace : namespace.substring(0, end);
-			if (configMap.getTenants(prefix).getName().isEmpty()
-					&& configMap.getProjectConfigs(prefix).getProjectNamespace().isEmpty()) {
-				unrecorded.add(prefix);
-			}
-			if (end < 0) {
-				break;
-			}
-		}
-		if (unrecorded.isEmpty()) {
+		var tenant = configMap.getTenants(tenantNamespace);
+		if (tenant.getStatus() != Kernel.TenantStatus.TENANT_STATUS_ACTIVE || tenant.getTid().isEmpty()) {
 			return null;
 		}
-		for (Kernel.TenantIdRow row : configMap.proto().getTenantIdsList()) {
-			if (row.getTombstonedAtMs() != 0 && unrecorded.contains(row.getTenantNamespace())) {
-				return row.getTenantNamespace();
-			}
-		}
-		return null;
+		var row = configMap.getTenantIds(tenant.getTid());
+		return row.getTombstonedAtMs() == 0 && tenantNamespace.equals(row.getTenantNamespace())
+				? tenant.getTid() : null;
 	}
 
 	/**
@@ -245,7 +219,8 @@ final class TenantIds {
 		if (row == null) {
 			return Spiffe.namespaceFromSpiffe(subject);
 		}
-		return row.getTid().isEmpty() || row.getTombstonedAtMs() != 0 ? null : row.getTenantNamespace();
+		return !row.getTid().isEmpty() && row.getTid().equals(liveTid(configMap, row.getTenantNamespace()))
+				? row.getTenantNamespace() : null;
 	}
 
 	/**

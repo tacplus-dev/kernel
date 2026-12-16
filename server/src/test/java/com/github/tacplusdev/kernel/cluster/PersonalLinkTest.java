@@ -94,6 +94,7 @@ class PersonalLinkTest {
 				.build();
 		principalMap = new PrincipalMap(new InMemoryManager());
 		ConfigMap configMap = new ConfigMap(new InMemoryManager());
+		PeopleTenant.seed(configMap, List.of());
 		TenantAdminServiceImpl admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { });
 		TestTenants.create(admin, configMap, ACME);
 		svc = new IdentityServiceImpl(

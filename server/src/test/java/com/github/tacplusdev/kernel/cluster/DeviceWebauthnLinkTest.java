@@ -61,10 +61,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * halves from different ceremonies, must link nothing — that is the whole
  * security claim, and "the happy path works" proves none of it.
  *
- * <p>The fake OPA answers {@code /tenants/drpepper} for every evaluation, on
+ * <p>The fake OPA answers {@code /tenants/dr-pepper} for every evaluation, on
  * purpose: neither side of a device link may reach it. A device side resolves
  * from the credential the assertion is signed by and a people side from the
- * verified issuer/subject, so a {@code drpepper} namespace appearing anywhere in
+ * verified issuer/subject, so a {@code dr-pepper} namespace appearing anywhere in
  * these assertions means a side fell through to {@code requireNamespaceFromOpa}.
  *
  * <p><b>On the mint tests.</b> What enrolment is FOR is the device's own token,
@@ -84,7 +84,7 @@ class DeviceWebauthnLinkTest {
 	private static final String BROKER_NAME = "device-broker";
 	private static final String APPLE_ISSUER = "https://appleid.apple.com";
 	private static final String APPLE_SUB = "001672.9c4f1a33be7d4e1fb0c2.0913";
-	private static final String TENANT_NAMESPACE = "/tenants/drpepper";
+	private static final String TENANT_NAMESPACE = "/tenants/dr-pepper";
 	private static final String TENANT_ISSUER = "https://login.drpepper.example/oidc";
 	private static final Caller CALLER = new Caller("", "test-req");
 
@@ -106,6 +106,9 @@ class DeviceWebauthnLinkTest {
 
 	@BeforeEach
 	void setUp() throws Exception {
+		PeopleTenant.seed(configMap, List.of());
+		var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { });
+		TestTenants.create(admin, configMap, TENANT_NAMESPACE);
 		keyRotator = new KeyRotator(
 				3600, 86_400,
 				verifyingKeys::add,

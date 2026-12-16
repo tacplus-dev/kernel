@@ -111,7 +111,12 @@ class SessionCredentialTest {
 	}
 
 	private void startService(IdentityGraph graph, PrincipalMap principals) {
-		startService(graph, principals, new ConfigMap(new InMemoryManager()));
+		var config = new ConfigMap(new InMemoryManager());
+		PeopleTenant.seed(config, List.of());
+		var admin = new TenantAdminServiceImpl(config, () -> TRUST_DOMAIN, () -> { });
+		TestTenants.create(admin, config, ACME);
+		TestTenants.create(admin, config, BETA);
+		startService(graph, principals, config);
 	}
 
 	private void startService(IdentityGraph graph, PrincipalMap principals, ConfigMap config) {

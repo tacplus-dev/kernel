@@ -263,7 +263,9 @@ class TenantUniConfigAcceptanceTest {
 
 	private static TenantConfig withSecrets(TenantConfig original, String secret) {
 		var cfg = original.toBuilder();
-		cfg.getOauthBuilder().setSigninIdpClientSecret(secret).getProvidersBuilder(0).setClientSecret(secret);
+		boolean redacted = MARKER.equals(secret);
+		cfg.getOauthBuilder().setSigninIdpClientSecret(secret).setSigninIdpClientSecretRedacted(redacted)
+				.getProvidersBuilder(0).setClientSecret(secret).setClientSecretRedacted(redacted);
 		return cfg.build();
 	}
 
@@ -354,7 +356,20 @@ class TenantUniConfigAcceptanceTest {
 	@Test
 	void markersPreserveBothStoredSecrets() {
 		write(configured(ACME, one));
-		write(as(EDITOR, ACME, UPDATE), ACME, withSecrets(read(), MARKER));
+		write(as(EDITOR, ACME, UPDATE), ACME, read());
+		assertSecrets(oauthRead(), one);
+	}
+
+	@Test
+	void rotationWithARedactedFlagFailsWithoutChangingEitherSecret() throws Exception {
+		write(configured(ACME, one));
+		var exported = read();
+		var changed = exported.toBuilder();
+		changed.getOauthBuilder().setSigninIdpClientSecret(two);
+		var error = expect(Status.Code.INVALID_ARGUMENT, () -> write(as(EDITOR, ACME, UPDATE), ACME, changed.build()));
+		assertNoSentinel(error, one, two);
+		reload();
+		assertEquals(exported, read());
 		assertSecrets(oauthRead(), one);
 	}
 
@@ -400,7 +415,7 @@ class TenantUniConfigAcceptanceTest {
 		assertEquals(before, oauthRead());
 
 		idp.setIssuer("https://other.example.com");
-		changed.getOauthBuilder().setSigninIdpClientSecret(two);
+		changed.getOauthBuilder().setSigninIdpClientSecret(two).clearSigninIdpClientSecretRedacted();
 		write(changed.build());
 		reload();
 		assertEquals(two, oauthRead().getSigninIdpClientSecret());

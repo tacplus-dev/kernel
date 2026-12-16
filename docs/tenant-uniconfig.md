@@ -50,17 +50,16 @@ principal. A separately authorized grant administrator may, within its own deleg
   their writes are unchanged (tested). A verified token is required: a handler call with no Caller changes no
   authority.
 
-Secrets are write-only. These are `oauth.providers[].client_secret` and `oauth.signin_idp_client_secret`. To keep a
-stored secret, send back the `REDACTED` value you read. Kernel keeps the stored value when the provider's
-`issuer_url` and `client_id` match the stored ones. Otherwise the write is refused with INVALID_ARGUMENT naming the
-field. A restore onto a new tenant therefore needs each secret supplied separately. Leaving a secret empty is refused
-by the generated validation, because the fields are required. Runtime readers (oauth's tenant-pinned read of
-`ConfigState.tenant_configs`) still get the full value.
+Secrets are write-only. The generated `redactTenantConfig` returns `REDACTED` and a true companion flag
+for each populated `oauth.providers[].client_secret` and `oauth.signin_idp_client_secret`. To retain a secret,
+send the marker back unchanged. Kernel requires a stored secret for the same issuer and client ID. An ambiguous
+provider match or a missing stored secret fails with `INVALID_ARGUMENT`. A restore onto a new tenant requires
+supplying each secret separately.
 
-The redaction is written by hand in `TenantConfigSecrets`. oauth has not marked these fields sensitive, so tacplus
-generates no redactor for TenantConfig. Kernel cannot mark another package's fields (kernel#71). Once oauth marks them,
-the generated `redactTenantConfig` replaces it. `TenantConfigSecretsTest` fails on any new secret-named field in
-TenantConfig that is not handled.
+To rotate a secret, supply its new value and clear its `client_secret_redacted` or
+`signin_idp_client_secret_redacted` flag. A true flag paired with any value other than the marker is invalid.
+Kernel resolves markers and clears the flags before checking authority or persisting the full tenant configuration.
+Runtime readers such as OAuth receive the full values.
 
 ## Gaps the tests show (not fixed)
 
@@ -72,7 +71,7 @@ TenantConfig that is not handled.
 ### RPCs (kernel.proto, TenantAdmin)
 
 ```proto
-// GetConfig: the sanitized export (the generated redactor once oauth marks its secrets), plus lifecycle metadata.
+// GetConfig: the sanitized export (the generated redactor), plus lifecycle metadata.
 rpc GetConfig(GetConfigRequest) returns (TenantConfigView);              // KERNEL_TENANT_ADMIN_GET_CONFIG
 // SetConfig: full replacement. Omission deletes. Markers resolve as above.
 rpc SetConfig(SetConfigRequest) returns (SetConfigResponse);             // KERNEL_TENANT_ADMIN_SET_CONFIG

@@ -19,6 +19,7 @@ import com.github.tacplusdev.kernel.model.types.services.oauth.Oauth;
 import com.github.tacplusdev.kernel.model.types.services.opa.Opa;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.opalib.Opalib;
+import com.github.tacplusdev.kernel.model.types.sys.signin.Signin;
 import com.github.tacplusdev.kernel.tacplusbackend.SecurityAuthenticator;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.CaMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
@@ -369,6 +370,44 @@ class TenantUniConfigAcceptanceTest {
 	}
 
 	@Test
+	void signInMarkerFollowsOnlyTheSameIssuerAndClient() throws Exception {
+		var cfg = configured(ACME, one).toBuilder();
+		var signin = TestTenants.signInSettings(Signin.Provider.PROVIDER_CUSTOM).getSignin().toBuilder();
+		signin.getIdpBuilder().setProtocol(Signin.IdpProtocol.IDP_PROTOCOL_OIDC)
+				.setIssuer("https://company.example.com").setClientId("original")
+				.setSubjectClaim("sub").setSubjectNonReassignable(true);
+		cfg.getOauthBuilder().setSignin(signin);
+		write(cfg.build());
+		write(read());
+		assertSecrets(oauthRead(), one);
+
+		var before = oauthRead();
+		var changed = read().toBuilder();
+		var idp = changed.getOauthBuilder().getSigninBuilder().getIdpBuilder();
+		idp.setIssuer("https://other.example.com");
+		var error = expect(Status.Code.INVALID_ARGUMENT, () -> write(changed.build()));
+		assertNamesField(error, "signinidpclientsecret");
+		assertNoSentinel(error, one);
+		idp.setIssuer(signin.getIdp().getIssuer()).setClientId("replacement");
+		var clientError = expect(Status.Code.INVALID_ARGUMENT, () -> write(changed.build()));
+		assertNamesField(clientError, "signinidpclientsecret");
+		assertNoSentinel(clientError, one);
+		var removed = read().toBuilder();
+		removed.getOauthBuilder().clearSignin();
+		var removalError = expect(Status.Code.INVALID_ARGUMENT, () -> write(removed.build()));
+		assertTrue(removalError.getStatus().getDescription().contains("clear"));
+		assertEquals(before, oauthRead());
+
+		idp.setIssuer("https://other.example.com");
+		changed.getOauthBuilder().setSigninIdpClientSecret(two);
+		write(changed.build());
+		reload();
+		assertEquals(two, oauthRead().getSigninIdpClientSecret());
+		assertEquals(one, oauthRead().getProviders(0).getClientSecret());
+		assertNoSentinel(read(), one, two);
+	}
+
+	@Test
 	void replacementRotatesBothRuntimeSecrets() {
 		write(configured(ACME, one));
 		assertSecrets(oauthRead(), one);
@@ -387,6 +426,30 @@ class TenantUniConfigAcceptanceTest {
 		outputs.add(expect(Status.Code.PERMISSION_DENIED, () -> read(as(EDITOR, ACME, UPDATE), ACME)));
 		assertSecrets(oauthRead(), two);
 		assertAll(outputs.stream().map(output -> () -> assertNoSentinel(output, one, two)));
+	}
+
+	@Test
+	void rotatedSecretsSurviveDiskReload() throws Exception {
+		write(configured(ACME, one));
+		write(as(EDITOR, ACME, UPDATE), ACME, withSecrets(read(), two));
+		reload();
+		var runtime = oauthRead();
+		var exported = read();
+		assertEquals(1, runtime.getProvidersCount());
+		assertEquals(1, exported.getOauth().getProvidersCount());
+		// Boolean checks only: assertEquals would print a secret value when it fails.
+		assertAll(
+				() -> assertTrue(two.equals(runtime.getProviders(0).getClientSecret()),
+						"recovered provider client_secret must be the replacement"),
+				() -> assertTrue(two.equals(runtime.getSigninIdpClientSecret()),
+						"recovered signin_idp_client_secret must be the replacement"),
+				() -> assertFalse(JsonFormat.printer().print(runtime).contains(one),
+						"recovered runtime config must not hold the old secret"),
+				() -> assertTrue(MARKER.equals(exported.getOauth().getProviders(0).getClientSecret()),
+						"provider client_secret must read back as the redaction marker"),
+				() -> assertTrue(MARKER.equals(exported.getOauth().getSigninIdpClientSecret()),
+						"signin_idp_client_secret must read back as the redaction marker"),
+				() -> assertNoSentinel(exported, one, two));
 	}
 
 	/** Characterizes today's behaviour; it must be inverted when secret omission is supported on this write API. */
@@ -648,13 +711,21 @@ class TenantUniConfigAcceptanceTest {
 		assertEquals(withSecrets(initial, MARKER), exported);
 		assertNoSentinel(exported, one);
 		recreate(parent, first);
-		var error = expect(Status.Code.INVALID_ARGUMENT, () -> write(parent, DISPO, exported));
+		reload();
+		var restoreParent = parentAdmin();
+		expect(Status.Code.NOT_FOUND, () -> read(restoreParent, DISPO));
+		var error = expect(Status.Code.INVALID_ARGUMENT, () -> write(restoreParent, DISPO, exported));
 		assertNamesField(error, "clientsecret");
-		assertNoSentinel(error, one);
-		expect(Status.Code.NOT_FOUND, () -> read(parent, DISPO));
-		assertNoSentinel(write(parent, DISPO, withSecrets(exported, one)), one);
-		assertEquals(exported, read(parent, DISPO));
-		assertSecrets(oauthRead("/system", DISPO), one);
+		assertNoSentinel(error, one, two);
+		expect(Status.Code.NOT_FOUND, () -> read(restoreParent, DISPO));
+		assertNoSentinel(write(restoreParent, DISPO, withSecrets(exported, two)), one, two);
+		reload();
+		var restored = read(parentAdmin(), DISPO);
+		assertNoSentinel(restored, one, two);
+		assertEquals(exported, restored);
+		var runtime = oauthRead("/system", DISPO);
+		assertSecrets(runtime, two);
+		assertNoSentinel(runtime, one);
 	}
 
 	@Test
@@ -673,9 +744,74 @@ class TenantUniConfigAcceptanceTest {
 	}
 
 	@Test
-	@Disabled("kernel#35: no granular setter RPC exists yet; design only")
-	void granularSetterOrderPreservesExport() {
-		// From fresh disposable tenants apply the same granular setters in opposite orders and compare Get payloads.
+	void grantUpdateAndExplicitCarryForwardReproduceWholeExport() throws Exception {
+		var seed = Kernel.BootstrapTenant.newBuilder().setName("acme").setTid("acme0001").build();
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(seed));
+		var root = as("cred-pair:root", "/", fullGrants());
+		var whole = addPair(configured(ACME, one), "cp-added", grants(GET));
+		write(root, ACME, whole);
+		reload();
+		assertEquals("acme0001", configMap.getTenants(ACME).getTid());
+		var expected = read();
+		assertNoSentinel(expected, one);
+		assertEquals(withSecrets(whole, MARKER), expected);
+		assertSecrets(oauthRead(), one);
+
+		// The grant RPC changes only the pairs in an existing configuration.
+		var admin = recreateAcme("acme0002", expected);
+		var base = configured(ACME, two);
+		write(admin, ACME, base);
+		assertEquals(withSecrets(base, MARKER), read(admin, ACME));
+		updateGrants(admin, whole);
+		reload();
+		assertEquals("acme0002", configMap.getTenants(ACME).getTid());
+		var restored = read();
+		assertNoSentinel(restored, one, two);
+		assertEquals(expected, restored);
+		assertSecrets(oauthRead(), two);
+
+		// A full replacement must carry forward any grants the caller wants to keep.
+		var third = "sentinel-secret-THREE-" + UUID.randomUUID();
+		admin = recreateAcme("acme0003", expected);
+		updateGrants(admin, whole);
+		reload();
+		var grantsOnly = read();
+		assertEquals(whole.getKernel().getCredPairsList(), grantsOnly.getKernel().getCredPairsList());
+		assertFalse(grantsOnly.hasOauth());
+		var replacement = configured(ACME, third);
+		var retained = replacement.toBuilder();
+		retained.getKernelBuilder().clearCredPairs().addAllCredPairs(grantsOnly.getKernel().getCredPairsList());
+		write(as("cred-pair:root", "/", fullGrants()), ACME, retained.build());
+		reload();
+		assertEquals("acme0003", configMap.getTenants(ACME).getTid());
+		var roundTrip = read();
+		assertNoSentinel(roundTrip, one, two, third);
+		assertEquals(expected, roundTrip);
+		assertSecrets(oauthRead(), third);
+
+		// Omitting cp-added from a later replacement drops it.
+		write(as("cred-pair:root", "/", fullGrants()), ACME, replacement);
+		reload();
+		var withoutAddedPair = read();
+		assertNoSentinel(withoutAddedPair, one, two, third);
+		assertEquals(withSecrets(replacement, MARKER), withoutAddedPair);
+		assertNotEquals(expected, withoutAddedPair);
+		assertSecrets(oauthRead(), third);
+	}
+
+	private TenantAdminBlockingStub recreateAcme(String tid, TenantConfig redacted) throws Exception {
+		var root = as("cred-pair:root", "/", fullGrants());
+		root.deleteTenant(Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(ACME).build());
+		// Top-level tenants come from the registry or bootstrap, not CreateTenant.
+		var seed = Kernel.BootstrapTenant.newBuilder().setName("acme").setTid(tid).build();
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(seed));
+		expect(Status.Code.NOT_FOUND, () -> read(root, ACME));
+		// The marker cannot recover a secret from a previous tenant with this name.
+		var error = expect(Status.Code.INVALID_ARGUMENT, () -> write(root, ACME, redacted));
+		assertNamesField(error, "clientsecret");
+		assertNoSentinel(error, one, two);
+		expect(Status.Code.NOT_FOUND, () -> read(root, ACME));
+		return root;
 	}
 
 	@Test
@@ -685,7 +821,7 @@ class TenantUniConfigAcceptanceTest {
 	}
 
 	@Test
-	@Disabled("kernel#35: no UpdateConfig or granular setter RPC exists yet; design only")
+	@Disabled("kernel#35: no partial UpdateConfig RPC exists yet; design only")
 	void mixedWritesReproduceExport() {
 		// Recreate, replace the baseline, apply a partial and a granular edit, then compare the equivalent Get payloads.
 	}

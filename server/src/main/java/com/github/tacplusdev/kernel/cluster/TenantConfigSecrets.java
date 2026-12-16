@@ -67,6 +67,13 @@ final class TenantConfigSecrets {
                 throw new ProtoException(ProtoException.INVALID_ARGUMENT,
                         "oauth.signin_idp_client_secret is the redaction marker and no secret is stored: supply the secret");
             }
+            var previous = stored.getOauth().getSignin().getIdp();
+            var next = oauth.getSignin().getIdp();
+            if (!previous.getIssuer().equals(next.getIssuer()) || !previous.getClientId().equals(next.getClientId())) {
+                throw new ProtoException(ProtoException.INVALID_ARGUMENT,
+                        "oauth.signin_idp_client_secret cannot retain the stored secret for a different issuer"
+                                + " or client_id: supply or clear the secret");
+            }
             oauth.setSigninIdpClientSecret(secret);
         }
         return result.build();

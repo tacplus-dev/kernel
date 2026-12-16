@@ -8,6 +8,7 @@ import com.github.tacplusdev.kernel.model.MetaData;
 
 import com.github.tacplusdev.kernel.graphs.hazelcast.HazelcastManager;
 // StateServer is in this package
+import com.github.tacplusdev.kernel.model.chassis.diskstore.DiskStoreException;
 import com.github.tacplusdev.kernel.model.chassis.x509.ImmutableCertChain;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
@@ -62,6 +63,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.Callable;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -392,50 +394,15 @@ public class ClusterServer {
 		this.identitySnapshot = new IdentitySnapshot(
 				cfg.getDiskDir(),
 				keyRotator,
-				() -> {
-					try {
-						return new java.util.ArrayList<>(identityState.proto().getVerifyingKeysList());
-					} catch (Exception e) {
-						logger.warn("Failed to read verifying keys for snapshot: {}", e.getMessage());
-						return List.of();
-					}
-				},
-				() -> {
-					try {
-						return caState.proto();
-					} catch (Exception e) {
-						logger.warn("Failed to read Ca for snapshot: {}", e.getMessage());
-						return Kernel.Ca.getDefaultInstance();
-					}
-				},
-				() -> {
-					try {
-						return snapshotConfigState(kernelConfigMap);
-					} catch (Exception e) {
-						logger.warn("Failed to read ConfigState for snapshot: {}", e.getMessage());
-						return Kernel.ConfigState.getDefaultInstance();
-					}
-				},
-				() -> {
-					try {
-						return new java.util.ArrayList<>(workloadState.proto().getRevocationsList());
-					} catch (Exception e) {
-						logger.warn("Failed to read revocations for snapshot: {}", e.getMessage());
-						return List.of();
-					}
-				},
+				snapshotReader("verifying keys", () -> identityState.proto().getVerifyingKeysList()),
+				snapshotReader("Ca", caState::proto),
+				snapshotReader("ConfigState", () -> snapshotConfigState(kernelConfigMap)),
+				snapshotReader("revocations", () -> workloadState.proto().getRevocationsList()),
 				// Standing delegation grants have a real live store now (liveGrants,
 				// above), seeded from Config.grants at boot — the snapshot round-trip
 				// this supplier feeds is genuinely populated as of item 6, piece B.
 				() -> java.util.List.copyOf(liveGrants),
-				() -> {
-					try {
-						return principalState.proto();
-					} catch (Exception e) {
-						logger.warn("Failed to read the principal registry for snapshot: {}", e.getMessage());
-						return Kernel.PrincipalState.getDefaultInstance();
-					}
-				},
+				snapshotReader("the principal registry", principalState::proto),
 				tenantRegistry::entries);
 
 		// Load the identity snapshot from disk and rehydrate Hazelcast-backed state before
@@ -921,7 +888,7 @@ public class ClusterServer {
 					kernelConfigMap,
 					workloadState,
 					principalState,
-					this::saveIdentitySnapshot,
+					identitySnapshot,
 					kubernetesTokenVerifier,
 					kubernetesTokenAudience(cfg),
 					webauthnRelyingParty());
@@ -1078,7 +1045,7 @@ public class ClusterServer {
 			// records its tid in the fleet's tenantdeletion.TenantDeletions.
 			var tenantDeletionsMap = backendServers.sys().getTenantDeletionsMap();
 			var tenantAdminImpl = new TenantAdminServiceImpl(
-					kernelConfigMap, () -> spiffeTrustDomain, this::saveIdentitySnapshot,
+					kernelConfigMap, () -> spiffeTrustDomain, identitySnapshot,
 					identityService::purgeDeletedTenant,
 					() -> TenantIds.recordDeletions(kernelConfigMap, tenantDeletionsMap));
 			var tenantAdminWrapper = new TenantAdmin(tenantAdminImpl, kernelAuthorizer);
@@ -1426,6 +1393,17 @@ public class ClusterServer {
 		}
 	}
 
+	// An empty fallback here would overwrite even the recovery copies on erasure.
+	static <T> Supplier<T> snapshotReader(String field, Callable<T> reader) {
+		return () -> {
+			try {
+				return reader.call();
+			} catch (Exception e) {
+				throw DiskStoreException.io("Failed to read " + field + " for snapshot", e);
+			}
+		};
+	}
+
 	/** Writes kernel's identity snapshot to disk; safe to call from any thread. */
 	private void saveIdentitySnapshot() {
 		if (identitySnapshot != null) {
@@ -1628,6 +1606,11 @@ public class ClusterServer {
 		}
 		try {
 			for (Kernel.Person person : snapshot.getPeopleList()) {
+				// Older snapshots kept a second copy of the survivor's personal links
+				// on each merge redirect. It must not outlive an unlink or deletion.
+				if (!person.getMergedIntoXid().isEmpty() && person.getLinksCount() != 0) {
+					person = person.toBuilder().clearLinks().build();
+				}
 				principalState.putPeople(
 						Objects.requireNonNull(person.getXid(), "person.xid"), person);
 			}

@@ -449,7 +449,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 * snapshot reads WorkloadState.revocations, but nothing else on this path
 	 * triggers a snapshot.
 	 */
-	private final Runnable writeIdentitySnapshot;
+	private final SnapshotWriter writeIdentitySnapshot;
 	/**
 	 * PrincipalState boundary access — the people registry whose device
 	 * credentials the {@code AUTH_BROKER_KIND_DEVICE} mint reads. Required, never null, for the same reason as {@link #workloadMap}:
@@ -489,7 +489,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			ConfigMap configMap,
 			WorkloadMap workloadMap,
 			PrincipalMap principalMap,
-			Runnable writeIdentitySnapshot,
+			SnapshotWriter writeIdentitySnapshot,
 			@Nullable KubernetesTokenVerifier kubernetesTokenVerifier,
 			@Nullable String kubernetesTokenAudience,
 			@Nullable WebauthnProof.RelyingParty webauthnRelyingParty) {
@@ -5581,7 +5581,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			throw new StatusException(Status.INTERNAL,
 					"failed to record revocation for " + targetSpiffeId + ": " + e.getMessage());
 		}
-		writeIdentitySnapshot.run();
+		writeIdentitySnapshot.save();
 
 		logger.info("WorkloadRevoke: caller={}, target={}", callerSub, targetSpiffeId);
 	}
@@ -5670,7 +5670,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			throw new StatusException(Status.INTERNAL,
 					"failed to record revocation for grant " + grantId + ": " + e.getMessage());
 		}
-		writeIdentitySnapshot.run();
+		writeIdentitySnapshot.save();
 
 		logger.info("RevokeGrant: grant_id={}, caller={}, subject={}, delegate={}, revoked_at_ms={}",
 				grantId, rawCallerSub, grant.getSubject(), grant.getDelegateName(), revokedAtMs);

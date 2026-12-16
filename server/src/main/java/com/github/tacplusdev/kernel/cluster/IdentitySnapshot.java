@@ -36,7 +36,7 @@ import org.slf4j.LoggerFactory;
  * IdentitySnapshot wraps the tacplus-generated diskstore UC1 helpers for
  * kernel's OWN whole-state snapshot ({@code KernelDiskState}) — signing keys,
  * the public verifying set, the cluster CA + per-service intermediate CAs, the
- * tenant/project tree, workload revocations, standing delegation grants, and
+ * tenant/project tree, workload revocations, standing grant revocations, and
  * the people registry (people, their devices, the link index and the tenant
  * user links) — written as one atomic object on the
  * kernel's local volume. Ephemeral, rebuilt-at-runtime state (cluster
@@ -133,6 +133,7 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
     // One synchronized writer owns this volume. Restore only while stopped.
     // Null means the outcome of any previous write must be read from disk.
     private List<Kernel.TenantIdRow> durableTenantIds;
+    private List<Kernel.GrantRevocation> durableGrantRevocations;
     private final KeyRotator keyRotator;
     private final Supplier<List<JwkOuterClass.Jwk>> verifyingKeysReader;
     private final Supplier<Kernel.Ca> caReader;
@@ -365,14 +366,14 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
         requireFormat(state);
         if (state == null) {
             finishErasure(null, false);
-            durableTenantIds = List.of();
+            rememberReservations(null);
             logger.info("No kernel disk snapshot at {} — cold start", base);
             return null;
         }
         logger.info(
                 "Loaded kernel disk snapshot from {}: signing_keys={}, verifying_keys={}, "
                         + "ca_certs={}, service_cas={}, tenants={}, tenant_configs={}, "
-                        + "project_configs={}, revocations={}, grants={}, "
+                        + "project_configs={}, revocations={}, grant_revocations={}, "
                         + "personal_principals={}, people={}, tenant_registry={}",
                 base,
                 state.getSigningKeysCount(),
@@ -383,7 +384,7 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
                 state.getTenantConfigsCount(),
                 state.getProjectConfigsCount(),
                 state.getWorkloadRevocationsCount(),
-                state.getGrantsCount(),
+                state.getGrantRevocationsCount(),
                 state.getPersonalPrincipalsCount(),
                 state.getPeopleCount(),
                 state.getTenantRegistryCount());
@@ -410,7 +411,7 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
             PeopleIdentityGraph.validateMemberships(state.getPeopleState());
         }
         firstLoginFence = state.getFirstLoginFence();
-        durableTenantIds = state.getTenantIdsList();
+        rememberReservations(state);
         return state;
     }
 
@@ -421,8 +422,12 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
     // Bind the intent to this exact replacement. A crash before the active
     // write, a missing row or an operator restore is not evidence of erasure.
     private static byte[] fingerprint(Kernel.KernelDiskState state) {
+        return sha256(state.toByteArray());
+    }
+
+    private static byte[] sha256(byte[] bytes) {
         try {
-            return MessageDigest.getInstance("SHA-256").digest(state.toByteArray());
+            return MessageDigest.getInstance("SHA-256").digest(bytes);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
@@ -497,9 +502,12 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
         }
     }
 
-    private static Map<String, Kernel.TenantIdRow> indexTenantIds(Kernel.KernelDiskState state) {
+    private static Map<String, Kernel.TenantIdRow> indexTenantIds(Kernel.KernelDiskStateOrBuilder state) {
         var rows = new HashMap<String, Kernel.TenantIdRow>();
         for (var row : state.getTenantIdsList()) {
+            if (row.getTenantNamespace().isEmpty() != (row.getTombstonedAtMs() > 0)) {
+                throw DiskStoreException.invalidData("Only live tenant IDs must carry a namespace");
+            }
             if (rows.put(row.getTid(), row) != null) {
                 throw DiskStoreException.invalidData("Duplicate tenant ID in snapshot");
             }
@@ -507,10 +515,15 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
         return rows;
     }
 
+    private void rememberReservations(Kernel.KernelDiskState state) {
+        durableTenantIds = state == null ? List.of() : state.getTenantIdsList();
+        durableGrantRevocations = state == null ? List.of() : state.getGrantRevocationsList();
+    }
+
     // Tenant IDs are permanent even after deletion. A successful but partial
     // live read must not displace the last durable reservation. Registry
     // entries, unlike these rows, can legitimately be removed.
-    private void requirePermanentTenantIds(Kernel.KernelDiskState next) {
+    private void requirePermanentTenantIds(Kernel.KernelDiskStateOrBuilder next) {
         if (durableTenantIds == null) {
             var prior = DiskStores.loadKernelDiskState(base, NS);
             requireFormat(prior);
@@ -520,16 +533,39 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
             if (prior != null) {
                 indexTenantIds(prior);
             }
-            durableTenantIds = prior == null ? List.of() : prior.getTenantIdsList();
+            rememberReservations(prior);
         }
         var rows = indexTenantIds(next);
         for (var old : durableTenantIds) {
             var row = rows.get(old.getTid());
-            if (row == null || !old.getTenantNamespace().equals(row.getTenantNamespace())
-                    || (old.getTombstonedAtMs() != 0 && row.getTombstonedAtMs() == 0)) {
+            if (row == null || row.getCreatedAtMs() != old.getCreatedAtMs()
+                    || (row.getTombstonedAtMs() == 0 && !old.getTenantNamespace().equals(row.getTenantNamespace()))
+                    || (old.getTombstonedAtMs() != 0 && row.getTombstonedAtMs() != old.getTombstonedAtMs())) {
                 throw DiskStoreException.invalidData("Snapshot would lose a permanent tenant ID reservation");
             }
         }
+    }
+
+    // Fleet config owns the catalog. Removing a grant from config must not
+    // undo a revocation if the same ID appears in a later deployment.
+    private void addGrantRevocations(Kernel.KernelDiskState.Builder next) {
+        var revoked = new java.util.TreeMap<String, Kernel.GrantRevocation>();
+        for (var row : durableGrantRevocations) {
+            revoked.put(row.getGrantIdSha256(), row);
+        }
+        if (grantsReader != null) {
+            for (var grant : grantsReader.get()) {
+                if (grant.getRevokedAtMs() == 0) continue;
+                String id = grantKey(grant.getId());
+                revoked.putIfAbsent(id, Kernel.GrantRevocation.newBuilder()
+                        .setGrantIdSha256(id).setRevokedAtMs(grant.getRevokedAtMs()).build());
+            }
+        }
+        next.addAllGrantRevocations(revoked.values());
+    }
+
+    static String grantKey(String id) {
+        return java.util.HexFormat.of().formatHex(sha256(id.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
 
     @Override
@@ -624,9 +660,6 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
             if (revocationsReader != null) {
                 b.addAllWorkloadRevocations(revocationsReader.get());
             }
-            if (grantsReader != null) {
-                b.addAllGrants(grantsReader.get());
-            }
             if (principalStateReader != null || companies != null) {
                 Kernel.PrincipalState principals = companies == null ? principalStateReader.get() : companies.proto();
                 // personal_principals and tenant_user_links are never written:
@@ -646,9 +679,10 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
                 b.setClusterId(clusterId).setPeopleState(companyPeople == null ? peopleReader.get() : companyPeople.proto())
                         .setFirstLoginFence(firstLoginFence);
             }
+            requirePermanentTenantIds(b);
+            addGrantRevocations(b);
             var state = b.build();
             requireFormat(state);
-            requirePermanentTenantIds(state);
             if (erasureOwed) {
                 finishErasure(beginErasure(state), true);
                 erasureOwed = false;
@@ -664,7 +698,7 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
                 DiskStores.saveKernelDiskState(base, NS, state, Snapshot.Opts.defaults());
                 committedWrites++;
             }
-            durableTenantIds = state.getTenantIdsList();
+            rememberReservations(state);
             if (directory != null) {
                 var view = directoryOf(state);
                 if (!view.equals(directory.getDirectory())) {

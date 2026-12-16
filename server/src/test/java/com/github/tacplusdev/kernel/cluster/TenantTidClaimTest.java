@@ -163,8 +163,8 @@ class TenantTidClaimTest {
 		// A top-level tenant comes from the tenant registry, which seeds it as a
 		// bootstrap tenant (kernel#69); acme and beta take minted tids.
 		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(
-				Kernel.BootstrapTenant.newBuilder().setName("acme").build(),
-				Kernel.BootstrapTenant.newBuilder().setName("beta").build(),
+				Kernel.BootstrapTenant.newBuilder().setName("acme").setTid("acme0001").build(),
+				Kernel.BootstrapTenant.newBuilder().setName("beta").setTid("beta0001").build(),
 				Kernel.BootstrapTenant.newBuilder().setName("gamma").setTid(GAMMA_TID).build()));
 		acmeTid = configMap.getTenants(ACME_NS).getTid();
 		assertTrue(acmeTid.matches("^[a-z][0-9a-z]{7}$"), acmeTid);
@@ -501,18 +501,11 @@ class TenantTidClaimTest {
 		assertTokensAfterRecreation(oldLogin, oldOffline, replacement.getTid());
 	}
 
-	/**
-	 * A namespace a deployment names without a kernel tenant record still mints
-	 * (kernel#19), with no tid to stamp: the token carries no claim, and the
-	 * generated readers refuse a tenant-scoped call without one.
-	 */
 	@Test
-	void aTenantKernelHasNoRecordOfMintsWithoutATid() throws Exception {
+	void unrecordedTenantCannotMintWithoutATid() {
 		opaNamespace = "/tenants/unrecorded";
-		TokenWrapper token = accessToken(tenantIdpLogin());
-
-		assertEquals("/tenants/unrecorded", token.getNamespace());
-		assertNoTid(token);
+		var refused = assertThrows(ProtoException.class, this::tenantIdpLogin);
+		assertEquals(ProtoException.PERMISSION_DENIED, refused.getCode());
 	}
 
 	// ------------------------------------------------------------------

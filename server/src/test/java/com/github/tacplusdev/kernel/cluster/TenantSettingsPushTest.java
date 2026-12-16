@@ -85,7 +85,8 @@ class TenantSettingsPushTest {
 		String ns = "/tenants/legacy";
 		configMap.putTenants(ns, Kernel.Tenant.newBuilder().setName("legacy").build());
 		configMap.putTenantConfigs(ns, Kernel.TenantConfigEntry.newBuilder().setTenantName(ns).build());
-		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(legacy));
+		org.junit.jupiter.api.Assertions.assertThrows(com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException.class,
+				() -> TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(legacy)));
 		settings = newKernel(false, GAMMA, legacy);
 		assertEquals("", configMap.getTenants(ns).getTid());
 

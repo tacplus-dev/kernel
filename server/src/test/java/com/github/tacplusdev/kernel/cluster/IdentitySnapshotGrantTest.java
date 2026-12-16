@@ -20,11 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
-/**
- * Round-trips standing delegation grants through the kernel disk snapshot:
- * {@link IdentitySnapshot#save()} must write {@code KernelDiskState.grants}
- * and {@link IdentitySnapshot#load()} must return them intact.
- */
+/** Only revocations survive outside the deployment-owned grant catalog. */
 class IdentitySnapshotGrantTest {
 
 	private static Kernel.Grant grant() {
@@ -47,7 +43,7 @@ class IdentitySnapshotGrantTest {
 	}
 
 	@Test
-	void grantSurvivesSaveAndLoad(@TempDir Path dir) {
+	void activeGrantRemainsOnlyInConfig(@TempDir Path dir) {
 		Kernel.Grant expected = grant();
 
 		IdentitySnapshot p = new IdentitySnapshot(
@@ -56,19 +52,19 @@ class IdentitySnapshotGrantTest {
 
 		Kernel.KernelDiskState loaded = p.load();
 		assertNotNull(loaded, "snapshot should load back");
-		assertEquals(1, loaded.getGrantsCount());
-		assertEquals(expected, loaded.getGrants(0));
+		assertEquals(0, loaded.getGrantRevocationsCount());
 	}
 
 	@Test
 	void inlineErasureRetiresArchivesWhenDiskCodecDropsUnknownFields(@TempDir Path dir) throws Exception {
-		var previous = grant().toBuilder().setSubject("removed@example.com").build();
-		new IdentitySnapshot(dir.toString(), null, null, null, null, null, () -> List.of(previous), null).save();
+		var previous = Kernel.WorkloadRevocation.newBuilder()
+				.setSpiffeId("spiffe://test/system/services/removed").setRevokedBy("removed@example.com").build();
+		new IdentitySnapshot(dir.toString(), null, null, null, null, () -> List.of(previous), null, null).save();
 
 		var unknown = UnknownFieldSet.newBuilder().mergeVarintField(300, 1).build();
-		var current = grant().toBuilder().setUnknownFields(unknown).build();
+		var current = previous.toBuilder().setRevokedBy("active@example.com").setUnknownFields(unknown).build();
 		var snapshot = new IdentitySnapshot(
-				dir.toString(), null, null, null, null, null, () -> List.of(current), null);
+				dir.toString(), null, null, null, null, () -> List.of(current), null, null);
 		snapshot.saveAfterErasure();
 
 		try (var files = Files.walk(dir)) {
@@ -76,19 +72,21 @@ class IdentitySnapshotGrantTest {
 				assertFalse(Files.readString(file).contains("removed@example.com"));
 			}
 		}
-		assertEquals(List.of(grant()), snapshot.load().getGrantsList());
+		assertEquals(List.of(current.toBuilder().setUnknownFields(UnknownFieldSet.getDefaultInstance()).build()),
+				snapshot.load().getWorkloadRevocationsList());
 	}
 
 	@Test
 	void restartCompletesErasureWhenTheGeneratedDiskCodecDropsUnknownFields(@TempDir Path dir) throws Exception {
-		var previous = grant().toBuilder().setSubject("removed@example.com").build();
+		var previous = Kernel.WorkloadRevocation.newBuilder()
+				.setSpiffeId("spiffe://test/system/services/removed").setRevokedBy("removed@example.com").build();
 		var snapshot = new IdentitySnapshot(
-				dir.toString(), null, null, null, null, null, () -> List.of(previous), null);
+				dir.toString(), null, null, null, null, () -> List.of(previous), null, null);
 		snapshot.save();
 		// A newer peer can send fields the local protobuf reader preserves but the disk JSON omits.
 		var unknown = UnknownFieldSet.newBuilder().mergeVarintField(300, 1).build();
 		var state = Kernel.KernelDiskState.newBuilder()
-				.addGrants(grant().toBuilder().setUnknownFields(unknown))
+				.setUnknownFields(unknown)
 				.addCaCerts(X509.X509Cert.newBuilder().setBase64("Y2E="))
 				.addTenants(Kernel.Tenant.newBuilder().setName("acme").setTid("abcd1234"))
 				.addPairwiseIds(Kernel.PairwiseIdRow.newBuilder()
@@ -99,7 +97,7 @@ class IdentitySnapshotGrantTest {
 		snapshot.beginErasure(state);
 
 		var restarted = new IdentitySnapshot(dir.toString(), null, null, null, null, null, List::of, null);
-		assertEquals(state.toBuilder().setGrants(0, grant()).build(), restarted.load());
+		assertEquals(state.toBuilder().setUnknownFields(UnknownFieldSet.getDefaultInstance()).build(), restarted.load());
 		try (var files = Files.walk(dir)) {
 			for (var file : files.filter(Files::isRegularFile).toList()) {
 				assertFalse(Files.readString(file).contains("removed@example.com"));
@@ -120,6 +118,37 @@ class IdentitySnapshotGrantTest {
 
 		Kernel.KernelDiskState loaded = p.load();
 		assertNotNull(loaded);
-		assertEquals(0, loaded.getGrantsCount());
+		assertEquals(0, loaded.getGrantRevocationsCount());
+	}
+
+	@Test
+	void configRemovalCannotRestoreARevokedGrant(@TempDir Path dir) throws Exception {
+		var active = grant().toBuilder().setId("grant-retired-sample")
+				.setDelegateNamespace("/tenants/retired-sample").build();
+		var revoked = active.toBuilder().setRevokedAtMs(1234).build();
+		var disk = new IdentitySnapshot(dir.toString(), null, null, null, null, null, () -> List.of(revoked), null);
+		disk.save();
+		var empty = new IdentitySnapshot(dir.toString(), null, null, null, null, null, List::of, null);
+		empty.load();
+		empty.saveAfterErasure();
+		var live = new java.util.ArrayList<>(List.of(active, grant()));
+		ClusterServer.restoreGrantRevocations(disk.load(), live);
+		assertEquals(List.of(revoked, grant()), live);
+	}
+
+	@Test
+	void noGrantPayloadInHistory(@TempDir Path dir) throws Exception {
+		var revoked = grant().toBuilder().setId("grant-retired-sample")
+				.setDelegateNamespace("/tenants/retired-sample").setRevokedAtMs(1234).build();
+		var disk = new IdentitySnapshot(dir.toString(), null, null, null, null, null, () -> List.of(revoked), null);
+		disk.save();
+		disk.saveAfterErasure();
+		try (var files = Files.walk(dir)) {
+			for (var file : files.filter(Files::isRegularFile).toList()) {
+				String stored = Files.readString(file);
+				assertFalse(stored.contains("retired-sample"));
+				assertFalse(stored.contains("user@example.com"));
+			}
+		}
 	}
 }

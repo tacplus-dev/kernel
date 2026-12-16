@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -74,6 +75,13 @@ class MintDelegatedTokenTest {
     private final List<Kernel.Grant> grants = new CopyOnWriteArrayList<>();
     private final ConfigMap configMap = new ConfigMap(new InMemoryManager());
     private KeyRotator keyRotator;
+
+    @BeforeEach
+    void seedTenants() throws Exception {
+        var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { });
+        TestTenants.create(admin, configMap, ACME_NS);
+        TestTenants.create(admin, configMap, BETA_NS);
+    }
 
     private IdentityServiceImpl newService(OpaEvalGrpcClient opaEvalClient) {
         keyRotator = new KeyRotator(

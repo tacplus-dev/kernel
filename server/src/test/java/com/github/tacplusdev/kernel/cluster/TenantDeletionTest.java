@@ -230,8 +230,7 @@ class TenantDeletionTest {
 
 	/**
 	 * Nothing tenant-scoped is left: a walk of PrincipalState and ConfigState
-	 * finds acme nowhere but in its tombstoned tid, the one row kept so the tid
-	 * is never reused. Beta's records are untouched.
+	 * finds acme nowhere. Its ID stays reserved. Beta's records are untouched.
 	 */
 	@Test
 	void noTenantScopedStateIsLeft() throws Exception {
@@ -239,6 +238,9 @@ class TenantDeletionTest {
 		String acmeService = SpiffeIds.build(TRUST_DOMAIN, SpiffeIds.tenantRoot(tids.get(ACME_NS)), SERVICE_NAME);
 		workloadMap.putLocalities(acmeService, Kernel.WorkloadLocality.newBuilder()
 				.setSpiffeId(acmeService).setLocalityToken("locality").build());
+		String project = SpiffeIds.build(TRUST_DOMAIN, SpiffeIds.tenantRoot(tids.get(ACME_NS)) + "/workspaces/default", SERVICE_NAME);
+		workloadMap.putLocalities(project, Kernel.WorkloadLocality.newBuilder()
+				.setSpiffeId(project).setLocalityToken("locality").build());
 		// One registered by an instance minted before kernel#23, by the tenant's name.
 		String nameFormService = SpiffeIds.build(TRUST_DOMAIN, ACME_NS, SERVICE_NAME);
 		workloadMap.putLocalities(nameFormService, Kernel.WorkloadLocality.newBuilder()
@@ -254,7 +256,7 @@ class TenantDeletionTest {
 		Kernel.ConfigState.Builder withoutTombstone = config.toBuilder().clearTenantIds();
 		for (Kernel.TenantIdRow row : config.getTenantIdsList()) {
 			if (row.getTid().equals(acmeTid)) {
-				assertEquals(ACME_NS, row.getTenantNamespace());
+				assertTrue(row.getTenantNamespace().isEmpty());
 				assertNotEquals(0, row.getTombstonedAtMs(), "the tid is tombstoned, never freed");
 			} else {
 				withoutTombstone.addTenantIds(row);
@@ -316,13 +318,12 @@ class TenantDeletionTest {
 	}
 
 	/**
-	 * A namespace a deployment names in its delegates without a kernel tenant
-	 * record is not a deleted tenant: only a tombstone makes one.
+	 * Minting requires a live tenant and matching ID row, including for a project.
 	 */
 	@Test
-	void aTenantKernelHasNoRecordOfStillMints() throws Exception {
+	void missingTenantCannotMint() throws Exception {
 		opaNamespace = "/tenants/unrecorded";
-		assertEquals("/tenants/unrecorded", accessToken(tenantIdpLogin()).getNamespace());
+		assertRefused(this::tenantIdpLogin);
 		opaNamespace = ACME_NS + "/default";
 		assertEquals(ACME_NS + "/default", accessToken(tenantIdpLogin()).getNamespace());
 		deleteAcme();
@@ -452,10 +453,10 @@ class TenantDeletionTest {
 		return out;
 	}
 
-	/** Refused because the tenant was deleted, and saying so. */
+	/** Deleted and unknown tenants are both refused without retaining retired names. */
 	private static void assertDeleted(Executable mint) {
 		Exception refused = assertRefused(mint);
-		assertTrue(refused.getMessage().contains("tenant " + ACME_NS + " was deleted"), refused.getMessage());
+		assertTrue(refused.getMessage().contains("no live tenant"), refused.getMessage());
 	}
 
 	private static Exception assertRefused(Executable mint) {
@@ -628,4 +629,27 @@ class TenantDeletionTest {
 			throw new UnsupportedOperationException("fake channel must never be used");
 		}
 	};
+
+	@Test
+	void deleteErasesStoredTenantNames(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+		var disk = new IdentitySnapshot(dir.toString(), null, null, null, configMap::proto, null, () -> grants, null);
+		admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, disk, svc::purgeDeletedTenant,
+				() -> TenantIds.recordDeletions(configMap, deletions), disk);
+		disk.save();
+		disk.save();
+		deleteAcme();
+		var state = disk.load();
+		var row = state.getTenantIdsList().stream().filter(r -> r.getTid().equals(tids.get(ACME_NS))).findFirst().orElseThrow();
+		assertTrue(row.getTombstonedAtMs() > 0);
+		var reseeded = new ArrayList<>(List.of(grant(GRANT_ID, ACME_NS)));
+		ClusterServer.restoreGrantRevocations(state, reseeded);
+		assertTrue(reseeded.get(0).getRevokedAtMs() > 0);
+		assertTrue(row.getTenantNamespace().isEmpty());
+		assertFalse(state.toString().contains(ACME_NS));
+		try (var files = java.nio.file.Files.walk(dir)) {
+			for (var file : files.filter(java.nio.file.Files::isRegularFile).toList()) {
+				assertFalse(java.nio.file.Files.readString(file).contains(ACME_NS));
+			}
+		}
+	}
 }

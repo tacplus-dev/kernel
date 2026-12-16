@@ -250,16 +250,14 @@ public class ClusterServer {
 	 * @param config the kernel configuration
 	 */
 	public ClusterServer(Kernel.Config config) {
-		this(config, null);
-	}
-
-	// Single-node rehearsal only. Public boot never selects a converted graph.
-	ClusterServer(Kernel.Config config, FlockClock convertedClock) {
-		if (convertedClock != null && (config.getNodeCount() != 1 || config.getMembersCount() != 1)) {
-			throw new IllegalArgumentException("converted rehearsal requires a single node");
-		}
-
 		Kernel.Config cfg = Helpers.configDefaults(config).build();
+		if (cfg.getNodeCount() != 1 || cfg.getMembersCount() != 1) {
+			throw new IllegalArgumentException("PeopleState requires a single node");
+		}
+		String clusterId = cfg.getClusterId();
+		if (clusterId.isBlank() || !clusterId.equals(clusterId.strip()) || cfg.getClusterIdBytes().size() > 128) {
+			throw new IllegalArgumentException("A permanent fleet-provided cluster_id is required");
+		}
 
 		this.grpcPort = cfg.getListener().getPort();
 		int hzPort = cfg.getHazelcastListener().getPort();
@@ -364,7 +362,7 @@ public class ClusterServer {
 		final var workloadState = backendServers.services().getWorkloadMap();
 		final var kernelConfigMap = backendServers.services().getConfigMap();
 		final var principalState = backendServers.services().getPrincipalMap();
-		final var people = convertedClock == null ? null : backendServers.services().getPeopleMap();
+		final var people = backendServers.services().getPeopleMap();
 
 		// KeyRotator: kernel's dual-key (EdDSA + ES256) signing authority. The
 		// publisher/remover/reader operate on the IdentityState verifying_keys
@@ -424,40 +422,27 @@ public class ClusterServer {
 				// above), seeded from Config.grants at boot — the snapshot round-trip
 				// this supplier feeds is genuinely populated as of item 6, piece B.
 				() -> java.util.List.copyOf(liveGrants),
-				people == null ? snapshotReader("the principal registry", principalState::proto) : null,
+				null, // The people graph owns the company registry too.
 				tenantRegistry::entries,
-				people == null ? null : snapshotReader("converted people", people::proto));
+				snapshotReader("people", people::proto));
 
-		// Load the identity snapshot from disk and rehydrate Hazelcast-backed state before
-		// the rotator starts (signing_keys are restored into the rotator; the
-		// public verifying set + Ca + ConfigState + revocations are restored into
-		// their boundary maps). An absent snapshot returns null.
-		//
-		// Replayed on every boot, rejoin included. Every restore leg below is
-		// additive or config-subordinate — revocations only ever SET
-		// revoked_at_ms on a live grant that has none, expired verifying keys
-		// are dropped, and the tenant/project tree is reseeded from the bundle
-		// on every boot regardless — so a pod that rejoins live peers cannot
-		// un-revoke or roll back what the cluster did while it was down.
-		if (people != null && hazelcast.getCluster().getMembers().size() != 1) {
-			throw new IllegalStateException("converted rehearsal requires an empty single-node backend");
+		// Bind a fresh volume or restore its existing PeopleState before the
+		// rotator and RPCs start. This writer requires a single live member.
+		if (hazelcast.getCluster().getMembers().size() != 1) {
+			throw new IllegalStateException("PeopleState requires a single-node backend");
 		}
-		Kernel.KernelDiskState snapshot = people == null ? identitySnapshot.load()
-				: identitySnapshot.loadWithCompanies(people, principalState);
+		Kernel.KernelDiskState snapshot = identitySnapshot.loadWithCompanies(people, principalState, clusterId);
+		var peopleClock = restorePeopleClock(clusterId, snapshot.getPeopleState(), System::currentTimeMillis);
 		var ratisStorage = new java.io.File(cfg.getDiskDir(), "fencedlock");
-		if (people != null && snapshot.getFirstLoginFence() != 0
+		if (snapshot.getFirstLoginFence() != 0
 				&& !RatisFencedLock.hasExistingLog(ratisStorage, RatisFencedLock.GROUP_ID)) {
 			throw DiskStoreException.invalidData("Converted first sign-in state is missing FencedLock log");
 		}
 		rehydrateFromSnapshot(snapshot, identityState, caState, workloadState, kernelConfigMap);
-		if (people == null) {
-			restorePeople(snapshot, principalState);
-			migratePersonalPrincipals(snapshot, principalState);
-		}
 		restoreGrantRevocations(snapshot, liveGrants);
 		// Restore existing workload trust separately from the active directory.
-		tenantRegistry.restore(snapshot != null ? snapshot.getTenantRegistryList() : List.of());
-		keyRotator.restore(snapshot != null ? snapshot.getSigningKeysList() : List.of());
+		tenantRegistry.restore(snapshot.getTenantRegistryList());
+		keyRotator.restore(snapshot.getSigningKeysList());
 
 		// 5. Build gRPC server
 		StateServer backendServer = new StateServer();
@@ -862,7 +847,7 @@ public class ClusterServer {
 			var proxyPolicyOpa = grpcClients.vservices().proxypolicyOpaEval();
 			KubernetesTokenVerifier kubernetesTokenVerifier = kubernetesTokenVerifier();
 
-			var convertedGraph = people == null ? null : identitySnapshot.peopleGraph(people, convertedClock);
+			var peopleGraph = identitySnapshot.peopleGraph(people, peopleClock);
 			var identityService = new IdentityServiceImpl(
 					cfg.getDefaultTokenExpirySeconds(),
 					cfg.getAccessTokenLifetimeSeconds(),
@@ -911,7 +896,7 @@ public class ClusterServer {
 					kubernetesTokenVerifier,
 					kubernetesTokenAudience(cfg),
 					webauthnRelyingParty(),
-					convertedGraph);
+					peopleGraph);
 			identityService.setPeopleSignupsPaused(configOverrides::peopleSignupsPaused);
 			// The tenants' sign-in settings (kernel#70): each tenant's Stratum pushes
 			// its KernelTenantSettings over configpush.ConfigPush, admitted only from
@@ -1122,14 +1107,12 @@ public class ClusterServer {
 				this.fencedLock = RatisFencedLock.start(
 						selfRatisPeerId(members, memberPort, hostname), ratisGroup, ratisStorage,
 						kernelMemberPort, new java.net.InetSocketAddress(memberListener.getHost(), memberPort),
-						convertedGraph == null ? 0 : snapshot.getFirstLoginFence());
+						snapshot.getFirstLoginFence());
 			} catch (Exception e) {
 				throw new IllegalStateException("failed to start the FencedLock Ratis peer on the member port", e);
 			}
-			if (convertedGraph != null) {
-				convertedGraph.setFirstLoginFence(new RatisFirstLoginFence(fencedLock,
-						selfRatisPeerId(members, memberPort, hostname).toString()));
-			}
+			peopleGraph.setFirstLoginFence(new RatisFirstLoginFence(fencedLock,
+					selfRatisPeerId(members, memberPort, hostname).toString()));
 			var fencedLockWrapper = new FencedLock(new FencedLockServiceImpl(fencedLock), kernelAuthorizer);
 			fencedLockWrapper.setInstanceId(instanceName);
 			fencedLockWrapper.setTracePublisher(tracePublisher::publish);
@@ -1156,6 +1139,18 @@ public class ClusterServer {
 		return builder
 				.permitKeepAliveTime(10, java.util.concurrent.TimeUnit.SECONDS)
 				.permitKeepAliveWithoutCalls(true);
+	}
+
+	// A first sign-in can write a new row without first editing a restored row.
+	// Advance the shared clock even when the host clock moved back on restart.
+	static FlockClock restorePeopleClock(String clusterId, Kernel.PeopleState table, java.util.function.LongSupplier wall) {
+		var clock = new FlockClock(clusterId, wall);
+		for (var entry : table.getEntriesList()) {
+			if (!clock.observe(entry.getWritten())) {
+				throw DiskStoreException.invalidData("Restored people entry ahead of local clock");
+			}
+		}
+		return clock;
 	}
 
 	/**

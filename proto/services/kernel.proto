@@ -356,6 +356,10 @@ message Config {
   // Kubernetes service-account token presented to Mint.MintServiceToken.
   // Kernel requests this audience in the TokenReview and checks the response.
   string k8s_service_account_audience = 47 [(spec.assert_max_size) = 256, (spec.default_string) = "schematic-kernel"];
+
+  // Permanent, fleet-unique identity of this cluster's copy of the people table.
+  // Required at startup and pinned in the first kernel snapshot.
+  string cluster_id = 48 [(spec.assert_max_size) = 128];
 }
 
 // TraceRoles says who holds the trace roles. A role is held by a service, by
@@ -2972,6 +2976,8 @@ message KernelDiskState {
   // Highest local Ratis grant honored for personal first sign-in. This belongs
   // to the cluster's disk snapshot and never participates in fleet merges.
   int64 first_login_fence = 21 [(spec.assert_ge) = 0];
+  // Identity of the cluster that owns this volume. Never reassigned on reopen.
+  string cluster_id = 22 [(spec.assert_max_size) = 128];
 }
 
 // ============================================================================

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.github.tacplusdev.kernel.cluster;
 
+import com.github.tacplusdev.kernel.model.chassis.diskstore.stores.DiskStores;
 import com.github.tacplusdev.kernel.model.chassis.key.ImmutableKey;
 import com.github.tacplusdev.kernel.model.chassis.x509.ImmutableCertChain;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.net.ConnectException;
 import java.net.Socket;
+import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -30,6 +32,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -46,6 +49,7 @@ class KernelReadinessGatedOnListenerTest {
 	@TempDir
 	Path disk;
 
+	private FileChannel owner;
 	private ClusterServer server;
 	private ManagedChannel probe;
 
@@ -57,13 +61,30 @@ class KernelReadinessGatedOnListenerTest {
 		if (server != null) {
 			server.shutdown();
 		}
+		if (owner != null) {
+			owner.close();
+		}
+	}
+
+	@Test
+	void requiresPermanentFleetClusterIdBeforeBootstrap() throws Exception {
+		var base = config(HazelcastTestMembers.freePort(), HazelcastTestMembers.freePort());
+		for (var value : java.util.List.of("", " ", " id", "id ", "a".repeat(129), "é".repeat(65))) {
+			var invalid = base.toBuilder().setClusterId(value).build();
+			var failure = assertThrows(IllegalArgumentException.class, () -> new ClusterServer(invalid));
+			assertTrue(failure.getMessage().contains("cluster_id"));
+		}
 	}
 
 	@Test
 	void healthProbeReportsNotServingUntilTheGrpcListenerHasStarted() throws Exception {
 		int grpcPort = HazelcastTestMembers.freePort();
 		int healthPort = HazelcastTestMembers.freePort();
-		server = new ClusterServer(config(grpcPort, healthPort));
+		var base = config(grpcPort, healthPort);
+		var config = base.toBuilder().addClusterCa(base.getSigningCa().getChain(0))
+				.addTenants(Kernel.BootstrapTenant.newBuilder().setName("acme")).build();
+		owner = IdentitySnapshot.claimVolume(config.getDiskDir());
+		server = new ClusterServer(config);
 		probe = NettyChannelBuilder.forAddress("127.0.0.1", healthPort).usePlaintext().build();
 
 		// Construction is done, the boot-time map work included, but :5000 is not
@@ -73,6 +94,13 @@ class KernelReadinessGatedOnListenerTest {
 				"8444 must report NOT_SERVING while :5000 is not listening");
 
 		server.start();
+		var saved = DiskStores.loadKernelDiskState(Path.of(config.getDiskDir()), "/");
+		assertTrue(saved.hasPeopleState());
+		assertEquals(config.getClusterId(), saved.getClusterId());
+		assertEquals(0, saved.getPeopleCount());
+		assertEquals(0, saved.getIdentityLinksCount());
+		assertTrue(saved.getCaCertsList().contains(config.getClusterCa(0)));
+		assertTrue(saved.getTenantIdsList().stream().anyMatch(row -> row.getTenantNamespace().equals("/tenants/acme")));
 
 		new Socket("127.0.0.1", grpcPort).close();
 		assertEquals(ServingStatus.SERVING, health(),
@@ -88,6 +116,8 @@ class KernelReadinessGatedOnListenerTest {
 		X509.X509CertChain chain = selfSignedChain("kernel-readiness-test");
 		return Kernel.Config.newBuilder()
 				.setClusterName("kernel-readiness-test-" + UUID.randomUUID())
+				.setClusterId("kernel-readiness-copy")
+				.setNodeCount(1)
 				.setListener(host(grpcPort))
 				.addMembers(host(0))
 				.setHazelcastListener(host(HazelcastTestMembers.freePort()))

@@ -80,6 +80,7 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
 
     private volatile PeopleIdentityGraph graph;
     private long firstLoginFence;
+    private String clusterId = "";
 
     @Override
     public synchronized boolean acceptFirstLogin(long token) {
@@ -242,7 +243,7 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
         this.peopleReader = peopleReader;
     }
 
-    // Stopped rehearsal only. Use the same empty generated registry for
+    // Use the same empty generated registry for
     // restoration, lookups and snapshot writes, with no competing reader.
     private PrincipalMap companies;
     private PeopleMap companyPeople;
@@ -253,11 +254,16 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
     }
 
     synchronized Kernel.KernelDiskState loadWithCompanies(PeopleMap people, PrincipalMap registry) {
+        return loadWithCompanies(people, registry, "");
+    }
+
+    synchronized Kernel.KernelDiskState loadWithCompanies(PeopleMap people, PrincipalMap registry, String expectedClusterId) {
         requireClaim();
         if (peopleReader == null || principalStateReader != null || companies != null || graph != null
                 || people.proto().getEntriesCount() != 0 || !registry.proto().equals(Kernel.PrincipalState.getDefaultInstance())) {
             throw DiskStoreException.invalidData("Expected an empty principal registry for converted restore");
         }
+        clusterId = expectedClusterId;
         companies = registry;
         companyPeople = people;
         try {
@@ -278,7 +284,34 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
         }
     }
 
+    // The volume claim is already held. Absence of the active snapshot alone
+    // does not distinguish a new installation from an incomplete restore.
+    private Kernel.KernelDiskState initializePeople() {
+        try (var entries = Files.list(base)) {
+            if (entries.anyMatch(path -> !path.getFileName().toString().equals("identity.lock"))) {
+                throw DiskStoreException.invalidData("Refusing to initialize PeopleState on a nonempty kernel volume");
+            }
+        } catch (IOException e) {
+            throw DiskStoreException.io(e.getMessage(), e);
+        }
+        var initial = Kernel.KernelDiskState.newBuilder().setClusterId(clusterId)
+                .setPeopleState(Kernel.PeopleState.getDefaultInstance()).build();
+        try {
+            Helpers.validateKernelDiskStateAtRest(initial);
+        } catch (ProtoException e) {
+            throw DiskStoreException.validationFailed(e.getMessage(), e);
+        }
+        DiskStores.saveKernelDiskState(base, NS, initial, Snapshot.Opts.defaults());
+        return initial;
+    }
+
     private void requireFormat(Kernel.KernelDiskState state) {
+        if (state != null && !clusterId.isEmpty() && !state.hasPeopleState()) {
+            throw DiskStoreException.invalidData("Legacy kernel snapshot is incompatible with PeopleState; a fresh volume is required");
+        }
+        if (state != null && !clusterId.equals(state.getClusterId())) {
+            throw DiskStoreException.invalidData("Kernel snapshot cluster_id is missing or differs from the configured cluster_id");
+        }
         if (peopleReader == null) {
             if (state != null && (state.hasPeopleState() || state.getFirstLoginFence() != 0)) {
                 throw DiskStoreException.invalidData("Converted store requires a converted writer");
@@ -325,6 +358,9 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
             logger.error("Kernel disk snapshot at {} exists but could not be read — refusing to "
                     + "start as a cold start: {}", base, e.getMessage(), e);
             throw e;
+        }
+        if (!clusterId.isEmpty() && state == null) {
+            state = initializePeople();
         }
         requireFormat(state);
         if (state == null) {
@@ -607,7 +643,7 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
             }
 
             if (peopleReader != null) {
-                b.setPeopleState(companyPeople == null ? peopleReader.get() : companyPeople.proto())
+                b.setClusterId(clusterId).setPeopleState(companyPeople == null ? peopleReader.get() : companyPeople.proto())
                         .setFirstLoginFence(firstLoginFence);
             }
             var state = b.build();

@@ -1844,7 +1844,7 @@ message PeopleIdpCredential {
   // client_id is the OAuth2 client identifier registered with the provider.
   string client_id = 2 [(spec.assert_required) = true, (spec.assert_min_size) = 1];
   // client_secret is the OAuth2 client secret; comes from the secrets overlay.
-  string client_secret = 3 [(spec.assert_required) = true, (spec.assert_min_size) = 1];
+  string client_secret = 3 [(spec.sensitive) = {}, (spec.assert_required) = true, (spec.assert_min_size) = 1];
 }
 
 // IdentityLink is one provider identity bound to a person: (idp_id,

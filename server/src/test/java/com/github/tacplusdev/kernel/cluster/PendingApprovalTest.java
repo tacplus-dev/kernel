@@ -104,6 +104,7 @@ class PendingApprovalTest {
 
 	@BeforeEach
 	void setUp() throws Exception {
+		PeopleTenant.seed(configMap, List.of());
 		keyRotator = new KeyRotator(
 				3600, 86_400,
 				verifyingKeys::add,

@@ -24,6 +24,7 @@ import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.model.types.vservices.userentitlements.Userentitlements;
+import com.github.tacplusdev.kernel.tacplusbackend.BackendServers;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
@@ -112,6 +113,9 @@ class PeopleTenantMintTest {
 				.build());
 		principalMap = new PrincipalMap(new InMemoryManager());
 		configMap = new ConfigMap(new InMemoryManager());
+		PeopleTenant.seed(configMap, List.of());
+		var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { });
+		TestTenants.create(admin, configMap, ORG_NAMESPACE);
 		startService(null);
 	}
 
@@ -733,6 +737,10 @@ class PeopleTenantMintTest {
 		var companies = PeopleIdentityGraph.class.getDeclaredField("companies");
 		companies.setAccessible(true);
 		principalMap = (PrincipalMap) companies.get(people);
+		var backends = ClusterServer.class.getDeclaredField("backendServers");
+		backends.setAccessible(true);
+		configMap = ((BackendServers) backends.get(server)).services().getConfigMap();
+		assertEquals(TenantIds.PEOPLE, TenantIds.liveTid(configMap, PeopleTenant.NAMESPACE));
 		startService(people);
 	}
 

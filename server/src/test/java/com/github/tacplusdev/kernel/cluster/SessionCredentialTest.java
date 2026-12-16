@@ -202,11 +202,6 @@ class SessionCredentialTest {
 		var before = OfflinePeopleConversionTest.capture(root);
 		var conversion = OfflinePeopleConversionTest.dryRun(a,b);
 		var target = Files.createDirectory(root.resolve("kernel"));
-		try (var owner = IdentitySnapshot.claimVolume(target.toString())) {
-			assertTrue(owner.isOpen());
-			DiskStores.saveKernelDiskState(target, "/", conversion.residual().toBuilder()
-					.setPeopleState(conversion.people()).build(), Snapshot.Opts.defaults());
-		}
 		Files.writeString(root.resolve("first"), initial.getBase64());
 		var issued = svc.mintToken(CALLER, Tokenrequest.TokenMintRequest.newBuilder()
 				.setInputToken(initial.getBase64()).addServiceAuds("kernel").build());
@@ -220,17 +215,33 @@ class SessionCredentialTest {
 		config = config.toBuilder().clearTrustedCas().addTrustedCas(ca.getChain(0))
 				.setSigningCa(ca).setTls(TlsCertServiceImplTest.kernelListener(ca,
 				Spiffe.serviceSpiffeId(TRUST_DOMAIN, "", "kernel"))).build();
+		try (var owner = IdentitySnapshot.claimVolume(target.toString())) {
+			assertTrue(owner.isOpen());
+			DiskStores.saveKernelDiskState(target, "/", conversion.residual().toBuilder()
+					.setPeopleState(conversion.people()).setClusterId(config.getClusterId()).build(), Snapshot.Opts.defaults());
+		}
 		Files.write(root.resolve("fixture.bin"), Helpers.configToBinary(config));
-		for (var phase : List.of("legacy", "mixed", "missing-raft", "orphan")) {
+		for (var phase : REFUSALS) {
 			var rejected = Files.createDirectory(root.resolve(phase));
 			try (var owner = IdentitySnapshot.claimVolume(rejected.toString())) {
 				assertTrue(owner.isOpen());
-				var state = phase.equals("legacy") ? source : source.toBuilder().setPeopleState(conversion.people()).build();
-				if (phase.equals("missing-raft")) state = conversion.residual().toBuilder()
-						.setPeopleState(conversion.people()).setFirstLoginFence(10).build();
-				if (phase.equals("orphan")) state = conversion.residual().toBuilder()
-						.setPeopleState(conversion.people()).clearCompanyMappings().build();
-				DiskStores.saveKernelDiskState(rejected, "/", state, Snapshot.Opts.defaults());
+				if (phase.equals("partial")) {
+					Files.writeString(rejected.resolve("previous-installation"), "prior data");
+				} else {
+					var state = conversion.residual().toBuilder().setPeopleState(conversion.people())
+							.setClusterId(config.getClusterId());
+					switch (phase) {
+						case "legacy" -> state = source.toBuilder();
+						case "mixed" -> state = source.toBuilder().setPeopleState(conversion.people())
+								.setClusterId(config.getClusterId());
+						case "missing-raft" -> state.setFirstLoginFence(10);
+						case "orphan" -> state.clearCompanyMappings();
+						case "wrong-cluster" -> state.setClusterId("elsewhere");
+						case "unbound" -> state.clearClusterId();
+						default -> throw new AssertionError(phase);
+					}
+					DiskStores.saveKernelDiskState(rejected, "/", state.build(), Snapshot.Opts.defaults());
+				}
 			}
 			var unchanged = OfflinePeopleConversionTest.capture(rejected);
 			runNode(root, phase);
@@ -239,11 +250,13 @@ class SessionCredentialTest {
 		for (var phase : List.of("start", "recover")) {
 			runNode(root, phase);
 			var saved = OfflinePeopleConversionTest.converted(DiskStores.loadKernelDiskState(target, "/"));
+			assertEquals(config.getClusterId(), saved.getClusterId());
 			assertEquals(List.of(mapping), saved.getCompanyMappingsList());
 			assertEquals(List.of(pair), saved.getPairwiseIdsList());
 			assertEquals(1, saved.getPeopleState().getEntriesCount());
 			assertEquals(xid, saved.getPeopleState().getEntries(0).getXid());
 			assertEquals(1, saved.getPeopleState().getEntries(0).getGeneration());
+			assertEquals(config.getClusterId(), saved.getPeopleState().getEntries(0).getWritten().getNode());
 			assertTrue(saved.getSigningKeysCount() > 0);
 			assertTrue(saved.getTenantIdsCount() > 0);
 			assertTrue(Files.notExists(StorePath.storePath(target, "/", "people_state", ".snapshot")));
@@ -268,16 +281,22 @@ class SessionCredentialTest {
 		assertEquals(0, child.exitValue(), phase);
 	}
 
+	private static final List<String> REFUSALS = List.of(
+			"legacy", "mixed", "missing-raft", "orphan", "wrong-cluster", "unbound", "partial");
+
 	static final class Node {
 		public static void main(String[] args) throws Exception {
 			var config = Helpers.configFromBinary(Files.readAllBytes(Path.of("fixture.bin")));
-			if (List.of("legacy", "mixed", "missing-raft", "orphan").contains(args[0])) {
+			if (REFUSALS.contains(args[0])) {
 				var bad = config.toBuilder().setDiskDir(Path.of(args[0]).toAbsolutePath().toString()).build();
 				try (var owner = IdentitySnapshot.claimVolume(bad.getDiskDir())) {
 					assertTrue(owner.isOpen());
 					var refusal = assertThrows(com.github.tacplusdev.kernel.model.chassis.diskstore.DiskStoreException.class,
-							() -> new ClusterServer(bad, new FlockClock("isolated", System::currentTimeMillis)));
+							() -> new ClusterServer(bad));
 					assertTrue(refusal.getMessage().contains(switch (args[0]) {
+						case "wrong-cluster", "unbound" -> "cluster_id";
+						case "legacy" -> "Legacy kernel snapshot";
+						case "partial" -> "nonempty kernel volume";
 						case "missing-raft" -> "missing FencedLock log";
 						case "orphan" -> "orphan pairwise row";
 						default -> "Expected exclusively converted store";
@@ -292,7 +311,7 @@ class SessionCredentialTest {
 			}
 			try (var owner = IdentitySnapshot.claimVolume(config.getDiskDir())) {
 				assertTrue(owner.isOpen());
-				var server = new ClusterServer(config, new FlockClock("isolated", System::currentTimeMillis));
+				var server = new ClusterServer(config);
 				try {
 					server.start();
 					var session = TokenWrapper.parse(Files.readString(Path.of("first")));

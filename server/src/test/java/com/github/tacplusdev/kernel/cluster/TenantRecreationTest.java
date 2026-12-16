@@ -7,18 +7,27 @@ import com.github.tacplusdev.kernel.model.chassis.grpcserver.Authorizer;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Auth;
 import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.TenantAdmin;
+import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.TenantProvisioning;
+import com.github.tacplusdev.kernel.model.types.services.kernel.TenantProvisioningGrpc;
 import com.github.tacplusdev.kernel.model.types.common.credentials.Credentials.CredPair;
 import com.github.tacplusdev.kernel.model.types.generated.entitlements.Entitlements.TokenEntitlements;
 import com.github.tacplusdev.kernel.model.types.generated.tenant_config.TenantConfigOuterClass.TenantConfig;
 import com.github.tacplusdev.kernel.model.types.services.kernel.ConfigStateServiceGrpc;
+import com.github.tacplusdev.kernel.model.types.services.kernel.TenantDirectoryStateServiceGrpc;
+import com.github.tacplusdev.kernel.model.types.sys.trace.Trace;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.services.kernel.TenantAdminGrpc;
 import com.github.tacplusdev.kernel.model.types.services.kernel.TenantAdminGrpc.TenantAdminBlockingStub;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.tacplusbackend.SecurityAuthenticator;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.CaMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.IdentityMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.TenantDirectoryMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigStateServiceServer;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.TenantDirectoryStateServiceServer;
 import com.google.protobuf.Message;
 import com.google.protobuf.util.JsonFormat;
 import com.google.protobuf.util.Timestamps;
@@ -40,6 +49,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.nio.file.Files;
+import com.github.tacplusdev.kernel.model.chassis.diskstore.DiskStoreException;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -77,6 +88,7 @@ class TenantRecreationTest {
 	private TenantAdminServiceImpl impl;
 	private IdentitySnapshot snapshot;
 	private ConfigStateServiceServer stateServer;
+	private TenantDirectoryStateServiceServer directoryServer;
 	private Server server;
 	private ManagedChannel channel;
 	private TenantAdminBlockingStub parent;
@@ -105,13 +117,17 @@ class TenantRecreationTest {
 
 		var authorizer = new Authorizer(new LocalJwkSource(() -> keys));
 		TenantAdmin.registerMethodAuth(authorizer);
+		TenantProvisioning.registerMethodAuth(authorizer);
 		var authenticator = new SecurityAuthenticator();
 		authenticator.setKeyProvider(() -> JwkOuterClass.Jwks.newBuilder().addAllKeys(keys).build());
 		stateServer = new ConfigStateServiceServer(manager, authenticator);
+		directoryServer = new TenantDirectoryStateServiceServer(manager, authenticator);
 		server = ServerBuilder.forPort(0).intercept(Authorizer.headerCaptureInterceptor())
 				.intercept(new TenantIncarnationInterceptor(() -> keys, configMap))
 				.intercept(Auth.requestIdInterceptor()).addService(new TenantAdmin(impl, authorizer))
+				.addService(new TenantProvisioning(impl, authorizer))
 				.addService(ServerInterceptors.interceptForward(stateServer.bindService(), authenticator.callerInterceptor()))
+				.addService(ServerInterceptors.interceptForward(directoryServer.bindService(), authenticator.callerInterceptor()))
 				.build().start();
 		channel = ManagedChannelBuilder.forAddress("localhost", server.getPort()).usePlaintext().build();
 	}
@@ -130,6 +146,7 @@ class TenantRecreationTest {
 			if (channel != null) channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
 			if (server != null) server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
 			if (stateServer != null) stateServer.close();
+			if (directoryServer != null) directoryServer.close();
 		} finally {
 			rotator.stop();
 		}
@@ -227,12 +244,7 @@ class TenantRecreationTest {
 	}
 
 	private Kernel.Tenant create() throws Exception {
-		if (DISPO.equals(tenant)) {
-			// Top-level tenants come from the registry's bootstrap path (kernel#69).
-			return assertNoSentinel(TestTenants.create(impl, configMap, tenant,
-					Kernel.Constraints.newBuilder().setEntitlementsCeiling(ADMIN_GRANTS).build()));
-		}
-		return assertNoSentinel(parent.createTenant(Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(tenant)
+		return assertNoSentinel(impl.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(tenant)
 				.setConstraints(Kernel.Constraints.newBuilder().setEntitlementsCeiling(ADMIN_GRANTS)).build()));
 	}
 
@@ -279,7 +291,7 @@ class TenantRecreationTest {
 	/** Deletion clears the config, its secrets, its cred pairs and its one-time bootstrap (kernel#35). */
 	@Test
 	void recreatedTenantForgetsTheOldIncarnation() throws Exception {
-		useTenant(ACME + "/dispo", ACME);
+		useTenant(DISPO, "/");
 		var first = create();
 		write(parent, configured());
 		bootstrapOnce(firstAdmin);
@@ -420,6 +432,12 @@ class TenantRecreationTest {
 		assertTrue(reused.getMessage().contains("bootstrap tenant(s) not seeded"));
 		assertEquals(Kernel.Tenant.getDefaultInstance(), configMap.getTenants(tenant));
 
+		var unpinned = first.toBuilder().clearTid().build();
+		var missing = assertThrows(ProtoException.class,
+				() -> TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(unpinned)));
+		assertEquals(ProtoException.FAILED_PRECONDITION, missing.getCode());
+		assertEquals(Kernel.Tenant.getDefaultInstance(), configMap.getTenants(tenant));
+
 		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(next));
 		assertRecreatedIncarnation(next.getTid(), oldCallers);
 	}
@@ -490,7 +508,7 @@ class TenantRecreationTest {
 	/** The full setter plus separate secrets and grants reproduces both saved payloads (kernel#35). */
 	@Test
 	void restoreReproducesTheSavedConfig() throws Exception {
-		useTenant(ACME + "/dispo", ACME);
+		useTenant(DISPO, "/");
 		var first = create();
 		write(parent, configured());
 		var export = read(parent);
@@ -516,5 +534,372 @@ class TenantRecreationTest {
 		assertEquals(1, oauth.getProvidersCount());
 		assertTrue(one.equals(oauth.getProviders(0).getClientSecret()), "runtime provider secret differs");
 		assertTrue(one.equals(oauth.getSigninIdpClientSecret()), "runtime sign-in secret differs");
+	}
+
+	@Test
+	void tenantCreationIsNotAUserRpc() {
+		assertTrue(TenantAdminGrpc.getServiceDescriptor().getMethods().stream()
+				.noneMatch(method -> "CreateTenant".equals(method.getBareMethodName())));
+		var root = token("cred-pair:root", "/");
+		root.setServiceEntitlements(TenantAdminServiceImpl.buildFullEntitlements());
+		var stub = TenantProvisioningGrpc.newBlockingStub(channel).withInterceptors(bearer(root));
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace("/tenants/delta").build();
+		refusal(Status.Code.PERMISSION_DENIED, () -> stub.createTenant(req));
+		assertTrue(configMap.getTenants(req.getTenantNamespace()).getName().isEmpty());
+	}
+
+	@Test
+	void topLevelLifecycleIsDurable() throws Exception {
+		String ns = "/tenants/delta";
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(ns).build();
+		var directory = new TenantDirectoryMap(manager);
+		snapshot.startDirectory(directory);
+		var first = impl.createTenant(TestTenants.provisioner(), req);
+		assertTrue(directory.getDirectory().getReady());
+		assertTrue(directory.getDirectory().getTenantsList().stream().anyMatch(entry ->
+				entry.getTid().equals(first.getTid()) && entry.getName().equals("delta")
+						&& entry.getStatus() == Kernel.TenantStatus.TENANT_STATUS_ACTIVE));
+		assertEquals("delta", first.getName());
+		assertTrue(TenantIds.isWellFormed(first.getTid()));
+		assertFalse(TenantIds.isReserved(first.getTid()));
+		assertTrue(configMap.getTenantConfigs(ns).getTenantName().isEmpty());
+		assertEquals(ns + "/default", configMap.getProjectConfigs(ns + "/default").getProjectNamespace());
+		var duplicate = assertThrows(ProtoException.class, () -> impl.createTenant(TestTenants.provisioner(), req));
+		assertEquals(ProtoException.ALREADY_EXISTS, duplicate.getCode());
+		var nested = assertThrows(ProtoException.class, () -> impl.createTenant(TestTenants.provisioner(),
+				req.toBuilder().setTenantNamespace(ns + "/child").build()));
+		assertEquals(ProtoException.INVALID_ARGUMENT, nested.getCode());
+		var restored = reopen();
+		assertEquals(first, restored.getTenants(ns));
+		assertEquals(ns, restored.getTenantIds(first.getTid()).getTenantNamespace());
+		as("cp-delete", "/", grants("KERNEL_TENANT_ADMIN_DELETE_TENANT")).deleteTenant(
+				Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(ns).build());
+		assertTrue(directory.getDirectory().getReady());
+		assertFalse(directory.getDirectory().getTenantsList().stream().anyMatch(entry -> entry.getTid().equals(first.getTid())));
+		restored = reopen();
+		assertTrue(restored.getTenants(ns).getName().isEmpty());
+		assertTrue(restored.getTenantIds(first.getTid()).getTombstonedAtMs() > 0);
+		var second = impl.createTenant(TestTenants.provisioner(), req);
+		assertNotEquals(first.getTid(), second.getTid());
+		assertEquals(second, reopen().getTenants(ns));
+	}
+
+	@Test
+	void removingTheLastProjectDoesNotDeleteAnUnconfiguredTenant() {
+		var directory = new TenantDirectoryMap(manager);
+		snapshot.startDirectory(directory);
+		String ns = "/tenants/delta";
+		var caller = TestTenants.rootCaller();
+		var created = impl.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(ns).build());
+		impl.deleteProject(caller, Kernel.DeleteProjectRequest.newBuilder().setProjectNamespace(ns + "/default").build());
+		assertTrue(configMap.getTenantConfigs(ns).getTenantName().isEmpty());
+		assertTrue(configMap.getProjectConfigs(ns + "/default").getProjectNamespace().isEmpty());
+		assertEquals(created, reopen().getTenants(ns));
+		assertTrue(directory.getDirectory().getTenantsList().stream().anyMatch(e -> e.getTid().equals(created.getTid())));
+		var list = Kernel.ListTenantsRequest.newBuilder().setParentNamespace("/tenants").build();
+		assertTrue(impl.listTenants(caller, list, null).items.contains(created));
+	}
+
+	@Test
+	void incompleteDirectoryDoesNotBlockIndependentSnapshotWrites() throws Exception {
+		var view = new TenantDirectoryMap(manager);
+		var revocations = new CopyOnWriteArrayList<Kernel.WorkloadRevocation>();
+		var store = new IdentitySnapshot(disk.toString(), null, null, null,
+				() -> {
+					try {
+						return ClusterServer.snapshotConfigState(configMap);
+					} catch (Exception e) {
+						throw new IllegalStateException(e);
+					}
+				}, () -> revocations, null, null);
+		store.startDirectory(view);
+		assertTrue(view.getDirectory().getReady());
+		var tenant = configMap.getTenants(ACME);
+		configMap.putTenants(ACME, tenant.toBuilder().setTid("absent01").build());
+		var revocation = Kernel.WorkloadRevocation.newBuilder()
+				.setSpiffeId(SpiffeIds.build(DOMAIN, "/system", "oauth")).setRevokedBy("test").build();
+		revocations.add(revocation);
+		store.save();
+		assertEquals(List.of(revocation), store.load().getWorkloadRevocationsList());
+		assertFalse(view.getDirectory().getReady());
+		assertEquals(0, view.getDirectory().getTenantsCount());
+		configMap.putTenants(ACME, tenant);
+		store.save();
+		assertTrue(view.getDirectory().getReady());
+	}
+
+	@Test
+	void provisioningRefusesNonSystemAndMismatchedIdentities() {
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace("/tenants/delta").build();
+		var tid = configMap.getTenants(ACME).getTid();
+		for (String ns : List.of(ACME, "/system", "/products/ledger")) {
+			var payload = new com.google.gson.JsonObject();
+			payload.addProperty("namespace", ns);
+			String subjectRoot = ns.equals("/products/ledger") ? ns : SpiffeIds.tenantRoot(tid);
+			payload.addProperty("sub", SpiffeIds.build(DOMAIN, subjectRoot, "provisioner"));
+			var service = new com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller(payload.toString(), "test");
+			var error = assertThrows(ProtoException.class, () -> impl.createTenant(service, req));
+			assertEquals(ProtoException.PERMISSION_DENIED, error.getCode());
+		}
+		assertTrue(configMap.proto().getTenantIdsList().stream().noneMatch(row ->
+				row.getTenantNamespace().equals(req.getTenantNamespace())));
+	}
+
+	@Test
+	void provisioningPropagatesPersistenceFailures() {
+		var failure = new IllegalStateException("synthetic store unavailable");
+		var directory = new TenantDirectoryMap(manager);
+		snapshot.startDirectory(directory);
+		var failing = new TenantAdminServiceImpl(configMap, () -> DOMAIN, () -> {
+			assertTrue(Thread.holdsLock(snapshot));
+			throw failure;
+		}, ns -> List.of(), () -> { }, snapshot);
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace("/tenants/delta").build();
+		assertEquals(failure, assertThrows(IllegalStateException.class,
+				() -> failing.createTenant(TestTenants.provisioner(), req)));
+		assertTrue(directory.getDirectory().getTenantsList().stream().noneMatch(e -> "delta".equals(e.getName())));
+		snapshot.save();
+		assertTrue(configMap.getTenants(req.getTenantNamespace()).getName().isEmpty());
+		assertTrue(configMap.getProjectConfigs(req.getTenantNamespace() + "/default").getProjectNamespace().isEmpty());
+		assertTrue(reopen().getTenants("/tenants/delta").getName().isEmpty());
+		var created = impl.createTenant(TestTenants.provisioner(), req);
+		assertEquals(created, reopen().getTenants(req.getTenantNamespace()));
+	}
+
+	@Test
+	void failureAfterCommitNeverRollsBackADurableTenant() {
+		var failure = new IllegalStateException("synthetic publication failure");
+		var failing = new TenantAdminServiceImpl(configMap, () -> DOMAIN, () -> {
+			snapshot.save();
+			throw failure;
+		}, ns -> List.of(), () -> { }, snapshot);
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace("/tenants/delta").build();
+		assertEquals(failure, assertThrows(IllegalStateException.class,
+				() -> failing.createTenant(TestTenants.provisioner(), req)));
+		var committed = reopen().getTenants(req.getTenantNamespace());
+		assertEquals("delta", committed.getName());
+		assertEquals(committed, configMap.getTenants(req.getTenantNamespace()));
+		assertEquals(0, configMap.getTenantIds(committed.getTid()).getTombstonedAtMs());
+	}
+
+	@Test
+	void concurrentCreationClaimsOnlyOneId() throws Exception {
+		var directory = new TenantDirectoryMap(manager);
+		snapshot.startDirectory(directory);
+		String ns = "/tenants/delta";
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(ns).build();
+		var start = new java.util.concurrent.CyclicBarrier(2);
+		java.util.concurrent.Callable<Boolean> create = () -> {
+			start.await(5, TimeUnit.SECONDS);
+			try {
+				impl.createTenant(TestTenants.provisioner(), req);
+				return true;
+			} catch (ProtoException e) {
+				assertEquals(ProtoException.ALREADY_EXISTS, e.getCode());
+				return false;
+			}
+		};
+		try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+			var first = executor.submit(create);
+			var second = executor.submit(create);
+			assertNotEquals(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
+		}
+		assertEquals(1, reopen().proto().getTenantIdsList().stream()
+				.filter(row -> row.getTenantNamespace().equals(ns)).count());
+		assertEquals(1, directory.getDirectory().getTenantsList().stream()
+				.filter(row -> row.getName().equals("delta")).count());
+	}
+
+	private TenantDirectoryStateServiceGrpc.TenantDirectoryStateServiceBlockingStub directoryClient(String service) {
+		var token = token(SpiffeIds.build(DOMAIN, "/system", service), "/system");
+		token.setSubType("service");
+		token.setServiceName(service);
+		return TenantDirectoryStateServiceGrpc.newBlockingStub(channel).withInterceptors(bearer(token))
+				.withDeadlineAfter(15, TimeUnit.SECONDS);
+	}
+
+	@Test
+	void onlyOperatorCanFollowThePublishedDirectoryAmongConsumers() {
+		var request = Trace.TraceRequest.getDefaultInstance();
+		var other = directoryClient("oauth");
+		refusal(Status.Code.PERMISSION_DENIED, () -> other.getDirectory(request));
+		refusal(Status.Code.PERMISSION_DENIED, () -> other.watchDirectory(request).hasNext());
+		var view = new TenantDirectoryMap(manager);
+		view.putDirectory(Kernel.TenantDirectorySnapshot.getDefaultInstance());
+		var operator = directoryClient("operator");
+		var updates = operator.watchDirectory(request);
+		assertFalse(updates.next().getReady());
+		snapshot.startDirectory(view);
+		while (!updates.next().getReady()) {
+			// The generated Watch may repeat its initial snapshot.
+		}
+		assertEquals(view.getDirectory(), operator.getDirectory(request));
+		assertTrue(view.getDirectory().getTenantsList().stream().anyMatch(row -> "acme".equals(row.getName())));
+	}
+
+	@Test
+	void retiredGrantStillRoundTripsAsData() throws Exception {
+		useTenant(ACME, "/");
+		var old = configMap.getTenantConfigs(ACME).toBuilder();
+		var legacy = old.getConfigBuilder().getKernelBuilder().getCredPairsBuilder(0);
+		legacy.getEntitlementsBuilder().addGrants("KERNEL_TENANT_ADMIN_CREATE_TENANT");
+		configMap.putTenantConfigs(ACME, old.build());
+		snapshot.save();
+		assertEquals(old.build(), reopen().getTenantConfigs(ACME));
+		var held = read(parent);
+		assertTrue(held.getKernel().getCredPairs(0).getEntitlements().getGrantsList().contains("KERNEL_TENANT_ADMIN_CREATE_TENANT"));
+		assertEquals(held, write(parent, held));
+		assertEquals(held, read(parent));
+	}
+
+	private ConfigMap reopen() {
+		var fresh = new InMemoryManager();
+		var config = new ConfigMap(fresh);
+		ClusterServer.rehydrateFromSnapshot(snapshot.load(), new IdentityMap(fresh), new CaMap(fresh),
+				new WorkloadMap(fresh), config);
+		return config;
+	}
+
+	@Test
+	void failedArchiveThenUnrelatedSaveAndRetry() throws Exception {
+		var directory = new TenantDirectoryMap(manager);
+		snapshot.startDirectory(directory);
+		var admin = new TenantAdminServiceImpl(configMap, () -> DOMAIN, snapshot::save, ns -> List.of(), () -> { }, snapshot);
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace("/tenants/delta").build();
+		var original = snapshot.load();
+		var block = disk.resolve("_root/kernel_disk_state.snapshot.bak.3");
+		Files.createDirectory(block);
+		var marker = Files.writeString(block.resolve("hold"), "archive not writable");
+		assertThrows(DiskStoreException.class, () -> admin.createTenant(TestTenants.provisioner(), req));
+		assertEquals(original, snapshot.load());
+		Files.delete(marker);
+		Files.delete(block);
+		assertTrue(configMap.getTenants(req.getTenantNamespace()).getName().isEmpty());
+		var retired = configMap.proto().getTenantIdsList().stream()
+				.filter(id -> id.getTenantNamespace().equals(req.getTenantNamespace())).findFirst().orElseThrow();
+		assertTrue(retired.getTombstonedAtMs() > 0);
+		var other = admin.createTenant(TestTenants.provisioner(), req.toBuilder().setTenantNamespace("/tenants/bravo").build());
+		var restored = reopen();
+		assertEquals(other, restored.getTenants("/tenants/bravo"));
+		assertTrue(restored.getTenants(req.getTenantNamespace()).getName().isEmpty());
+		assertTrue(restored.getProjectConfigs("/tenants/delta/default").getProjectNamespace().isEmpty());
+		assertTrue(directory.getDirectory().getTenantsList().stream().noneMatch(e -> e.getName().equals("delta")));
+		var created = admin.createTenant(TestTenants.provisioner(), req);
+		assertNotEquals(retired.getTid(), created.getTid());
+		assertEquals(created, reopen().getTenants(req.getTenantNamespace()));
+		assertEquals(1, directory.getDirectory().getTenantsList().stream()
+				.filter(e -> e.getName().equals("delta") && e.getTid().equals(created.getTid())).count());
+	}
+
+	@Test
+	void unreadableCommitMustNotLeakIntoTheNextSave() throws Exception {
+		var directory = new TenantDirectoryMap(manager);
+		snapshot.startDirectory(directory);
+		var admin = new TenantAdminServiceImpl(configMap, () -> DOMAIN, snapshot::save, ns -> List.of(), () -> { }, snapshot);
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace("/tenants/delta").build();
+		var active = disk.resolve("_root/kernel_disk_state.snapshot");
+		var previous = Files.move(active, disk.resolve("original"));
+		Files.createDirectory(active);
+		var marker = Files.writeString(active.resolve("hold"), "unreadable");
+		assertThrows(DiskStoreException.class, () -> admin.createTenant(TestTenants.provisioner(), req));
+		Files.delete(marker);
+		Files.delete(active);
+		Files.move(previous, active);
+		snapshot.save();
+		assertTrue(reopen().getTenants(req.getTenantNamespace()).getName().isEmpty());
+		assertTrue(directory.getDirectory().getTenantsList().stream().noneMatch(e -> e.getName().equals("delta")));
+	}
+
+	@Test
+	void unrelatedSaveCannotObserveAnUncommittedTenant() throws Exception {
+		String ns = "/tenants/delta";
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(ns).build();
+		var directory = new TenantDirectoryMap(manager);
+		snapshot.startDirectory(directory);
+		var block = Files.createDirectory(disk.resolve("_root/kernel_disk_state.snapshot.bak.3"));
+		var marker = Files.writeString(block.resolve("hold"), "blocked rotation");
+		var other = new java.util.concurrent.FutureTask<Void>(snapshot::save, null);
+		var writer = new Thread(other, "unrelated-snapshot-writer");
+		var observed = new java.util.ArrayList<String>();
+		var gated = new ConfigMap(manager) {
+			private void assertWaiting(String step) {
+				var threads = java.lang.management.ManagementFactory.getThreadMXBean();
+				long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+				while (writer.isAlive() && System.nanoTime() < end) {
+					var info = threads.getThreadInfo(writer.threadId());
+					if (info != null && info.getThreadState() == Thread.State.BLOCKED
+							&& info.getLockOwnerId() == Thread.currentThread().threadId()
+							&& info.getLockInfo().getIdentityHashCode() == System.identityHashCode(snapshot)) {
+						observed.add(step);
+						return;
+					}
+					Thread.yield();
+				}
+				throw new AssertionError("snapshot writer not held at " + step);
+			}
+
+			@Override public Kernel.ProjectConfigEntry getProjectConfigs(String id) {
+				if (id.equals(ns + "/default") && observed.isEmpty()) {
+					writer.start();
+					assertWaiting("after counter read");
+				}
+				return super.getProjectConfigs(id);
+			}
+
+			@Override public void deleteTenants(String id) {
+				if (id.equals(ns)) {
+					assertWaiting("during rollback");
+					assertEquals("delta", getTenants(ns).getName());
+				}
+				super.deleteTenants(id);
+			}
+		};
+		var admin = new TenantAdminServiceImpl(gated, () -> DOMAIN, () -> {
+			try {
+				snapshot.save();
+			} finally {
+				try {
+					Files.delete(marker);
+					Files.delete(block);
+				} catch (java.io.IOException e) {
+					throw new AssertionError(e);
+				}
+			}
+		}, tenant -> List.of(), () -> { }, snapshot);
+		assertThrows(DiskStoreException.class, () -> admin.createTenant(TestTenants.provisioner(), req));
+		other.get(5, TimeUnit.SECONDS);
+		assertEquals(List.of("after counter read", "during rollback"), observed);
+		var restored = reopen();
+		assertTrue(restored.getTenants(ns).getName().isEmpty());
+		assertTrue(restored.getProjectConfigs(ns + "/default").getProjectNamespace().isEmpty());
+		assertTrue(restored.proto().getTenantIdsList().stream().anyMatch(row ->
+				row.getTenantNamespace().equals(ns) && row.getTombstonedAtMs() > 0));
+		assertTrue(directory.getDirectory().getTenantsList().stream().noneMatch(e -> e.getName().equals("delta")));
+	}
+
+	@Test
+	void directoryFailureAfterDiskPromotionPreservesTheTenant() throws Exception {
+		var failure = new IllegalStateException("directory unavailable");
+		var directory = new TenantDirectoryMap(manager) {
+			@Override public void putDirectory(Kernel.TenantDirectorySnapshot view) {
+				if (view.getTenantsList().stream().anyMatch(e -> e.getName().equals("delta"))) {
+					throw failure;
+				}
+				super.putDirectory(view);
+			}
+		};
+		snapshot.startDirectory(directory);
+		var admin = new TenantAdminServiceImpl(configMap, () -> DOMAIN, snapshot::save,
+				ns -> List.of(), () -> { }, snapshot);
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace("/tenants/delta").build();
+		assertEquals(failure, assertThrows(IllegalStateException.class,
+				() -> admin.createTenant(TestTenants.provisioner(), req)));
+		var row = reopen().getTenants(req.getTenantNamespace());
+		assertEquals("delta", row.getName());
+		assertEquals(row, configMap.getTenants(req.getTenantNamespace()));
+		assertEquals(0, configMap.getTenantIds(row.getTid()).getTombstonedAtMs());
+		var recovered = new TenantDirectoryMap(manager);
+		snapshot.startDirectory(recovered);
+		assertTrue(recovered.getDirectory().getTenantsList().stream().anyMatch(e -> e.getTid().equals(row.getTid())));
 	}
 }

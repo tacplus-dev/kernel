@@ -15,11 +15,7 @@ import com.google.protobuf.util.JsonFormat;
 import java.util.List;
 import java.util.function.Function;
 
-/**
- * Makes a test's tenants the way kernel makes them: a top-level tenant as the
- * tenant registry and the boot seed do (CreateTenant refuses one, kernel#69),
- * with a minted tid, and a sub-tenant through CreateTenant.
- */
+/** Tenant fixtures including legacy descendants, which CreateTenant no longer provisions. */
 final class TestTenants {
 
 	private static final String TENANTS_PREFIX = "/tenants/";
@@ -52,6 +48,13 @@ final class TestTenants {
 		return new Caller(payload.toString(), "test");
 	}
 
+	static Caller provisioner() {
+		var payload = new JsonObject();
+		payload.addProperty("namespace", "/system");
+		payload.addProperty("sub", SpiffeIds.build("kernel.test", "/system", "provisioner"));
+		return new Caller(payload.toString(), "test");
+	}
+
 	/** A tenant's sign-in settings offering {@code providers}, valid as the receiver validates them. */
 	static Credentials.KernelTenantSettings signInSettings(Signin.Provider... providers) {
 		return Credentials.KernelTenantSettings.newBuilder()
@@ -74,10 +77,12 @@ final class TestTenants {
 	static Kernel.Tenant create(TenantAdminServiceImpl admin, ConfigMap configMap, String ns,
 			Kernel.Constraints constraints) throws ProtoException {
 		String rest = ns.startsWith(TENANTS_PREFIX) ? ns.substring(TENANTS_PREFIX.length()) : "";
-		if (rest.isEmpty() || rest.indexOf('/') >= 0) {
-			return admin.createTenant(null, Kernel.CreateTenantRequest.newBuilder()
+		if (rest.isEmpty()) {
+			return admin.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder()
 					.setTenantNamespace(ns).setConstraints(constraints).build());
 		}
+		// Legacy data remains readable and deletable without creating it via the RPC.
+		rest = rest.substring(rest.lastIndexOf('/') + 1);
 		Kernel.Tenant existing = configMap.getTenants(ns);
 		if (!existing.getName().isEmpty()) {
 			throw new ProtoException(ProtoException.ALREADY_EXISTS, "tenant already exists at " + ns);

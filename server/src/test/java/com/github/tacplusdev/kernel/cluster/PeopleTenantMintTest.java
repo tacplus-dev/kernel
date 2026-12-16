@@ -2,6 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.github.tacplusdev.kernel.cluster;
 
+import com.github.tacplusdev.kernel.model.chassis.diskstore.Snapshot;
+import com.github.tacplusdev.kernel.model.chassis.diskstore.stores.DiskStores;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PeopleMap;
+import com.github.tacplusdev.kernel.model.types.services.kernel.FlockHelpers.FlockClock;
+import com.github.tacplusdev.kernel.fencedlock.MemberPortFixture;
+import com.github.tacplusdev.kernel.fencedlock.RatisFencedLock;
+import java.net.InetSocketAddress;
+import org.apache.ratis.protocol.RaftGroup;
+import org.apache.ratis.util.NetUtils;
 import com.github.tacplusdev.kernel.authz.InMemoryManager;
 import com.github.tacplusdev.kernel.model.chassis.key.ImmutableKey;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
@@ -9,6 +18,7 @@ import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
 import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.clients.vservices.userentitlements.OpaEvalGrpcClient;
 import com.github.tacplusdev.kernel.model.types.generated.entitlements.Entitlements;
+import com.github.tacplusdev.kernel.model.types.services.kernel.Helpers;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
@@ -27,6 +37,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -101,6 +112,10 @@ class PeopleTenantMintTest {
 				.build());
 		principalMap = new PrincipalMap(new InMemoryManager());
 		configMap = new ConfigMap(new InMemoryManager());
+		startService(null);
+	}
+
+	private void startService(IdentityGraph graph) {
 		svc = new IdentityServiceImpl(
 				3600, 900, 86_400, 86_400, 86_400,
 				keyRotator,
@@ -122,7 +137,7 @@ class PeopleTenantMintTest {
 				null,            // writeIdentitySnapshot
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
-				null);           // webauthnRelyingParty (fail closed)
+				null, graph);    // webauthnRelyingParty (fail closed)
 		// kernel#70: these sign-ins are about something else; every tenant has settings.
 		svc.setTenantSettings(TestTenants.ANY_SIGN_IN);
 	}
@@ -596,4 +611,172 @@ class PeopleTenantMintTest {
 			throw new UnsupportedOperationException("fake channel must never be used");
 		}
 	};
+	@Test
+	void convertedFirstLogin(@TempDir Path root) throws Exception {
+		runEnrollment(root, "first", "return");
+	}
+
+	@Test
+	void firstLoginOnFreshKernelGraphSurvivesRestart(@TempDir Path root) throws Exception {
+		runEnrollment(root, "fresh", "restart");
+	}
+
+	private static void runEnrollment(Path root, String... phases) throws Exception {
+		for (String phase : phases) {
+			var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+					"-Xmx512m", "-cp", System.getProperty("java.class.path"), Enrollment.class.getName(), phase)
+					.directory(root.toFile()).redirectError(ProcessBuilder.Redirect.INHERIT)
+					.redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+			try {
+				assertTrue(process.waitFor(90, java.util.concurrent.TimeUnit.SECONDS), phase);
+			} finally {
+				if (process.isAlive()) process.destroyForcibly();
+			}
+			assertEquals(0, process.exitValue(), phase);
+		}
+	}
+
+	public static final class Enrollment {
+		public static void main(String[] args) throws Exception {
+			var test = new PeopleTenantMintTest();
+			test.setUp();
+			switch (args[0]) {
+				case "first", "return" -> test.enroll("first".equals(args[0]));
+				case "fresh", "restart" -> test.freshEnrollment("fresh".equals(args[0]));
+				default -> throw new AssertionError(args[0]);
+			}
+			System.exit(0);
+		}
+	}
+
+	private void enroll(boolean first) throws Exception {
+		var disk = Path.of("store");
+		if (first) {
+			java.nio.file.Files.createDirectory(disk);
+			DiskStores.saveKernelDiskState(disk, "/", Kernel.KernelDiskState.newBuilder()
+					.setPeopleState(Kernel.PeopleState.getDefaultInstance()).build(), Snapshot.Opts.defaults());
+		}
+		var people = new PeopleMap(new InMemoryManager());
+		int port = NetUtils.getFreePort();
+		var address = new InetSocketAddress("127.0.0.1", port);
+		var peer = RatisFencedLock.peer("kernel-a", "127.0.0.1", port);
+		try (var owner = IdentitySnapshot.claimVolume(disk.toString()); var fleet = new MemberPortFixture()) {
+			assertTrue(owner.isOpen());
+			var writer = new IdentitySnapshot(disk.toString(), null, null, null, configMap::proto,
+					null, null, null, List::of, people::proto);
+			var before = writer.loadWithCompanies(people, principalMap);
+			assertEquals(first ? 0 : 1, people.proto().getEntriesCount());
+			assertEquals(first, before.getFirstLoginFence() == 0);
+			try (var lock = RatisFencedLock.start(peer.getId(), RaftGroup.valueOf(RatisFencedLock.GROUP_ID, peer),
+					Path.of("raft").toFile(), fleet.kernelPort(300), address, before.getFirstLoginFence())) {
+				var graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis));
+				graph.setFirstLoginFence(new RatisFirstLoginFence(lock, "kernel-a"));
+				startService(graph);
+				checkEnrollment(first, disk, before);
+			}
+		}
+	}
+
+	private void freshEnrollment(boolean first) throws Exception {
+		Path settings = Path.of("fixture.bin");
+		Kernel.Config config;
+		if (first) {
+			var fixture = new KernelReadinessGatedOnListenerTest();
+			fixture.disk = Path.of("").toAbsolutePath();
+			var base = fixture.config(HazelcastTestMembers.freePort(), HazelcastTestMembers.freePort());
+			var ca = TlsCertServiceImplTest.serviceCa("kernel",
+					com.github.tacplusdev.kernel.model.chassis.x509.ImmutableCertChain.from(base.getSigningCa()));
+			config = base.toBuilder().setSpiffeTrustDomain(TRUST_DOMAIN)
+					.clearTrustedCas().addTrustedCas(ca.getChain(0)).setSigningCa(ca)
+					.setTls(TlsCertServiceImplTest.kernelListener(ca, Spiffe.serviceSpiffeId(TRUST_DOMAIN, "", "kernel")))
+					.build();
+			Files.write(settings, Helpers.configToBinary(config));
+		} else {
+			// The member listener is the persisted Ratis peer ID. Reallocate the other ports.
+			var restored = Helpers.configFromBinary(Files.readAllBytes(settings)).toBuilder();
+			restored.getListenerBuilder().setPort(HazelcastTestMembers.freePort());
+			restored.getHazelcastListenerBuilder().setPort(HazelcastTestMembers.freePort());
+			restored.getRatisListenerBuilder().setPort(HazelcastTestMembers.freePort());
+			config = restored.setHealthProbePort(HazelcastTestMembers.freePort()).build();
+		}
+		Path disk = Path.of(config.getDiskDir());
+		try (var owner = IdentitySnapshot.claimVolume(config.getDiskDir())) {
+			assertTrue(owner.isOpen());
+			var prior = first ? null : DiskStores.loadKernelDiskState(disk, "/");
+			var server = new ClusterServer(config);
+			try {
+				server.start();
+				var before = DiskStores.loadKernelDiskState(disk, "/");
+				assertTrue(before.hasPeopleState());
+				assertEquals(config.getClusterId(), before.getClusterId());
+				assertEquals(first ? 0 : 1, before.getPeopleState().getEntriesCount());
+				if (!first) {
+					assertEquals(prior.getPeopleState(), before.getPeopleState());
+					assertEquals(prior.getFirstLoginFence(), before.getFirstLoginFence());
+				}
+				attachSyntheticBroker(server);
+				checkEnrollment(first, disk, before);
+			} finally {
+				server.shutdown();
+			}
+		}
+	}
+
+	private void attachSyntheticBroker(ClusterServer server) throws ReflectiveOperationException {
+		// Reuse the running kernel's graph and registry with the synthetic broker and OPA.
+		// The server exposes neither through its public interface.
+		var ageing = ClusterServer.class.getDeclaredField("xidAgeing");
+		ageing.setAccessible(true);
+		var graph = XidAgeing.class.getDeclaredField("graph");
+		graph.setAccessible(true);
+		var people = (PeopleIdentityGraph) graph.get(ageing.get(server));
+		var companies = PeopleIdentityGraph.class.getDeclaredField("companies");
+		companies.setAccessible(true);
+		principalMap = (PrincipalMap) companies.get(people);
+		startService(people);
+	}
+
+	private void checkEnrollment(boolean first, Path disk, Kernel.KernelDiskState before) throws Exception {
+		svc.setPeopleSignupsPaused(() -> true);
+		if (first) {
+			assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
+					() -> login(GOOGLE_ISSUER, GOOGLE_SUB, "")).getCode());
+			var denied = DiskStores.loadKernelDiskState(disk, "/");
+			if (before.getClusterId().isEmpty()) {
+				assertEquals(before, denied);
+			} else {
+				// A running kernel can persist unrelated changes while signup is paused.
+				assertTrue(denied.hasPeopleState());
+				assertEquals(before.getPeopleState(), denied.getPeopleState());
+				assertEquals(before.getFirstLoginFence(), denied.getFirstLoginFence());
+				assertEquals(0, denied.getPeopleCount());
+				assertEquals(0, denied.getIdentityLinksCount());
+			}
+			svc.setPeopleSignupsPaused(() -> false);
+		}
+		var response = login(GOOGLE_ISSUER, GOOGLE_SUB, "");
+		var credential = TokenWrapper.parse(response.getRefreshToken().getBase64());
+		assertTrue(SessionCredential.isCredential(credential));
+		var xid = SessionCredential.xidOf(credential);
+		assertFalse(xid.isEmpty());
+		assertEquals(PeopleTenant.NAMESPACE, credential.getNamespace());
+		var stored = DiskStores.loadKernelDiskState(disk, "/");
+		assertTrue(stored.hasPeopleState());
+		assertEquals(1, stored.getPeopleState().getEntriesCount());
+		var entry = stored.getPeopleState().getEntries(0);
+		assertEquals(xid, entry.getXid());
+		assertEquals(1, entry.getLinksCount());
+		assertEquals("google", entry.getLinks(0).getIdpId());
+		assertEquals(GOOGLE_SUB, entry.getLinks(0).getProviderSubject());
+		assertEquals(1, entry.getMembershipsCount());
+		assertEquals(PeopleTenant.NAMESPACE, entry.getMemberships(0).getTenantNamespace());
+		assertEquals(0, entry.getMemberships(0).getRevokedAtMs());
+		assertEquals(0, stored.getPeopleCount());
+		assertEquals(0, stored.getIdentityLinksCount());
+		assertTrue(stored.getFirstLoginFence() > 0);
+		if (!first) {
+			assertEquals(before.getPeopleState().getEntries(0).getXid(), xid);
+			assertEquals(before.getFirstLoginFence(), stored.getFirstLoginFence());
+		}
+	}
 }

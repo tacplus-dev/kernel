@@ -302,10 +302,8 @@ message Config {
   // kept. A tenant that already exists keeps its record — the tid of a tenant
   // is immutable, so a listed tid that differs from the record's is refused.
   //
-  // DEPRECATED (kernel#69): the tenant registry (TenantRegistryEntry, below)
-  // is the source of top-level tenants. Kernel still seeds these for one minor
-  // release, so a deployment moves its tenants to the registry without a gap;
-  // then the field is reserved.
+  // Compatibility bootstrap for existing deployments and per-tenant Stratum seeds.
+  // New tenants are created through TenantProvisioning and persisted by kernel.
   repeated BootstrapTenant tenants = 41 [(spec.assert_max_size) = 64];
 
   // xid_ageing_period_seconds is how long a person may go without signing in
@@ -319,11 +317,8 @@ message Config {
     (spec.assert_duration) = DURATION_TYPE_POSITIVE
   ];
 
-  // tenant_registry_tid is the tid of the Stratum instance that holds the
-  // tenant registry (TenantRegistryEntry): the system tenant's. Every record
-  // plane call is routed to one tenant's Stratum by tid, so kernel needs it to
-  // reach the registry. Empty — the default — means no registry: kernel serves
-  // the tenants of its disk snapshot and Config.tenants, and follows nothing.
+  // Legacy registry routing field retained for configuration compatibility.
+  // Kernel owns the tenant registry. /system is a service namespace.
   string tenant_registry_tid = 43 [(spec.assert_max_size) = 8];
 
   // gce_identity_audience is the audience a GCE instance identity token must
@@ -361,6 +356,10 @@ message Config {
   // Kubernetes service-account token presented to Mint.MintServiceToken.
   // Kernel requests this audience in the TokenReview and checks the response.
   string k8s_service_account_audience = 47 [(spec.assert_max_size) = 256, (spec.default_string) = "schematic-kernel"];
+
+  // Permanent, fleet-unique identity of this cluster's copy of the people table.
+  // Required at startup and pinned in the first kernel snapshot.
+  string cluster_id = 48 [(spec.assert_max_size) = 128];
 }
 
 // TraceRoles says who holds the trace roles. A role is held by a service, by
@@ -1845,7 +1844,7 @@ message PeopleIdpCredential {
   // client_id is the OAuth2 client identifier registered with the provider.
   string client_id = 2 [(spec.assert_required) = true, (spec.assert_min_size) = 1];
   // client_secret is the OAuth2 client secret; comes from the secrets overlay.
-  string client_secret = 3 [(spec.assert_required) = true, (spec.assert_min_size) = 1];
+  string client_secret = 3 [(spec.sensitive) = {}, (spec.assert_required) = true, (spec.assert_min_size) = 1];
 }
 
 // IdentityLink is one provider identity bound to a person: (idp_id,
@@ -2574,20 +2573,10 @@ message Ca {
 // each consuming service its per-tenant TenantConfig slice via tacplus-generated
 // scoped Watch bindings.
 //
-// Auth: ordinary C2S + the entitlement system. There is no separate cluster-admin
-// service — the namespace tree is uniform (ROOT "/" + tenants + projects). A single
-// TenantAdmin service hosts every lifecycle/config RPC; the generated
-// authorizer enforces the level-or-below rule declaratively per method via
-// target_namespace_field. A caller entitled at ROOT manages top-level tenants; a
-// tenant admin manages its own subtree.
-//
-// Tenant creation and config are two distinct operations:
-//   - CreateTenant (root/ancestor-privileged) establishes existence only.
-//   - SetTenantConfig (normally the tenant's own op) sets the config, including
-//     the tenant's cred_pair PUBLIC keys. The creating root, being at-or-above
-//     the new namespace, performs the INITIAL SetTenantConfig once to bootstrap
-//     the first cred_pair (chicken/egg). No private key is ever minted or
-//     returned here — holders generate their own keypairs off-cluster.
+// TenantProvisioning creates top-level tenants for explicitly approved services.
+// TenantAdmin controls existing tenants and projects using namespace-scoped
+// user entitlements. Creation establishes existence only. Configuration,
+// including public keys for credential pairs, is a separate operation.
 
 // Constraints are the limits an ancestor places on a tenant. They live on the
 // Tenant record (set at CreateTenant), are mutable only by an ancestor, and are
@@ -2651,23 +2640,10 @@ message TenantIdRow {
   int64  tombstoned_at_ms = 4;
 }
 
-// TenantRegistryEntry is one top-level tenant in the tenant registry: that it
-// exists, its id, its namespace and the trust its workloads run under
-// (kernel#69; tacplus-dev/roadmap decisions/skipper-and-admiral-2026-11-01.md,
-// 2026-11-19). Tenant existence is system data, so the registry lives in the
-// system tenant's own Stratum (Config.tenant_registry_tid); a tenant's settings
-// are its own data and live in its own Stratum (kernel#35).
-//
-// The operator writes one entry, a new version of it, when it approves a
-// tenant, as its /system delegate (spiffe://<td>/system/services/operator); no
-// deploy. Kernel alone reads it: at boot, it serves the tenants of its disk
-// snapshot at once, then follows the registry's Watch, applying an entry only
-// at a higher version than it holds. A tenant's workloads get their identity
-// from the entry, so kernel serves a tenant before it has any of its settings.
-//
-// The registry is the only source of top-level tenants: TenantAdmin.CreateTenant
-// refuses one (sub-tenants and projects stay TenantAdmin's), and Config.tenants
-// is seeded for one minor release only.
+// TenantRegistryEntry is the legacy shape for workload trust restored from
+// earlier kernel snapshots. It does not establish new tenant identities.
+// The operator receives the active directory from kernel. Tenant settings
+// remain in each tenant's Stratum.
 message TenantRegistryEntry {
   option (spec.record) = {
     key: "tid"
@@ -2980,7 +2956,7 @@ message KernelDiskState {
 
   // tenant_registry is the tenant registry as kernel last applied it
   // (TenantRegistryEntry), one entry per tid, so a restarted kernel derives
-  // its tenants' delegates at once, before its Watch of the registry connects.
+  // its tenants' existing workload delegates at boot.
   repeated TenantRegistryEntry tenant_registry = 15 [(spec.assert_max_size) = 4096];
 
   // company_mappings and pairwise_ids are PrincipalState's (kernel#26).
@@ -3000,33 +2976,29 @@ message KernelDiskState {
   // Highest local Ratis grant honored for personal first sign-in. This belongs
   // to the cluster's disk snapshot and never participates in fleet merges.
   int64 first_login_fence = 21 [(spec.assert_ge) = 0];
+  // Identity of the cluster that owns this volume. Never reassigned on reopen.
+  string cluster_id = 22 [(spec.assert_max_size) = 128];
 }
 
 // ============================================================================
-// TenantAdmin — the single tenant/project control plane
+// Tenant provisioning and administration
 // ============================================================================
 
-// TenantAdmin is kernel's tenant/project control plane. There is no separate
-// cluster-admin service: the namespace tree is uniform (ROOT "/" + tenants +
-// projects) and every RPC is ordinary C2S, gated by the single generated
-// entitlement authorizer, which enforces the level-or-below rule (caller must be
-// at-or-above the target namespace) declaratively via each method's
-// target_namespace_field. A caller entitled at ROOT manages top-level tenants; a
-// tenant admin manages its own subtree. Handlers trust the inbound namespace
-// strings (authorization already happened in the interceptor).
+// The fleet explicitly selects the services allowed to provision tenants.
+service TenantProvisioning {
+  option (spec.service_s2s) = {auth_services_from_fleet_allowlist: true};
+
+  // Create a top-level tenant with a kernel-minted, immutable id. The caller
+  // supplies no identity, trust or deployment configuration.
+  rpc CreateTenant(CreateTenantRequest) returns (Tenant) {
+    option (spec.rpc) = {principal: RPC_PRINCIPAL_SERVICE};
+  }
+}
+
+// The generated user authorizer enforces the method entitlement and
+// level-or-below namespace check for existing tenants and projects.
 service TenantAdmin {
   option (spec.service_c2s) = {auth_entitled_users: true};
-
-  // CreateTenant creates the tenant named by tenant_namespace (e.g. "/acme", or
-  // "/acme/sub" for a sub-tenant) with the given immutable constraints. The
-  // tenant must not already exist. Two-step: existence only — it returns the
-  // Tenant and nothing else (no config, no key material); bootstrap it via
-  // SetTenantConfig. Caller must be at-or-above tenant_namespace. A top-level
-  // tenant (/tenants/<name>) is refused with FAILED_PRECONDITION: the tenant
-  // registry (TenantRegistryEntry) is the only source of those (kernel#69).
-  rpc CreateTenant(CreateTenantRequest) returns (Tenant) {
-    option (spec.rpc) = {principal: RPC_PRINCIPAL_USER, exposure: RPC_EXPOSURE_EXTERNAL, flags: [RPC_FLAG_AUTH_ENTITLED_USERS], target_namespace_field: "tenant_namespace"};
-  }
 
   // DeleteTenant removes the tenant named by tenant_namespace and all its state.
   rpc DeleteTenant(DeleteTenantRequest) returns (DeleteTenantResponse) {
@@ -3140,9 +3112,7 @@ service TenantAdmin {
 }
 
 message CreateTenantRequest {
-  // tenant_namespace is the full namespace of the new tenant (e.g. "/acme", or
-  // "/acme/sub"). Caller must be at-or-above it. The leaf segment becomes the
-  // tenant's SPIFFE segment.
+  // A top-level tenant namespace of the form /tenants/<name>.
   string      tenant_namespace = 1 [(spec.assert_required) = true, (spec.assert_min_size) = 1, (spec.assert_max_size) = 256];
   Constraints constraints      = 2;
 }
@@ -3251,3 +3221,20 @@ message ListProjectsResponse {
 
 message DeleteProjectRequest  { string project_namespace = 1 [(spec.assert_required) = true]; }
 message DeleteProjectResponse {}
+
+// Active top-level tenants, derived from durable kernel state after a successful save.
+message TenantDirectoryState {
+  option (spec.service_state) = {label: ["kernel"], export: true, export_to: ["operator"]};
+  TenantDirectorySnapshot directory = 1;
+}
+
+message TenantDirectorySnapshot {
+  bool ready = 1;
+  repeated TenantDirectoryEntry tenants = 2 [(spec.assert_max_size) = 4096];
+}
+
+message TenantDirectoryEntry {
+  string name = 1 [(spec.assert_required) = true, (spec.assert_min_size) = 1, (spec.assert_max_size) = 128];
+  string tid = 2 [(spec.assert_required) = true, (spec.assert_min_size) = 8, (spec.assert_max_size) = 8];
+  TenantStatus status = 3;
+}

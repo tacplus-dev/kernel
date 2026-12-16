@@ -333,11 +333,23 @@ class OfflinePeopleConversionTest {
         return map.getEntries(login.person().getXid());
     }
 
+    @Test void restartClockAdvancesBeyondTheLatestRestoredRow() {
+        var previous = new FlockClock("local", () -> 200L);
+        var older = FlockHelpers.flockNewPersonEntry("first", previous.now());
+        var latest = FlockHelpers.flockNewPersonEntry("second", previous.now());
+        var table = PeopleState.newBuilder().addEntries(latest).addEntries(older).build();
+        var clock = ClusterServer.restorePeopleClock("local", table, () -> 100L);
+        assertTrue(FlockHelpers.flockHlcCompare(clock.now(), latest.getWritten()) > 0);
+        var ahead = new FlockClock("local", () -> 101L + FlockHelpers.FLOCK_MAX_SKEW_MS);
+        var invalid = table.toBuilder().addEntries(FlockHelpers.flockNewPersonEntry("future", ahead.now())).build();
+        assertThrows(DiskStoreException.class, () -> ClusterServer.restorePeopleClock("local", invalid, () -> 100L));
+    }
+
     @Test void convertedServerRejectsSecondWriter() {
         var config = Config.newBuilder().setNodeCount(2).build();
         var refused = assertThrows(IllegalArgumentException.class,
-                () -> new ClusterServer(config, new FlockClock("test", System::currentTimeMillis)));
-        assertEquals("converted rehearsal requires a single node", refused.getMessage());
+                () -> new ClusterServer(config));
+        assertEquals("PeopleState requires a single node", refused.getMessage());
     }
 
     @Test void convertedServerRejectsSingleNodeWithMultipleRaftPeers() {
@@ -345,8 +357,8 @@ class OfflinePeopleConversionTest {
         var peers = Config.newBuilder().setNodeCount(1).addMembers(host.setHost("127.0.0.1"))
                 .addMembers(host.setHost("127.0.0.2")).build();
         var refused = assertThrows(IllegalArgumentException.class,
-                () -> new ClusterServer(peers, new FlockClock("test", System::currentTimeMillis)));
-        assertEquals("converted rehearsal requires a single node", refused.getMessage());
+                () -> new ClusterServer(peers));
+        assertEquals("PeopleState requires a single node", refused.getMessage());
     }
 
     @Test void tenantErasurePurgesPreviouslyRemovedHistory() throws Exception {

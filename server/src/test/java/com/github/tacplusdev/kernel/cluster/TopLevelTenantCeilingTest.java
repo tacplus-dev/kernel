@@ -26,8 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Read as "nothing granted", it refused every pair holding a grant, so the root
  * pair could never install the tenant's required admin pair.
  *
- * <p>The tenants here are made the way production makes them, with no
- * constraints written by hand.
+ * <p>Legacy descendants are seeded only as existing data.
  *
  * <p>A grant from outside kernel's catalog ({@code DOPPELGANGER_*}) normalized
  * to nothing in {@code Grants.containsAll}, on both sides: a sub-tenant's ceiling
@@ -100,11 +99,8 @@ class TopLevelTenantCeilingTest {
 				.build();
 	}
 
-	private void createSub(String ns, List<String> grants) throws ProtoException {
-		admin.createTenant(null, Kernel.CreateTenantRequest.newBuilder()
-				.setTenantNamespace(ns)
-				.setConstraints(ceiling(grants))
-				.build());
+	private void seedLegacyChild(String ns, List<String> grants) throws ProtoException {
+		TestTenants.create(admin, configMap, ns, ceiling(grants));
 	}
 
 	@Test
@@ -142,10 +138,10 @@ class TopLevelTenantCeilingTest {
 
 	/** A sub-tenant is bounded by its parent's ceiling, and a registered parent's is unbounded. */
 	@Test
-	void aRegisteredTenantsSubTenantTakesTheCeilingItAsksFor() throws Exception {
+	void aLegacyChildRetainsItsCeiling() throws Exception {
 		registerAlpha();
 
-		createSub(ALPHA + "/team", with(ADMIN, DOPPELGANGER));
+		seedLegacyChild(ALPHA + "/team", with(ADMIN, DOPPELGANGER));
 		update(ALPHA + "/team", pair("team-admin", ALPHA + "/team", with(ADMIN, DOPPELGANGER)));
 
 		assertEquals(1, configMap.getTenantConfigs(ALPHA + "/team").getConfig().getKernel().getCredPairsCount());
@@ -155,7 +151,7 @@ class TopLevelTenantCeilingTest {
 	@Test
 	void aSubTenantWithNoCeilingTakesNoGrant() throws Exception {
 		registerAlpha();
-		admin.createTenant(null, Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(ALPHA + "/team").build());
+		TestTenants.create(admin, configMap, ALPHA + "/team");
 
 		ProtoException e = assertThrows(ProtoException.class,
 				() -> update(ALPHA + "/team", pair("team-admin", ALPHA + "/team", ADMIN)));
@@ -167,7 +163,7 @@ class TopLevelTenantCeilingTest {
 	@Test
 	void aPairsGrantFromAnotherServiceMustBeInTheCeiling() throws Exception {
 		registerAlpha();
-		createSub(ALPHA + "/team", ADMIN);
+		seedLegacyChild(ALPHA + "/team", ADMIN);
 
 		ProtoException e = assertThrows(ProtoException.class,
 				() -> update(ALPHA + "/team", pair("team-admin", ALPHA + "/team", with(ADMIN, DOPPELGANGER))));
@@ -176,17 +172,18 @@ class TopLevelTenantCeilingTest {
 		assertTrue(e.getMessage().contains("exceed the tenant's ceiling"), e.getMessage());
 	}
 
-	/** And a sub-tenant's ceiling holding one bounds the sub-tenant below it. */
+	/** An existing descendant cannot create another tenant. */
 	@Test
-	void aCeilingsGrantFromAnotherServiceBoundsTheSubTenantsBelow() throws Exception {
+	void legacyChildCannotCreateAnotherTenant() throws Exception {
 		registerAlpha();
-		createSub(ALPHA + "/team", ADMIN);
+		seedLegacyChild(ALPHA + "/team", ADMIN);
 
 		ProtoException e = assertThrows(ProtoException.class,
-				() -> createSub(ALPHA + "/team/sub", with(ADMIN, DOPPELGANGER)));
+				() -> admin.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder()
+						.setTenantNamespace(ALPHA + "/team/sub").setConstraints(ceiling(with(ADMIN, DOPPELGANGER))).build()));
 
 		assertEquals(ProtoException.INVALID_ARGUMENT, e.getCode());
-		assertTrue(e.getMessage().contains("exceeds the parent tenant's ceiling"), e.getMessage());
+		assertTrue(configMap.getTenants(ALPHA + "/team/sub").getName().isEmpty());
 	}
 
 	@Test

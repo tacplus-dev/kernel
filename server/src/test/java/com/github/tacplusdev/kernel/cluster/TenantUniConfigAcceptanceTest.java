@@ -68,14 +68,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class TenantUniConfigAcceptanceTest {
 	private static final String ACME = "/tenants/acme";
 	private static final String BETA = "/tenants/beta";
-	private static final String DISPO = ACME + "/dispo";
+	private static final String DISPO = "/tenants/dispo";
 	private static final String DOMAIN = "test.schematic.io";
 	private static final String ISSUER = "https://idp.example.com";
 	private static final String MARKER = "REDACTED";
 	private static final String GET = "KERNEL_TENANT_ADMIN_GET_TENANT_CONFIG";
 	private static final String UPDATE = "KERNEL_TENANT_ADMIN_UPDATE_TENANT_CONFIG";
 	private static final String GRANTS = TenantAdminServiceImpl.GRANT_MANAGEMENT;
-	private static final String CREATE = "KERNEL_TENANT_ADMIN_CREATE_TENANT";
+	private static final String DELETE = "KERNEL_TENANT_ADMIN_DELETE_TENANT";
 	private static final String ADMIN = "cred-pair:cp-admin";
 	private static final String EDITOR = "cred-pair:cp-editor";
 	private static final String READER = "cred-pair:cp-reader";
@@ -89,6 +89,7 @@ class TenantUniConfigAcceptanceTest {
 	private InMemoryManager manager;
 	private ConfigMap configMap;
 	private IdentitySnapshot snapshot;
+	private TenantAdminServiceImpl impl;
 	private ConfigStateServiceServer stateServer;
 	private Server server;
 	private ManagedChannel channel;
@@ -115,7 +116,7 @@ class TenantUniConfigAcceptanceTest {
 				throw new IllegalStateException(e);
 			}
 		}, null, null, null);
-		var impl = new TenantAdminServiceImpl(configMap, () -> DOMAIN, snapshot::save);
+		impl = new TenantAdminServiceImpl(configMap, () -> DOMAIN, snapshot::save);
 		var authenticator = new SecurityAuthenticator();
 		authenticator.setKeyProvider(() -> JwkOuterClass.Jwks.newBuilder().addAllKeys(verifyingKeys).build());
 		stateServer = new ConfigStateServiceServer(manager, authenticator);
@@ -644,8 +645,8 @@ class TenantUniConfigAcceptanceTest {
 				.setEntitlements(grants(UPDATE, GRANTS, GET))));
 		var admin = as(EDITOR, ACME, UPDATE, GRANTS, GET);
 		for (var attempt : List.of(
-				addPair(before, "cp-too-wide", grants(CREATE)),
-				edit(before, b -> b.getKernelBuilder().getCredPairsBuilder(0).getEntitlementsBuilder().addGrants(CREATE)),
+				addPair(before, "cp-too-wide", grants(DELETE)),
+				edit(before, b -> b.getKernelBuilder().getCredPairsBuilder(0).getEntitlementsBuilder().addGrants(DELETE)),
 				edit(before, b -> b.getKernelBuilder().removeCredPairs(3)),
 				edit(before, b -> b.getKernelBuilder().getCredPairsBuilder(3).setEntitlements(grants(GET))))) {
 			assertDenied(before, () -> write(admin, ACME, attempt));
@@ -682,14 +683,14 @@ class TenantUniConfigAcceptanceTest {
 		return as(ADMIN, ACME, fullGrants());
 	}
 
-	private static Kernel.Tenant createDisposable(TenantAdminBlockingStub parent) {
-		return parent.createTenant(Kernel.CreateTenantRequest.newBuilder()
+	private Kernel.Tenant createDisposable() {
+		return impl.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder()
 				.setTenantNamespace(DISPO).setConstraints(constraints()).build());
 	}
 
 	private void recreate(TenantAdminBlockingStub parent, Kernel.Tenant first) {
 		parent.deleteTenant(Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(DISPO).build());
-		var next = createDisposable(parent);
+		var next = createDisposable();
 		assertEquals(first.getName(), next.getName());
 		assertFalse(first.getTid().isEmpty());
 		assertFalse(next.getTid().isEmpty());
@@ -702,8 +703,8 @@ class TenantUniConfigAcceptanceTest {
 
 	@Test
 	void sanitizedRestoreRequiresSeparateSecrets() throws Exception {
-		var parent = parentAdmin();
-		var first = createDisposable(parent);
+		var parent = as("cred-pair:root", "/", fullGrants());
+		var first = createDisposable();
 		var initial = configured(DISPO, one);
 		write(parent, DISPO, initial);
 		var exported = read(parent, DISPO);
@@ -712,7 +713,7 @@ class TenantUniConfigAcceptanceTest {
 		assertNoSentinel(exported, one);
 		recreate(parent, first);
 		reload();
-		var restoreParent = parentAdmin();
+		var restoreParent = as("cred-pair:root", "/", fullGrants());
 		expect(Status.Code.NOT_FOUND, () -> read(restoreParent, DISPO));
 		var error = expect(Status.Code.INVALID_ARGUMENT, () -> write(restoreParent, DISPO, exported));
 		assertNamesField(error, "clientsecret");
@@ -720,7 +721,7 @@ class TenantUniConfigAcceptanceTest {
 		expect(Status.Code.NOT_FOUND, () -> read(restoreParent, DISPO));
 		assertNoSentinel(write(restoreParent, DISPO, withSecrets(exported, two)), one, two);
 		reload();
-		var restored = read(parentAdmin(), DISPO);
+		var restored = read(as("cred-pair:root", "/", fullGrants()), DISPO);
 		assertNoSentinel(restored, one, two);
 		assertEquals(exported, restored);
 		var runtime = oauthRead("/system", DISPO);
@@ -730,8 +731,8 @@ class TenantUniConfigAcceptanceTest {
 
 	@Test
 	void replacementDropsOmittedProvider() {
-		var parent = parentAdmin();
-		createDisposable(parent);
+		var parent = as("cred-pair:root", "/", fullGrants());
+		createDisposable();
 		var both = configured(DISPO, one).toBuilder();
 		both.getOauthBuilder().addProviders(provider("https://second.example.com", two));
 		write(parent, DISPO, both.build());

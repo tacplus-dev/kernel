@@ -47,7 +47,7 @@ class FirstAdminBootstrapTest {
 	private static final String ALREADY = "; the tenant's first admin pair was already bootstrapped";
 	private static final String GET = "KERNEL_TENANT_ADMIN_GET_TENANT_CONFIG";
 	private static final String UPDATE = "KERNEL_TENANT_ADMIN_UPDATE_TENANT_CONFIG";
-	private static final String CONTEXT = "DOPPELGANGER_DOPPELGANGER_UPDATE_TENANT_CONTEXT";
+	private static final String CONTEXT = "OUTSIDE_PRODUCT_UPDATE_TENANT_CONTEXT";
 	private static final String CREATE_SLICE = "STRATUM_SLICE_WRITER_CREATE_TENANT_SLICE_RECORD";
 	private static final String UPDATE_SLICE = "STRATUM_SLICE_WRITER_UPDATE_TENANT_SLICE_RECORD";
 	private static final String DELETE_SLICE = "STRATUM_SLICE_WRITER_DELETE_TENANT_SLICE_RECORD";
@@ -68,7 +68,10 @@ class FirstAdminBootstrapTest {
 		var seeded = configMap.getTenantConfigs("/").getConfig().getKernel().getCredPairs(0);
 		assertEquals(ROOT_ID, seeded.getId());
 		assertEquals(TenantAdminServiceImpl.buildFullEntitlements(), seeded.getEntitlements());
-		assertEquals(Set.of("KERNEL_ANY", "OAUTH_ANY"), Set.copyOf(seeded.getEntitlements().getGrantsList()));
+		// A merged fleet contributes additional package wildcards.
+		var grants = Set.copyOf(seeded.getEntitlements().getGrantsList());
+		assertTrue(grants.containsAll(Set.of("KERNEL_ANY", "OAUTH_ANY")));
+		assertTrue(grants.stream().allMatch(grant -> grant.endsWith("_ANY")));
 		root = caller("/", ROOT_ID, seeded.getEntitlements());
 	}
 

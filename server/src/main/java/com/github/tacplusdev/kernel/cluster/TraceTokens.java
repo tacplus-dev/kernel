@@ -120,6 +120,10 @@ final class TraceTokens {
 	 */
 	Kernel.TraceTokenResponse issue(String callerSubject, String callerTid, String requestedScope)
 			throws ProtoException {
+		// An absent policy uses DEFAULT_ROLES. Explicitly empty roles disable issuance.
+		if (roles.equals(Kernel.TraceRoles.getDefaultInstance())) {
+			throw new ProtoException(ProtoException.PERMISSION_DENIED, "tracing is disabled for this fleet");
+		}
 		String requester = compactSubject(callerSubject, callerTid);
 		String scope;
 		if (requestedScope.isEmpty() || requestedScope.equals(callerTid)) {

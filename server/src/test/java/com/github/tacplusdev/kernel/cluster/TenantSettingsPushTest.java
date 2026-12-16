@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.github.tacplusdev.kernel.cluster;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.github.tacplusdev.kernel.authz.InMemoryManager;
 import com.github.tacplusdev.kernel.model.types.common.credentials.Credentials;
 import com.github.tacplusdev.kernel.model.types.generated.services.Services;
@@ -19,6 +23,7 @@ import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -112,6 +117,15 @@ class TenantSettingsPushTest {
 		assertPushDenied("spiffe://" + TRUST_DOMAIN + "/tenants/" + GAMMA.getTid() + "/services/oauth");
 		assertPushDenied(stratumOf(GAMMA.getName()));
 		assertNull(settings.byTid(GAMMA.getTid()));
+	}
+
+	@Test
+	void deletedTidCannotPushUnderAnOldRegistryEntry() throws Exception {
+		TenantIds.claim(configMap, TID, "/tenants/acme");
+		TenantIds.tombstone(configMap, TID);
+		settings = newKernel(false, GAMMA);
+		assertPushDenied(stratumOf(TID));
+		assertNull(settings.byTid(TID));
 	}
 
 	@Test
@@ -227,6 +241,47 @@ class TenantSettingsPushTest {
 
 		assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(s.error).getCode());
 		assertNull(settings.byTid(TID));
+	}
+
+	@Test
+	void observerReportsOnlyValidatedHeldRevisionsAfterRestart() {
+		Logger logger = (Logger) LoggerFactory.getLogger(TenantSettings.class);
+		Level prior = logger.getLevel();
+		ListAppender<ILoggingEvent> events = new ListAppender<>();
+		events.start();
+		logger.setLevel(Level.INFO);
+		logger.addAppender(events);
+		try {
+			settings = newKernel(true);
+			Stream stream = open(stratumOf(TID));
+			assertTrue(events.list.isEmpty(), "an open stream has not delivered the snapshot");
+			var pushed = slice(3, TestTenants.signInSettings(Signin.Provider.PROVIDER_GOOGLE));
+			Stream otherField = open(stratumOf(TID));
+			otherField.send(snapshot(pushed.toBuilder().setSliceField(TenantSettings.SLICE_FIELD + 1).build()));
+			assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(otherField.error).getCode());
+			assertTrue(events.list.isEmpty(), "an unregistered slice must not signal delivery");
+			assertNull(settings.byTid(TID));
+
+			stream.send(snapshot(pushed));
+			assertEquals(List.of("Sign-in settings applied tenant=" + TID + " version=3"),
+					events.list.stream().map(ILoggingEvent::getFormattedMessage).toList());
+			assertEquals(TestTenants.signInSettings(Signin.Provider.PROVIDER_GOOGLE), settings.byTid(TID));
+			stream.send(version(pushed));
+			stream.in.onCompleted();
+			Stream resumed = open(stratumOf(TID));
+			resumed.send(snapshot(pushed));
+			assertEquals(1, events.list.size(), "stream closure and stale replays leave held settings unchanged");
+			resumed.send(version(ConfigPushSlice.newBuilder()
+					.setSliceField(TenantSettings.SLICE_FIELD).setVersion(4).setAbsent(true).build()));
+			assertEquals(List.of(
+					"Sign-in settings applied tenant=" + TID + " version=3",
+					"Sign-in settings removed tenant=" + TID),
+					events.list.stream().map(ILoggingEvent::getFormattedMessage).toList());
+		} finally {
+			logger.detachAppender(events);
+			logger.setLevel(prior);
+			events.stop();
+		}
 	}
 
 	@Test
@@ -351,5 +406,22 @@ class TenantSettingsPushTest {
 		public void onCompleted() {
 			completed.incrementAndGet();
 		}
+	}
+
+	@Test
+	void createdTenantAcceptsOnlyItsOwnStratumAndRetiresItsId() {
+		var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> {});
+		String ns = "/tenants/delta";
+		var request = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(ns).build();
+		var first = admin.createTenant(TestTenants.provisioner(), request);
+		settings = newKernel(false);
+		assertPushAccepted(first.getTid());
+		assertPushDenied(stratumOf("delta"));
+		admin.deleteTenant(TestTenants.rootCaller(), Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(ns).build());
+		settings = newKernel(false);
+		assertPushDenied(stratumOf(first.getTid()));
+		var next = admin.createTenant(TestTenants.provisioner(), request);
+		assertPushDenied(stratumOf(first.getTid()));
+		assertPushAccepted(next.getTid());
 	}
 }

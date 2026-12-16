@@ -158,6 +158,29 @@ class ConfigOverridesTest {
 		assertTrue(installs.isEmpty());
 	}
 
+	@Test
+	void anOverrideCannotReplaceFleetProviderCredentials() throws Exception {
+		assertProviderReplacementRefused("configs.oauth_config.providers");
+	}
+
+	@Test
+	void malformedProviderPathCannotReplaceFleetProviderCredentials() throws Exception {
+		assertProviderReplacementRefused("configs.oauth_config.providers.");
+	}
+
+	private void assertProviderReplacementRefused(String path) throws Exception {
+		Oauth.ProviderConfig replacement = BUNDLE.getConfigs().getOauthConfig().getProviders(0)
+				.toBuilder().setClientSecret("synthetic-only").build();
+		write(by("test").addPaths(path)
+				.setConfigs(ServicesConfig.Services.newBuilder()
+						.setOauthConfig(Oauth.Config.newBuilder().addProviders(replacement)))
+				.build());
+
+		assertEquals(BUNDLE.getConfigs(), overrides().bootConfigs());
+		assertTrue(logged("REFUSED", "configs.oauth_config.providers"));
+		assertFalse(logged("synthetic-only"));
+	}
+
 	/** The provider switch: an unset message field clears the bundle's providers. */
 	@Test
 	void anUnsetMessageFieldClearsTheBundles() throws Exception {

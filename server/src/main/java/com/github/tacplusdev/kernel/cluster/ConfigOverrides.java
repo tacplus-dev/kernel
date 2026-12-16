@@ -235,6 +235,11 @@ final class ConfigOverrides {
 		} catch (ProtoException e) {
 			return e.getMessage();
 		}
+		// The sign-in kill switch may clear the list. A replacement, including
+		// client credentials, belongs in the fleet UniConfig.
+		if (next.getConfigs().getOauthConfig().getProvidersCount() != 0) {
+			return "configs.oauth_config.providers can only be cleared";
+		}
 		for (String path : next.getPathsList()) {
 			boolean configPath = path.startsWith(CONFIGS_PREFIX) && path.split("\\.").length >= 3;
 			if (!configPath && !SIGNUPS_PATH.equals(path)) {

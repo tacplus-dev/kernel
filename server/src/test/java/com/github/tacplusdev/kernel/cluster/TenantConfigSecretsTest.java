@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.github.tacplusdev.kernel.cluster;
 
+import com.github.tacplusdev.kernel.model.types.generated.tenant_config.Helpers;
 import com.github.tacplusdev.kernel.model.types.generated.tenant_config.TenantConfigOuterClass.TenantConfig;
 import com.github.tacplusdev.kernel.model.types.services.oauth.Oauth.OAuthProvider;
 import com.github.tacplusdev.kernel.model.types.services.oauth.Oauth.OAuthTenantConfig;
@@ -48,11 +49,40 @@ class TenantConfigSecretsTest {
 				provider(ISSUER, "two", "second-secret"));
 		var before = stored.toByteArray();
 
-		assertEquals(config(MARKER, provider(ISSUER, "one", MARKER), empty, provider(ISSUER, "two", MARKER)),
-				TenantConfigSecrets.redact(stored));
+		var view = TenantConfigSecrets.redact(stored);
+		assertEquals(Helpers.redactTenantConfig(stored), view);
+		assertEquals(MARKER, view.getOauth().getSigninIdpClientSecret());
+		assertEquals(MARKER, view.getOauth().getProviders(0).getClientSecret());
+		assertEquals(empty, view.getOauth().getProviders(1));
+		assertEquals(MARKER, view.getOauth().getProviders(2).getClientSecret());
 		assertArrayEquals(before, stored.toByteArray());
 		assertEquals(config("", empty), TenantConfigSecrets.redact(config("", empty)));
 		assertEquals(TenantConfig.getDefaultInstance(), TenantConfigSecrets.redact(TenantConfig.getDefaultInstance()));
+	}
+
+	@Test
+	void generatedMarkersAreConsumedBeforeAuthorityAndStorage() {
+		var stored = config("signin-secret", provider(ISSUER, "one", "first"), provider(ISSUER, "two", "second"));
+		var view = Helpers.redactTenantConfig(stored);
+		var resolved = TenantConfigSecrets.resolveMarkers(view, stored);
+		assertEquals(TenantConfigAuthority.between(stored, stored), TenantConfigAuthority.between(stored, resolved));
+		assertEquals(stored, resolved);
+	}
+
+	@Test
+	void redactedFlagsRequireTheMarkerNotAnEmptyOrReplacementValue() {
+		var stored = config("signin-secret", provider(ISSUER, "one", "first"));
+		var view = Helpers.redactTenantConfig(stored);
+		for (String value : List.of("", "replacement")) {
+			var signin = view.toBuilder();
+			signin.getOauthBuilder().setSigninIdpClientSecret(value);
+			assertEquals(ProtoException.INVALID_ARGUMENT, assertThrows(ProtoException.class,
+					() -> TenantConfigSecrets.resolveMarkers(signin.build(), stored)).getCode());
+			var provider = view.toBuilder();
+			provider.getOauthBuilder().getProvidersBuilder(0).setClientSecret(value);
+			assertEquals(ProtoException.INVALID_ARGUMENT, assertThrows(ProtoException.class,
+					() -> TenantConfigSecrets.resolveMarkers(provider.build(), stored)).getCode());
+		}
 	}
 
 	@Test
@@ -68,6 +98,14 @@ class TenantConfigSecretsTest {
 		assertEquals(config(""), TenantConfigSecrets.resolveMarkers(config(""), stored));
 		assertEquals(TenantConfig.getDefaultInstance(),
 				TenantConfigSecrets.resolveMarkers(TenantConfig.getDefaultInstance(), stored));
+	}
+
+	@Test
+	void aMarkerCannotChooseBetweenStoredSecretsForTheSameProvider() {
+		var stored = config("", provider(ISSUER, "same", "first"), provider(ISSUER, "same", "second"));
+		var requested = config("", provider(ISSUER, "same", MARKER));
+		assertEquals(ProtoException.INVALID_ARGUMENT, assertThrows(ProtoException.class,
+				() -> TenantConfigSecrets.resolveMarkers(requested, stored)).getCode());
 	}
 
 	@Test

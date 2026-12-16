@@ -3,17 +3,12 @@
 
 package com.github.tacplusdev.kernel.cluster;
 
+import com.github.tacplusdev.kernel.model.types.generated.tenant_config.Helpers;
 import com.github.tacplusdev.kernel.model.types.generated.tenant_config.TenantConfigOuterClass.TenantConfig;
 import com.github.tacplusdev.kernel.model.types.services.oauth.Oauth.OAuthProvider;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 
-/**
- * TenantAdmin's hand-written redaction for tenant config. No field is marked
- * sensitive, and oauth owns the annotations on its secrets (kernel#71).
- * Replace {@link #redact} with the generated redactor once oauth marks them.
- * Existing UpdateTenantConfig callers keep their write semantics unless they
- * send the literal marker as a secret.
- */
+/** TenantAdmin exposes generated views and resolves their markers before checking authority or saving. */
 final class TenantConfigSecrets {
     /** The generated sanitizer's marker for a sensitive string. */
     static final String MARKER = "REDACTED";
@@ -22,20 +17,7 @@ final class TenantConfigSecrets {
     }
 
     static TenantConfig redact(TenantConfig stored) {
-        if (!stored.hasOauth()) {
-            return stored;
-        }
-        var result = stored.toBuilder();
-        var oauth = result.getOauthBuilder();
-        for (var provider : oauth.getProvidersBuilderList()) {
-            if (!provider.getClientSecret().isEmpty()) {
-                provider.setClientSecret(MARKER);
-            }
-        }
-        if (!oauth.getSigninIdpClientSecret().isEmpty()) {
-            oauth.setSigninIdpClientSecret(MARKER);
-        }
-        return result.build();
+        return Helpers.redactTenantConfig(stored);
     }
 
     static TenantConfig resolveMarkers(TenantConfig requested, TenantConfig stored) throws ProtoException {
@@ -46,20 +28,32 @@ final class TenantConfigSecrets {
         var oauth = result.getOauthBuilder();
         for (int i = 0; i < oauth.getProvidersCount(); i++) {
             var provider = oauth.getProviders(i);
+            if (provider.getClientSecretRedacted() && !MARKER.equals(provider.getClientSecret())) {
+                throw new ProtoException(ProtoException.INVALID_ARGUMENT,
+                        "oauth.providers[" + i + "].client_secret conflicts with client_secret_redacted");
+            }
             if (MARKER.equals(provider.getClientSecret())) {
-                String secret = stored.getOauth().getProvidersList().stream()
+                var secrets = stored.getOauth().getProvidersList().stream()
                         .filter(p -> p.getIssuerUrl().equals(provider.getIssuerUrl())
                                 && p.getClientId().equals(provider.getClientId()))
                         .map(OAuthProvider::getClientSecret)
                         .filter(value -> !value.isEmpty())
-                        .findFirst().orElse("");
-                if (secret.isEmpty()) {
+                        .distinct().toList();
+                if (secrets.size() > 1) {
+                    throw new ProtoException(ProtoException.INVALID_ARGUMENT,
+                            "oauth.providers[" + i + "].client_secret matches multiple stored secrets: supply the secret");
+                }
+                if (secrets.isEmpty()) {
                     throw new ProtoException(ProtoException.INVALID_ARGUMENT,
                             "oauth.providers[" + i + "].client_secret is the redaction marker and no stored"
                                     + " provider with this issuer_url and client_id has a secret: supply the secret");
                 }
-                oauth.getProvidersBuilder(i).setClientSecret(secret);
+                oauth.getProvidersBuilder(i).setClientSecret(secrets.getFirst()).clearClientSecretRedacted();
             }
+        }
+        if (oauth.getSigninIdpClientSecretRedacted() && !MARKER.equals(oauth.getSigninIdpClientSecret())) {
+            throw new ProtoException(ProtoException.INVALID_ARGUMENT,
+                    "oauth.signin_idp_client_secret conflicts with signin_idp_client_secret_redacted");
         }
         if (MARKER.equals(oauth.getSigninIdpClientSecret())) {
             String secret = stored.getOauth().getSigninIdpClientSecret();
@@ -74,7 +68,7 @@ final class TenantConfigSecrets {
                         "oauth.signin_idp_client_secret cannot retain the stored secret for a different issuer"
                                 + " or client_id: supply or clear the secret");
             }
-            oauth.setSigninIdpClientSecret(secret);
+            oauth.setSigninIdpClientSecret(secret).clearSigninIdpClientSecretRedacted();
         }
         return result.build();
     }

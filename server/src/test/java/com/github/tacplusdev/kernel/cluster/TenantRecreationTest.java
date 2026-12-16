@@ -205,7 +205,9 @@ class TenantRecreationTest {
 
 	private static TenantConfig withSecrets(TenantConfig config, String secret) {
 		var cfg = config.toBuilder();
-		cfg.getOauthBuilder().setSigninIdpClientSecret(secret).getProvidersBuilder(0).setClientSecret(secret);
+		boolean redacted = "REDACTED".equals(secret);
+		cfg.getOauthBuilder().setSigninIdpClientSecret(secret).setSigninIdpClientSecretRedacted(redacted)
+				.getProvidersBuilder(0).setClientSecret(secret).setClientSecretRedacted(redacted);
 		return cfg.build();
 	}
 

@@ -729,6 +729,10 @@ class TenantRecreationTest {
 		var view = new TenantDirectoryMap(manager);
 		view.putDirectory(Kernel.TenantDirectorySnapshot.getDefaultInstance());
 		var operator = directoryClient("operator");
+		var empty = Kernel.TenantDirectorySnapshot.getDefaultInstance();
+		refusal(Status.Code.PERMISSION_DENIED, () -> operator.setDirectory(empty));
+		refusal(Status.Code.PERMISSION_DENIED, () -> other.setDirectory(empty));
+		assertEquals(empty, directoryClient("kernel").setDirectory(empty));
 		var updates = operator.watchDirectory(request);
 		assertFalse(updates.next().getReady());
 		snapshot.startDirectory(view);

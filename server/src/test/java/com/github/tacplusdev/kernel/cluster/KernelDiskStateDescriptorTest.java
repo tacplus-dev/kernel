@@ -30,4 +30,16 @@ class KernelDiskStateDescriptorTest {
 		assertFalse(fence.isRepeated());
 		assertEquals(FieldDescriptor.Type.INT64, fence.getType());
 	}
+
+	@Test
+	void installerIdentitiesHaveDistinctSnapshotFields() {
+		var disk = Kernel.KernelDiskState.getDescriptor();
+		assertEquals("installation_id", disk.findFieldByNumber(24).getName());
+		assertEquals("volume_id", disk.findFieldByNumber(25).getName());
+		for (int number : new int[]{24, 25}) {
+			var field = disk.findFieldByNumber(number);
+			assertEquals(FieldDescriptor.Type.STRING, field.getType());
+			assertFalse(field.isRepeated());
+		}
+	}
 }

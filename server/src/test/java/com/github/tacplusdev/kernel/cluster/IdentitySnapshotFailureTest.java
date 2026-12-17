@@ -145,6 +145,22 @@ class IdentitySnapshotFailureTest {
 	}
 
 	@Test
+	void unboundWriterRefusesCompleteAndPartialVolumeBindings(@TempDir Path dir) throws IOException {
+		var bound = Kernel.KernelDiskState.newBuilder()
+				.setInstallationId("33333333-3333-4333-8333-333333333333")
+				.setVolumeId("44444444-4444-4444-8444-444444444444").build();
+		for (var state : List.of(bound, bound.toBuilder().clearInstallationId().build(),
+				bound.toBuilder().clearVolumeId().build())) {
+			DiskStores.saveKernelDiskState(dir, "/", state, Snapshot.Opts.defaults());
+			String before = Files.readString(snapshotFile(dir));
+			assertThrows(DiskStoreException.class, persistence(dir)::load);
+			assertThrows(DiskStoreException.class, persistence(dir)::save);
+			assertThrows(DiskStoreException.class, persistence(dir)::saveAfterErasure);
+			assertEquals(before, Files.readString(snapshotFile(dir)));
+		}
+	}
+
+	@Test
 	void duplicateDurableIdsAreRefusedBeforeRestoreOrReplacement(@TempDir Path dir) throws IOException {
 		var row = Kernel.TenantIdRow.newBuilder().setTid("abcd1234").setTenantNamespace("/tenants/one").build();
 		var legacy = Kernel.KernelDiskState.newBuilder().addTenantIds(row).addTenantIds(row).build();

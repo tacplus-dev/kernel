@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.github.tacplusdev.kernel.cluster;
 
+import com.github.tacplusdev.kernel.authz.InMemoryManager;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
 import com.github.tacplusdev.kernel.model.types.common.credentials.Credentials;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
@@ -31,6 +32,19 @@ final class TestTenants {
 			Signin.Provider.PROVIDER_MICROSOFT, Signin.Provider.PROVIDER_CUSTOM);
 
 	private TestTenants() {
+	}
+
+	/** Live Acme and People rows for minting tests, including the permanent ID index. */
+	static ConfigMap acmeAndPeople() {
+		ConfigMap configMap = new ConfigMap(new InMemoryManager());
+		try {
+			PeopleTenant.seed(configMap, List.of());
+			TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(
+					Kernel.BootstrapTenant.newBuilder().setName("acme").setTid("acme0001").build()));
+		} catch (ProtoException e) {
+			throw new AssertionError(e);
+		}
+		return configMap;
 	}
 
 	/** A verified root token for direct handler tests, including any explicit off-catalog grants. */

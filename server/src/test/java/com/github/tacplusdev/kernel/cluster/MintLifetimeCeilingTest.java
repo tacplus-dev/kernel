@@ -77,7 +77,7 @@ class MintLifetimeCeilingTest {
 		credPairJwk = keyRotator.getActiveJwk(KeyRotator.SigAlg.ED25519);
 		credPairId = credPairJwk.getKid();
 
-		configMap = new ConfigMap(new InMemoryManager());
+		configMap = TestTenants.acmeAndPeople();
 		configMap.putTenantConfigs(TENANT_NS, Kernel.TenantConfigEntry.newBuilder()
 				.setTenantName(TENANT_NS)
 				.setConfig(TenantConfigOuterClass.TenantConfig.newBuilder()
@@ -125,7 +125,7 @@ class MintLifetimeCeilingTest {
 	 * this fixture can produce names the one id.
 	 */
 	private IdentityServiceImpl identityServiceWithCredPairExpiring(long expiresAt) throws Exception {
-		ConfigMap expiring = new ConfigMap(new InMemoryManager());
+		ConfigMap expiring = TestTenants.acmeAndPeople();
 		expiring.putTenantConfigs(TENANT_NS, Kernel.TenantConfigEntry.newBuilder()
 				.setTenantName(TENANT_NS)
 				.setConfig(TenantConfigOuterClass.TenantConfig.newBuilder()

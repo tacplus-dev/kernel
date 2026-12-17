@@ -96,7 +96,7 @@ class OpaTracePropagationTest {
 				"https://kernel.test/oidc",
 				opa.entitlementClient(),
 				opa.proxyPolicyClient(),
-				null,            // configMap
+				TestTenants.acmeAndPeople(),
 				new WorkloadMap(new InMemoryManager()),
 				principalMap,
 				null,            // writeIdentitySnapshot

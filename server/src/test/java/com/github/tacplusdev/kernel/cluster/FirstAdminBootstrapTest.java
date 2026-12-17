@@ -308,7 +308,7 @@ class FirstAdminBootstrapTest {
 		write(caller("/", "slice-delegator", ADMIN_GRANTS), ALPHA, List.of(ci));
 		String member = "stratum-0.stratum." + configMap.getTenants(ALPHA).getTid() + ".svc.cluster.local:5001";
 		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(Kernel.BootstrapTenant.newBuilder()
-				.setName("alpha").addStratumSeedMembers(member).build()));
+				.setName("alpha").setTid(configMap.getTenants(ALPHA).getTid()).addStratumSeedMembers(member).build()));
 		assertEquals(List.of(member), entry(ALPHA).getConfig().getStratum().getSeedMembersList());
 		assertTrue(entry(ALPHA).getFirstAdminBootstrapped());
 		var reader = pair(ALPHA, NEW_WRITER, grants(GET));

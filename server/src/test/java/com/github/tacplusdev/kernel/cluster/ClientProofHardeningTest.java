@@ -205,6 +205,8 @@ class ClientProofHardeningTest {
 	void aCredPairIdConfiguredUnderTwoTenantsIsRefusedRatherThanResolvedByIterationOrder()
 			throws Exception {
 		ConfigMap shared = tenantConfigs(TENANT_NS);
+		TenantAdminServiceImpl.seedBootstrapTenant(shared, OTHER_TENANT_NS,
+				Kernel.BootstrapTenant.newBuilder().setName("globex").setTid("globex01").build());
 		shared.putTenantConfigs(OTHER_TENANT_NS, tenantEntry(OTHER_TENANT_NS));
 		IdentityServiceImpl service = identityServiceOver(shared);
 
@@ -252,7 +254,7 @@ class ClientProofHardeningTest {
 	}
 
 	private ConfigMap tenantConfigs(String tenantName) throws Exception {
-		ConfigMap configMap = new ConfigMap(new InMemoryManager());
+		ConfigMap configMap = TestTenants.acmeAndPeople();
 		configMap.putTenantConfigs(tenantName, tenantEntry(tenantName));
 		return configMap;
 	}

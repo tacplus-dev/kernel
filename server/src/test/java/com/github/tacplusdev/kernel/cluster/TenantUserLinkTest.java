@@ -50,7 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * mints carries {@code linked}, whatever an old snapshot still holds, and
  * {@code CreateTenantUserLink} only enrols a device (kernel#18).
  *
- * <p>The fake OPA answers {@code /tenants/drpepper} for drpepper's own IdP,
+ * <p>The fake OPA answers {@code /tenants/drpepper-co} for drpepper's own IdP,
  * which is how an ordinary tenant login gets its namespace.
  */
 class TenantUserLinkTest {
@@ -59,7 +59,7 @@ class TenantUserLinkTest {
 	private static final String KERNEL_AUDIENCE = "schematic-kernel";
 	private static final String ISSUER = "https://kernel.test/oidc";
 	private static final String BROKER_NAME = "oauth";
-	private static final String TENANT_NAMESPACE = "/tenants/drpepper";
+	private static final String TENANT_NAMESPACE = "/tenants/drpepper-co";
 	private static final String TENANT_ISSUER = "https://login.drpepper.example/oidc";
 	private static final String TENANT_SUBJECT = "jody@drpepper.example";
 	private static final String APPLE_ISSUER = "https://appleid.apple.com";
@@ -80,7 +80,10 @@ class TenantUserLinkTest {
 	private IdentityServiceImpl svc;
 
 	@BeforeEach
-	void setUp() {
+	void setUp() throws Exception {
+		PeopleTenant.seed(configMap, List.of());
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(
+				Kernel.BootstrapTenant.newBuilder().setName("drpepper-co").setTid("drpep001").build()));
 		keyRotator = new KeyRotator(
 				3600, 86_400,
 				verifyingKeys::add,

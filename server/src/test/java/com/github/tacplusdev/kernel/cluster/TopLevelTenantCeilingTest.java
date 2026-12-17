@@ -116,7 +116,7 @@ class TopLevelTenantCeilingTest {
 	@Test
 	void aBootSeededTenantTakesItsFirstAdminPair() throws Exception {
 		TenantAdminServiceImpl.seedBootstrapTenants(configMap,
-				List.of(Kernel.BootstrapTenant.newBuilder().setName("beta").build()));
+				List.of(Kernel.BootstrapTenant.newBuilder().setName("beta").setTid("beta0001").build()));
 
 		update("/tenants/beta", pair("ci-beta", "/tenants/beta", with(ADMIN, "KERNEL_ANY")));
 

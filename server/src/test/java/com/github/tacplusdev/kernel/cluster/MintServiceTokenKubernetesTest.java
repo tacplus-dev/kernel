@@ -568,18 +568,18 @@ class MintServiceTokenKubernetesTest {
         assertEquals(ProtoException.PERMISSION_DENIED, codeOf(() -> mintAccessForSa(ACME_SA)));
     }
 
-    /** A sub-tenant has a tid of its own, and its instances hang flat from it. */
+    /** A legacy nested record has a live ID but cannot root a service delegate. */
     @Test
-    void aSubTenantsInstanceIsRootedAtItsOwnTid() throws Exception {
+    void aLegacyNestedTenantCannotMintAServiceToken() throws Exception {
         String prodNs = ACME_NS + "/prod";
         TestTenants.create(new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { }), configMap, prodNs);
+        assertFalse(tidOf(prodNs).isEmpty());
+        assertEquals(tidOf(prodNs), TenantIds.liveTid(configMap, prodNs));
         addDelegate(TENANT_DELEGATE_NAME, prodNs, K8S_NAMESPACE, ACME_SA);
 
-        TokenWrapper prod = mintAccessForSa(ACME_SA);
-
-        assertEquals("spiffe://" + TRUST_DOMAIN + "/tenants/" + tidOf(prodNs) + "/services/"
-                + TENANT_DELEGATE_NAME, prod.getSubject());
-        assertEquals(prodNs, prod.getNamespace());
+        ProtoException failure = assertThrows(ProtoException.class, () -> mintAccessForSa(ACME_SA));
+        assertEquals(ProtoException.PERMISSION_DENIED, failure.getCode());
+        assertEquals("delegate does not match the live tenant ID", failure.getMessage());
     }
 
     // ---- helpers -----------------------------------------------------------

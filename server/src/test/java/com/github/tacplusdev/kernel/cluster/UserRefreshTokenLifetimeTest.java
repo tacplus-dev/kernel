@@ -85,7 +85,7 @@ class UserRefreshTokenLifetimeTest {
 				"https://kernel.test/oidc",
 				new FakeOpaEvalGrpcClient(TENANT_NAMESPACE),
 				null,            // proxyPolicyOpaClient
-				null,            // configMap
+				TestTenants.acmeAndPeople(),
 				new WorkloadMap(new InMemoryManager()),
 				new PrincipalMap(new InMemoryManager()),
 				null,            // writeIdentitySnapshot

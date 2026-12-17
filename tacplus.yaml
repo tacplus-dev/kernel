@@ -24,6 +24,9 @@ depends:
 test-depends:
   - gateway
   - llmproxy
+  # TenantRecreationTest verifies directory reads with the actual
+  # kernel.TenantDirectoryState import declared by Operator.
+  - operator
 header: |
   Copyright (c) 2026 Jody Scott
   SPDX-License-Identifier: Apache-2.0

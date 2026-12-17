@@ -83,7 +83,7 @@ class UserMintNamespaceFailClosedTest {
 				"https://kernel.test/oidc",
 				opaEvalClient,
 				null,            // proxyPolicyOpaClient
-				null,            // configMap
+				TestTenants.acmeAndPeople(),
 				new WorkloadMap(new InMemoryManager()),
 				new PrincipalMap(new InMemoryManager()),
 				null,            // writeIdentitySnapshot

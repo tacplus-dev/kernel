@@ -95,6 +95,7 @@ class TenantSignInSettingsTest {
 				.build());
 		principalMap = new PrincipalMap(new InMemoryManager());
 		configMap = new ConfigMap(new InMemoryManager());
+		PeopleTenant.seed(configMap, List.of());
 		registry = new TenantRegistry(configMap, () -> { });
 		registry.apply(Kernel.TenantRegistryEntry.newBuilder()
 				.setTid(TID)

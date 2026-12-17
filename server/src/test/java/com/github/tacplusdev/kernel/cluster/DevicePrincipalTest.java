@@ -119,9 +119,7 @@ class DevicePrincipalTest {
 		graph = new KernelIdentityGraph(principalMap, () -> { }, () -> false);
 		// The people tenant's record, under its reserved tid: what a device token's
 		// tid claim is read from (kernel#32).
-		ConfigMap configMap = new ConfigMap(new InMemoryManager());
-		PeopleTenant.seed(configMap, List.of());
-		startWith(configMap, null);
+		startWith(TestTenants.acmeAndPeople(), null);
 	}
 
 	private void startWith(ConfigMap configMap, IdentityGraph converted) {

@@ -594,22 +594,26 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
         save();
     }
 
+    private static boolean directoryTenant(String ns) {
+        return ns.equals(TenantIds.topTenantOf(ns)) && !PeopleTenant.NAMESPACE.equals(ns)
+                && !RestoreTenant.NAMESPACE.equals(ns);
+    }
+
     private static Kernel.TenantDirectorySnapshot directoryOf(Kernel.KernelDiskState state) {
         var active = new java.util.TreeMap<String, Kernel.TenantDirectoryEntry>();
         var ids = new java.util.HashMap<String, String>();
         for (var id : state.getTenantIdsList()) {
-            if (id.getTombstonedAtMs() == 0) {
+            if (id.getTombstonedAtMs() == 0 && directoryTenant(id.getTenantNamespace())) {
                 ids.put(id.getTid(), id.getTenantNamespace());
             }
         }
         for (var tenant : state.getTenantsList()) {
             String ns = tenant.getName();
-            if (!ns.equals(TenantIds.topTenantOf(ns)) || PeopleTenant.NAMESPACE.equals(ns)
-                    || RestoreTenant.NAMESPACE.equals(ns)) {
+            if (!directoryTenant(ns)) {
                 continue;
             }
             String tid = tenant.getTid();
-            if (!TenantIds.isWellFormed(tid) || TenantIds.isReserved(tid) || !ns.equals(ids.get(tid))) {
+            if (!TenantIds.isWellFormed(tid) || TenantIds.isReserved(tid) || !ns.equals(ids.remove(tid))) {
                 logger.error("Tenant directory unavailable: tenant has no matching live ID");
                 return Kernel.TenantDirectorySnapshot.getDefaultInstance();
             }
@@ -617,6 +621,11 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
                 active.put(tid, Kernel.TenantDirectoryEntry.newBuilder()
                         .setName(ns.substring("/tenants/".length())).setTid(tid).setStatus(tenant.getStatus()).build());
             }
+        }
+        // A live ID without a matching record is incomplete inventory, not a deletion.
+        if (!ids.isEmpty()) {
+            logger.error("Tenant directory unavailable: live ID has no matching tenant");
+            return Kernel.TenantDirectorySnapshot.getDefaultInstance();
         }
         return Kernel.TenantDirectorySnapshot.newBuilder().setReady(true).addAllTenants(active.values()).build();
     }

@@ -2988,6 +2988,9 @@ message KernelDiskState {
   int64 first_login_fence = 21 [(spec.assert_ge) = 0];
   // Identity of the cluster that owns this volume. Never reassigned on reopen.
   string cluster_id = 22 [(spec.assert_max_size) = 128];
+  // A bound snapshot requires independent verification of both IDs before use.
+  string installation_id = 24 [(spec.assert_max_size) = 36];
+  string volume_id = 25 [(spec.assert_max_size) = 36];
 }
 
 // ============================================================================

@@ -307,6 +307,10 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
     }
 
     private void requireFormat(Kernel.KernelDiskState state) {
+        // An unbound writer cannot verify this installation or silently drop its binding.
+        if (state != null && (!state.getInstallationId().isEmpty() || !state.getVolumeId().isEmpty())) {
+            throw DiskStoreException.invalidData("Kernel snapshot requires a verified installation and volume");
+        }
         if (state != null && !clusterId.isEmpty() && !state.hasPeopleState()) {
             throw DiskStoreException.invalidData("Legacy kernel snapshot is incompatible with PeopleState; a fresh volume is required");
         }

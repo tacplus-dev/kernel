@@ -603,6 +603,49 @@ class TenantRecreationTest {
 	}
 
 	@Test
+	void missingTenantWithLiveIdCannotLookLikeADeletion() throws Exception {
+		var directory = new TenantDirectoryMap(manager);
+		snapshot.startDirectory(directory);
+		var expected = directory.getDirectory();
+		var tenant = configMap.getTenants(ACME);
+		configMap.deleteTenants(ACME);
+		snapshot.save();
+
+		assertFalse(directory.getDirectory().getReady());
+		assertEquals(0, directory.getDirectory().getTenantsCount());
+		assertEquals(ACME, reopen().getTenantIds(tenant.getTid()).getTenantNamespace());
+		configMap.putTenants(ACME, tenant);
+		snapshot.save();
+		assertEquals(expected, directory.getDirectory());
+	}
+
+	@Test
+	void extraLiveIdForTheSameTenantWithholdsTheWholeDirectory() throws Exception {
+		var directory = new TenantDirectoryMap(manager);
+		snapshot.startDirectory(directory);
+		var expected = directory.getDirectory();
+		String other = TenantIds.mint(configMap, ACME);
+		snapshot.save();
+		assertFalse(directory.getDirectory().getReady());
+		assertEquals(0, directory.getDirectory().getTenantsCount());
+		TenantIds.tombstone(configMap, other);
+		snapshot.save();
+		assertEquals(expected, directory.getDirectory());
+	}
+
+	@Test
+	void directoryOnlyTracksTopLevelCustomerIds() throws Exception {
+		PeopleTenant.seed(configMap, List.of());
+		RestoreTenant.seed(configMap);
+		TestTenants.create(impl, configMap, ACME + "/legacy");
+		var directory = new TenantDirectoryMap(manager);
+		snapshot.startDirectory(directory);
+		assertTrue(directory.getDirectory().getReady());
+		assertEquals(1, directory.getDirectory().getTenantsCount());
+		assertEquals(configMap.getTenants(ACME).getTid(), directory.getDirectory().getTenants(0).getTid());
+	}
+
+	@Test
 	void incompleteDirectoryDoesNotBlockIndependentSnapshotWrites() throws Exception {
 		var view = new TenantDirectoryMap(manager);
 		var revocations = new CopyOnWriteArrayList<Kernel.WorkloadRevocation>();

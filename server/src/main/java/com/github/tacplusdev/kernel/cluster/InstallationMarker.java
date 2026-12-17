@@ -1,0 +1,72 @@
+package com.github.tacplusdev.kernel.cluster;
+
+import com.google.gson.Strictness;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.UUID;
+
+/** The installer owns marker.json. Expected identities must come from independent evidence. */
+final class InstallationMarker {
+    final String installationId;
+    final String volumeId;
+    final boolean initializing;
+
+    private InstallationMarker(String installationId, String volumeId, boolean initializing) {
+        this.installationId = installationId;
+        this.volumeId = volumeId;
+        this.initializing = initializing;
+    }
+
+    static InstallationMarker read(Path path, String installationId, String volumeId) throws IOException {
+        var fields = new HashMap<String, String>();
+        try (var reader = new JsonReader(Files.newBufferedReader(path))) {
+            reader.setStrictness(Strictness.STRICT);
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                throw new IOException("Expected installation marker object");
+            }
+            reader.beginObject();
+            while (reader.hasNext()) {
+                String name = reader.nextName();
+                JsonToken type = switch (name) {
+                    case "version" -> JsonToken.NUMBER;
+                    case "phase", "installation_id", "volume_id" -> JsonToken.STRING;
+                    default -> throw new IOException("Unknown installation marker field");
+                };
+                if (reader.peek() != type || fields.put(name, reader.nextString()) != null) {
+                    throw new IOException("Invalid installation marker field");
+                }
+            }
+            reader.endObject();
+            if (reader.peek() != JsonToken.END_DOCUMENT || fields.size() != 4 || !"1".equals(fields.get("version"))) {
+                throw new IOException("Incomplete or unsupported installation marker");
+            }
+        }
+        if (!matches(fields.get("installation_id"), installationId) || !matches(fields.get("volume_id"), volumeId)) {
+            throw new IOException("Installation marker identity mismatch");
+        }
+        boolean initializing = switch (fields.get("phase")) {
+            case "initializing" -> true;
+            case "established" -> false;
+            default -> throw new IOException("Unsupported installation phase");
+        };
+        return new InstallationMarker(installationId, volumeId, initializing);
+    }
+
+    private static boolean matches(String value, String expected) {
+        return value.equals(expected) && canonicalId(value);
+    }
+
+    static boolean canonicalId(String value) {
+        try {
+            UUID id = UUID.fromString(value);
+            return value.equals(id.toString()) && !id.equals(new UUID(0, 0));
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+}

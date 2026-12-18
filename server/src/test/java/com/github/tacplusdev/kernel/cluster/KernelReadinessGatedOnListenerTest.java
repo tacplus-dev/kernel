@@ -16,6 +16,8 @@ import io.grpc.health.v1.HealthGrpc;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.net.ConnectException;
@@ -27,13 +29,18 @@ import java.security.KeyPairGenerator;
 import java.security.spec.ECGenParameterSpec;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 /**
  * The kubelet's readiness probe asks grpc.health.v1 on the plaintext 8444
@@ -43,7 +50,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * {@code grpcServer.start()}: when that work hung on dev, :5000 never opened
  * while the pod stayed Ready. Readiness must report SERVING only once :5000
  * accepts.
+ *
+ * <p>Isolated: {@link #shutdownStopsTheServersPollers} finds pollers by thread
+ * name, so a server another test starts concurrently would look like this one's.
  */
+@Isolated
 class KernelReadinessGatedOnListenerTest {
 
 	@TempDir
@@ -115,6 +126,49 @@ class KernelReadinessGatedOnListenerTest {
 		new Socket("127.0.0.1", grpcPort).close();
 		assertEquals(ServingStatus.SERVING, health(),
 				"8444 must report SERVING once :5000 has started");
+	}
+
+	/**
+	 * kernel#146: shutdown stops the pollers the server started. Pollers that were
+	 * never stopped outlived their Hazelcast instance and warned on the shared
+	 * ClusterServer logger every few seconds for the rest of the JVM, into
+	 * whatever test ran next.
+	 *
+	 * <p>It covers the three pollers kernel#146 fixed: {@code health-poller}
+	 * (ClusterServer), {@code watch-jwks-poller} (BackendServiceImpl) and
+	 * {@code local-jwk-source} (LocalJwkSource, stopped by the kernel
+	 * Authorizer). It does not cover kernel#148's {@code trace-publisher},
+	 * {@code RateLimitCleaner} or {@code tls-cert-renewal}.
+	 */
+	@Test
+	@Timeout(value = 120, threadMode = SEPARATE_THREAD)
+	void shutdownStopsTheServersPollers() throws Exception {
+		var base = config(HazelcastTestMembers.freePort(), HazelcastTestMembers.freePort());
+		var config = base.toBuilder().addClusterCa(base.getSigningCa().getChain(0))
+				.addTenants(Kernel.BootstrapTenant.newBuilder().setName("acme").setTid("acme0001")).build();
+		owner = IdentitySnapshot.claimVolume(config.getDiskDir());
+		Set<Thread> before = pollers();
+		server = new ClusterServer(config);
+		server.start();
+		Set<Thread> started = pollers();
+		started.removeAll(before);
+		assertEquals(POLLERS, started.stream().map(Thread::getName).collect(Collectors.toSet()),
+				"the server starts each poller");
+
+		server.shutdown();
+		server = null;
+		for (Thread poller : started) {
+			poller.join(TimeUnit.SECONDS.toMillis(10));
+			assertFalse(poller.isAlive(), poller.getName() + " outlived its server");
+		}
+	}
+
+	private static final Set<String> POLLERS = Set.of("health-poller", "watch-jwks-poller", "local-jwk-source");
+
+	private static Set<Thread> pollers() {
+		return Thread.getAllStackTraces().keySet().stream()
+				.filter(t -> POLLERS.contains(t.getName()))
+				.collect(Collectors.toCollection(HashSet::new));
 	}
 
 	private ServingStatus health() {

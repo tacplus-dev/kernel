@@ -98,8 +98,12 @@ final class LocalJwkSource implements Authorizer.JwkSource {
         }
     }
 
+    /**
+     * Stops the refresh within {@link Pollers#STOP_SECONDS}. The Authorizer's
+     * cache keeps the last pushed keys, and {@link #refreshNow()} still pushes.
+     */
     @Override
     public void stop() {
-        poller.shutdownNow();
+        Pollers.stop(poller, "local-jwk-source");
     }
 }

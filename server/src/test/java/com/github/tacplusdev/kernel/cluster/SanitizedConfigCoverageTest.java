@@ -151,6 +151,19 @@ class SanitizedConfigCoverageTest {
 					builder.setField(field, field.getEnumType().getValues().get(1));
 				} else if (field.getFullName().equals("opalib.OpaPolicy.created") || field.getFullName().equals("jwk.Jwk.created")) {
 					builder.setField(field, 1_800_000_000L);
+				} else if (!field.isRepeated()
+						&& (field.getJavaType() == JavaType.INT || field.getJavaType() == JavaType.LONG)
+						&& (field.getOptions().hasExtension(Spec.assertGe) || field.getOptions().hasExtension(Spec.assertGt))) {
+					// A lower bound with no default is an opt-in's required setting: take
+					// the least value it admits. Zero is left unset, so presence is unchanged.
+					var options = field.getOptions();
+					long n = Math.max(options.hasExtension(Spec.assertGe) ? options.getExtension(Spec.assertGe) : Long.MIN_VALUE,
+							options.hasExtension(Spec.assertGt) ? options.getExtension(Spec.assertGt) + 1 : Long.MIN_VALUE);
+					if (n != 0 && field.getJavaType() == JavaType.INT) {
+						builder.setField(field, (int) n);
+					} else if (n != 0) {
+						builder.setField(field, n);
+					}
 				}
 			}
 		}

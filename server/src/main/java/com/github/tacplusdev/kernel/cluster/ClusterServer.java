@@ -67,6 +67,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -241,10 +244,32 @@ public class ClusterServer {
 	/** The XID ageing sweep (kernel#20); see {@link XidAgeing}. */
 	private final XidAgeing xidAgeing;
 	/**
+	 * Feeds ServiceHealthState into kernel's outbound connections every 5 s.
+	 * {@link #shutdown()} stops it, with {@link #clusterService}'s and
+	 * {@link #kernelAuthorizer}'s pollers, before the Hazelcast instance they
+	 * read goes down (kernel#146: pollers that were never stopped outlived
+	 * their server and warned on this class's logger every few seconds).
+	 */
+	private final ScheduledExecutorService healthPoller = Executors.newSingleThreadScheduledExecutor(r -> {
+		Thread t = new Thread(r, "health-poller");
+		t.setDaemon(true);
+		return t;
+	});
+	/**
 	 * The kernel Authorizer's key source, assigned during construction (below the
 	 * KeyRotator) and refreshed by {@link #onSigningKeysChanged}.
 	 */
 	private LocalJwkSource kernelJwkSource;
+	/** WatchJwks; owns the watch-jwks-poller. */
+	private final BackendServiceImpl clusterService;
+	/**
+	 * The kernel's gRPC Authorizer. It owns {@link #kernelJwkSource}: its
+	 * constructor starts the source and its generated {@code close()} stops it,
+	 * so {@link #shutdown()} closes the Authorizer, not the source. Closing stops
+	 * only the refresh; the Authorizer keeps verifying with the last keys while
+	 * the listener drains.
+	 */
+	private final com.github.tacplusdev.kernel.model.chassis.grpcserver.Authorizer kernelAuthorizer;
 
 	/**
 	 * @param config the kernel configuration
@@ -618,8 +643,9 @@ public class ClusterServer {
 		}
 		// allKeysSupplier (declared above) is the same source the authenticator's
 		// key provider reads, so WatchJwks cannot disagree with verification.
-		serverBuilder.addService(new BackendServiceImpl(
-				backendServer, grpcPort, hazelcast, cfg.getClusterName(), allKeysSupplier));
+		this.clusterService = new BackendServiceImpl(
+				backendServer, grpcPort, hazelcast, cfg.getClusterName(), allKeysSupplier);
+		serverBuilder.addService(clusterService);
 		serverBuilder.addService(io.grpc.ServerInterceptors.interceptForward(
 				jwkViewServer.bindService(),
 				backendServers.getAuthenticator().callerInterceptor()));
@@ -694,7 +720,7 @@ public class ClusterServer {
 			// Authorizer derives caller scope from token subjects instead of a
 			// configured prefix.
 			this.kernelJwkSource = new LocalJwkSource(allKeysSupplier);
-			var kernelAuthorizer = new com.github.tacplusdev.kernel.model.chassis.grpcserver.Authorizer(
+			this.kernelAuthorizer = new com.github.tacplusdev.kernel.model.chassis.grpcserver.Authorizer(
 					this.kernelJwkSource);
 			// The generated Authorizer has no tid check. Apply it here to every kernel gRPC service.
 			serverBuilder.intercept(new TenantIncarnationInterceptor(allKeysSupplier, kernelConfigMap));
@@ -754,52 +780,49 @@ public class ClusterServer {
 			// Feed ServiceHealthState into the OPA ServiceConnection.
 			var healthMap = backendServers.sys().getServiceHealthMap(); // the health root is the sys contract's now
 			final String selfGrpcHost = selfAdvertisedHost(members, hostname);
-			Thread healthPoller = new Thread(() -> {
-				while (!Thread.currentThread().isInterrupted()) {
-					// Self-register the kernel as a resolvable backend so the gateway
-					// can proxy /kernel.* RPCs (Mint / TenantAdmin / CliTokenBroker)
-					// to it. Endpoint is this node's member FQDN (selfAdvertisedHost)
-					// on the gRPC port (server-TLS, no client cert).
-					try {
-						var ib = com.github.tacplusdev.kernel.model.types.sys.healthreport.Healthreport.ServiceInstanceHealth.newBuilder()
-								.setId("kernel@" + instanceName)
-								.setServiceId("kernel")
-								.setInstanceId(instanceName)
-								.setStatus(com.github.tacplusdev.kernel.model.types.sys.healthreport.Healthreport.InstanceStatus.INSTANCE_STATUS_HEALTHY);
-						ib.getGrpcEndpointBuilder().setHost(selfGrpcHost).setPort(grpcPort);
-						healthMap.putInstances("kernel@" + instanceName, ib.build());
-					} catch (Exception e) {
-						logger.debug("kernel self-register failed: {}", e.getMessage());
-					}
-					try {
-						var instances = new java.util.ArrayList<>(healthMap.proto().getInstancesList());
-						var relevant = new java.util.ArrayList<com.github.tacplusdev.kernel.model.types.sys.healthreport.Healthreport.ServiceInstanceHealth>();
-						var stratumInstances = new java.util.ArrayList<com.github.tacplusdev.kernel.model.types.sys.healthreport.Healthreport.ServiceInstanceHealth>();
-						var eventbusInstances = new java.util.ArrayList<com.github.tacplusdev.kernel.model.types.sys.healthreport.Healthreport.ServiceInstanceHealth>();
-						for (var inst : instances) {
-							var ep = inst.getGrpcEndpoint();
-							if (ep == null || ep.getHost().isEmpty() || ep.getPort() <= 0) continue;
-							if (inst.getServiceId().equals(opaConn.serviceId())) {
-								relevant.add(inst);
-							} else if (inst.getServiceId().equals(stratumConns.serviceId())) {
-								stratumInstances.add(inst);
-							} else if (inst.getServiceId().equals(eventbusConn.serviceId())) {
-								eventbusInstances.add(inst);
-							}
-						}
-						opaConn.reconcileFromHealth(relevant);
-						stratumConns.reconcileFromHealth(stratumInstances);
-						eventbusConn.reconcileFromHealth(eventbusInstances);
-					} catch (Exception e) {
-						logger.warn("Health update failed: {}", e.getMessage());
-					}
-					try { Thread.sleep(5000); } catch (InterruptedException ie) {
-						Thread.currentThread().interrupt();
-						break;
-					}
+			Runnable pollHealth = () -> {
+				// Self-register the kernel as a resolvable backend so the gateway
+				// can proxy /kernel.* RPCs (Mint / TenantAdmin / CliTokenBroker)
+				// to it. Endpoint is this node's member FQDN (selfAdvertisedHost)
+				// on the gRPC port (server-TLS, no client cert).
+				try {
+					var ib = com.github.tacplusdev.kernel.model.types.sys.healthreport.Healthreport.ServiceInstanceHealth.newBuilder()
+							.setId("kernel@" + instanceName)
+							.setServiceId("kernel")
+							.setInstanceId(instanceName)
+							.setStatus(com.github.tacplusdev.kernel.model.types.sys.healthreport.Healthreport.InstanceStatus.INSTANCE_STATUS_HEALTHY);
+					ib.getGrpcEndpointBuilder().setHost(selfGrpcHost).setPort(grpcPort);
+					healthMap.putInstances("kernel@" + instanceName, ib.build());
+				} catch (Exception e) {
+					logger.debug("kernel self-register failed: {}", e.getMessage());
+				} catch (Throwable e) {
+					// Not Exception: an Error would cancel the schedule; log it loudly.
+					logger.warn("kernel self-register failed: {}", e.toString());
 				}
-			}, "health-poller");
-			healthPoller.setDaemon(true);
+				try {
+					var instances = new java.util.ArrayList<>(healthMap.proto().getInstancesList());
+					var relevant = new java.util.ArrayList<com.github.tacplusdev.kernel.model.types.sys.healthreport.Healthreport.ServiceInstanceHealth>();
+					var stratumInstances = new java.util.ArrayList<com.github.tacplusdev.kernel.model.types.sys.healthreport.Healthreport.ServiceInstanceHealth>();
+					var eventbusInstances = new java.util.ArrayList<com.github.tacplusdev.kernel.model.types.sys.healthreport.Healthreport.ServiceInstanceHealth>();
+					for (var inst : instances) {
+						var ep = inst.getGrpcEndpoint();
+						if (ep == null || ep.getHost().isEmpty() || ep.getPort() <= 0) continue;
+						if (inst.getServiceId().equals(opaConn.serviceId())) {
+							relevant.add(inst);
+						} else if (inst.getServiceId().equals(stratumConns.serviceId())) {
+							stratumInstances.add(inst);
+						} else if (inst.getServiceId().equals(eventbusConn.serviceId())) {
+							eventbusInstances.add(inst);
+						}
+					}
+					opaConn.reconcileFromHealth(relevant);
+					stratumConns.reconcileFromHealth(stratumInstances);
+					eventbusConn.reconcileFromHealth(eventbusInstances);
+				} catch (Throwable e) {
+					// Throwable, not Exception: anything a tick throws cancels the schedule.
+					logger.warn("Health update failed: {}", e.getMessage());
+				}
+			};
 
 			// GrpcClients with a per-target ChannelProvider for OPA. The token
 			// provider self-mints a kernel service token (kernel IS the issuer).
@@ -816,7 +839,7 @@ public class ClusterServer {
 						}
 					});
 
-			healthPoller.start();
+			healthPoller.scheduleWithFixedDelay(pollHealth, 0, 5, TimeUnit.SECONDS);
 
 			// The trace topic's publisher (kernel#113, tacplus#265): what every
 			// generated ServiceManager wires into its wrappers, wired here because
@@ -1838,27 +1861,54 @@ public class ClusterServer {
 		logger.info("gRPC server started on port {}", grpcPort);
 	}
 
+	/**
+	 * Stops the node. Never called on a poller thread: Bootstrap calls it from
+	 * its shutdown hook or main thread, tests from theirs, and no tick calls it.
+	 *
+	 * <p>The rotator stops first so no rotation starts while the key source
+	 * stops; one already running is still safe, as {@code refreshNow()} pushes
+	 * synchronously without the source's poller. Each poller stop is bounded
+	 * ({@link Pollers#STOP_SECONDS}), each stop is caught (any Throwable), and
+	 * the rest runs in {@code finally}, so a stuck tick or a failed stop cannot
+	 * skip the cleanup after it.
+	 */
 	public void shutdown() {
-		if (keyRotator != null) {
-			keyRotator.stop();
-		}
-		clusterPublisher.stop();
-		configOverrides.stop();
-		xidAgeing.stop();
-		healthManager.enterTerminalState();
-		if (healthProbeServer != null) {
-			healthProbeServer.shutdown();
-		}
-		grpcServer.shutdown();
-		jwkViewServer.close();
-		backendServers.services().close();
 		try {
-			fencedLock.close();
-		} catch (java.io.IOException e) {
-			logger.warn("FencedLock Ratis peer did not shut down cleanly: {}", e.getMessage());
+			stopLogged("the key rotator", () -> {
+				if (keyRotator != null) {
+					keyRotator.stop();
+				}
+			});
+			stopLogged("health-poller", () -> Pollers.stop(healthPoller, "health-poller"));
+			stopLogged("watch-jwks-poller", clusterService::close);
+			stopLogged("the kernel Authorizer", kernelAuthorizer::close);
+		} finally {
+			clusterPublisher.stop();
+			configOverrides.stop();
+			xidAgeing.stop();
+			healthManager.enterTerminalState();
+			if (healthProbeServer != null) {
+				healthProbeServer.shutdown();
+			}
+			grpcServer.shutdown();
+			jwkViewServer.close();
+			backendServers.services().close();
+			try {
+				fencedLock.close();
+			} catch (java.io.IOException e) {
+				logger.warn("FencedLock Ratis peer did not shut down cleanly: {}", e.getMessage());
+			}
+			hazelcast.shutdown();
+			logger.info("Node {} shut down", grpcPort);
 		}
-		hazelcast.shutdown();
-		logger.info("Node {} shut down", grpcPort);
+	}
+
+	private static void stopLogged(String what, Runnable stop) {
+		try {
+			stop.run();
+		} catch (Throwable e) {
+			logger.warn("Stopping {} failed: {}", what, e.toString());
+		}
 	}
 
 	public void awaitTermination() throws InterruptedException {

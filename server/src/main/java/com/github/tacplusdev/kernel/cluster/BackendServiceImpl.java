@@ -80,6 +80,11 @@ public class BackendServiceImpl extends ClusterServiceGrpc.ClusterServiceImplBas
                 this::publishJwksIfChanged, JWKS_POLL_SECONDS, JWKS_POLL_SECONDS, TimeUnit.SECONDS);
     }
 
+    /** Stops the JWKS poller within {@link Pollers#STOP_SECONDS}. */
+    public void close() {
+        Pollers.stop(jwksPoller, "watch-jwks-poller");
+    }
+
     @Override
     public void log(com.github.tacplusdev.kernel.model.types.sys.trace.Trace.TraceRequest request, StreamObserver<LogMessage> responseObserver) {
         String peer = PEER_KEY.get();

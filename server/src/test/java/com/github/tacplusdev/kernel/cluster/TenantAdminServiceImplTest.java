@@ -30,7 +30,7 @@ class TenantAdminServiceImplTest {
 	@BeforeEach
 	void setUp() throws Exception {
 		configMap = new ConfigMap(new InMemoryManager());
-		impl = new TenantAdminServiceImpl(configMap, () -> "test.schematic.io", () -> {});
+		impl = new TenantAdminServiceImpl(configMap, () -> "test.schematic.io", () -> {}, TestTenants.TYPES);
 		// /tenants/acme exists with a real, bounded ceiling: read-only config access.
 		configMap.putTenants(ACME, Kernel.Tenant.newBuilder()
 				.setName("acme")
@@ -43,7 +43,7 @@ class TenantAdminServiceImplTest {
 	void noNestedCreationEvenWithinTheParentCeiling() {
 		for (String name : List.of(ACME + "/sub", GRANDCHILD)) {
 			for (String grant : List.of("KERNEL_ANY", "KERNEL_TENANT_ADMIN_GET_TENANT_CONFIG")) {
-				var request = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(name)
+				var request = Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace(name)
 						.setConstraints(ceiling(grant)).build();
 				var refused = assertThrows(ProtoException.class, () -> impl.createTenant(TestTenants.provisioner(), request));
 				assertEquals(ProtoException.INVALID_ARGUMENT, refused.getCode());
@@ -57,7 +57,7 @@ class TenantAdminServiceImplTest {
 	@Test
 	void existingLegacyParentStillCannotCreateDescendants() {
 		TestTenants.create(impl, configMap, ACME + "/ghost");
-		var request = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(GRANDCHILD).build();
+		var request = Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace(GRANDCHILD).build();
 		assertEquals(ProtoException.INVALID_ARGUMENT,
 				assertThrows(ProtoException.class, () -> impl.createTenant(TestTenants.provisioner(), request)).getCode());
 		assertTrue(configMap.getTenants(GRANDCHILD).getName().isEmpty());
@@ -67,8 +67,8 @@ class TenantAdminServiceImplTest {
 	void malformedAndReservedNamesNeverAllocateAnId() {
 		for (String name : List.of("/system", "/tenants/", "/tenants/a_b", "/tenants/..",
 				"/tenants/invalid-", "/tenants/" + "x".repeat(64), "/tenants/abcdef12",
-				"/tenants/people", "/tenants/restore")) {
-			var request = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(name).build();
+				"/tenants/people")) {
+			var request = Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace(name).build();
 			assertThrows(ProtoException.class, () -> impl.createTenant(TestTenants.provisioner(), request));
 			assertTrue(configMap.getTenants(name).getName().isEmpty());
 		}
@@ -78,7 +78,7 @@ class TenantAdminServiceImplTest {
 	@Test
 	void topLevelCreationPreservesConstraints() {
 		var constraints = ceiling("KERNEL_TENANT_ADMIN_GET_TENANT_CONFIG");
-		var request = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace("/tenants/globex")
+		var request = Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace("/tenants/globex")
 				.setConstraints(constraints).build();
 		var created = impl.createTenant(TestTenants.provisioner(), request);
 		assertEquals(constraints, created.getConstraints());

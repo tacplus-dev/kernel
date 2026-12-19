@@ -271,6 +271,8 @@ public class ClusterServer {
 	 */
 	private final com.github.tacplusdev.kernel.model.chassis.grpcserver.Authorizer kernelAuthorizer;
 
+	private final TenantTypes tenantTypes;
+
 	/**
 	 * @param config the kernel configuration
 	 */
@@ -295,6 +297,9 @@ public class ClusterServer {
 				throw new IllegalArgumentException("A bootstrap tenant requires a permanent tid");
 			}
 		}
+		// Which tenants may exist is the deployment's declaration (tacplus#1273).
+		this.tenantTypes = TenantTypes.of(cfg.getTenantTypesList());
+		tenantTypes.checkBootstrap(cfg.getTenantsList());
 
 		this.grpcPort = cfg.getListener().getPort();
 		int hzPort = cfg.getHazelcastListener().getPort();
@@ -679,8 +684,6 @@ public class ClusterServer {
 			// (see PeopleTenant) — so it is seeded here rather than created through
 			// TenantAdmin, which refuses the name.
 			PeopleTenant.seed(kernelConfigMap, cfg.getPeopleIdpCredentialsList());
-			// The RESERVED `restore` tenant, which hosts redo: seeded as `people` is.
-			RestoreTenant.seed(kernelConfigMap);
 			// The tenants the deployment lists, under the tids it gave them (the
 			// operator names their Kubernetes namespaces by tid before kernel
 			// runs). Then every tenant still without a tid — written by a kernel
@@ -691,6 +694,9 @@ public class ClusterServer {
 			} catch (Exception e) {
 				logger.warn("Failed to backfill tenant ids: {}", e.getMessage());
 			}
+			// A declaration that would invalidate a tenant kernel holds (a type
+			// in use removed, a selection no longer allowed) stops kernel here.
+			tenantTypes.checkHeld(kernelConfigMap);
 			// The fleet's record of deleted tenants keeps nothing of its own:
 			// every start writes each tombstoned tid into it again (kernel#75).
 			try {
@@ -1077,7 +1083,8 @@ public class ClusterServer {
 						tenantRegistry.purgeDeletedTenant(ns);
 						return identityService.purgeDeletedTenant(ns, tid);
 					},
-					() -> TenantIds.recordDeletions(kernelConfigMap, tenantDeletionsMap), identitySnapshot);
+					() -> TenantIds.recordDeletions(kernelConfigMap, tenantDeletionsMap), identitySnapshot,
+					tenantTypes);
 			var tenantAdminWrapper = new TenantAdmin(tenantAdminImpl, kernelAuthorizer);
 			tenantAdminWrapper.setInstanceId(instanceName);
 			tenantAdminWrapper.setTracePublisher(tracePublisher::publish);

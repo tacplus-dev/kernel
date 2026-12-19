@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Jody Scott
+// SPDX-License-Identifier: Apache-2.0
+
+// Package tenanttypes defines the tenant types a deployment declares
+// (kernel.Config.tenant_types, tacplus-dev/tacplus#1273). It stands apart from
+// services/kernel.proto so that the operator's config, which renders the
+// declarations into kernel's, can name the same type without importing
+// kernel's service schema.
+
+syntax = "proto3";
+
+package tenanttypes;
+
+import "sys/spec.proto";
+
+// TenantType is one kind of tenant a deployment declares (Config.tenant_types).
+message TenantType {
+  // name identifies the type: 1 to 63 of [a-z0-9-], starting with a letter.
+  string name = 1 [(spec.assert_required) = true, (spec.assert_min_size) = 1, (spec.assert_max_size) = 63];
+  // singleton allows at most one tenant of the type: CreateTenant refuses a
+  // second with ALREADY_EXISTS.
+  bool singleton = 2;
+  // protected refuses ordinary offboarding: DeleteTenant refuses a tenant of
+  // the type with FAILED_PRECONDITION.
+  bool protected = 3;
+  // services are the tenant-owned services a tenant of the type may run, by
+  // service name, each once.
+  repeated string services = 4 [(spec.assert_max_size) = 64];
+  // selection says how a tenant's services follow from services. Required.
+  TenantServiceSelection selection = 5;
+}
+
+// TenantServiceSelection says how a tenant of a type selects its services.
+enum TenantServiceSelection {
+  TENANT_SERVICE_SELECTION_UNSPECIFIED = 0;
+  // Every tenant of the type runs exactly the type's services, and names none
+  // itself.
+  TENANT_SERVICE_SELECTION_FIXED = 1;
+  // Each tenant names one or more of the type's services when it is created.
+  // A type that selects by subset declares at least one service.
+  TENANT_SERVICE_SELECTION_SUBSET = 2;
+}

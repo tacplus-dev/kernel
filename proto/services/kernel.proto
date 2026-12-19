@@ -20,6 +20,7 @@ import "sys/tokenrequest.proto";
 import "sys/token.proto";
 import "common/hazelcast.proto";
 import "common/credentials.proto";
+import "common/tenanttypes.proto";
 import "google/protobuf/struct.proto";
 import "google/protobuf/empty.proto";
 import "google/protobuf/timestamp.proto";
@@ -360,6 +361,17 @@ message Config {
   // Permanent, fleet-unique identity of this cluster's copy of the people table.
   // Required at startup and pinned in the first kernel snapshot.
   string cluster_id = 48 [(spec.assert_max_size) = 128];
+
+  // tenant_types are the tenant types this deployment declares
+  // (tacplus-dev/tacplus#1273): which tenants may exist is the downstream's
+  // decision, never kernel's (kernel#142). Every top-level tenant is of one
+  // declared type, named on CreateTenantRequest and BootstrapTenant and kept on
+  // its record (Tenant.tenant_type). None declared, the default, means no
+  // tenant can be created. Kernel refuses to start when a declaration is
+  // malformed or would invalidate a tenant it holds: one of an undeclared type,
+  // a second of a singleton type, or services its type no longer allows.
+  // The operator renders them from the fleet's operator.yaml.
+  repeated tenanttypes.TenantType tenant_types = 49 [(spec.assert_max_size) = 64];
 }
 
 // TraceRoles says who holds the trace roles. A role is held by a service, by
@@ -401,8 +413,18 @@ message BootstrapTenant {
   //
   // An entry may name the reserved `people` tenant (its tid empty or 00000001)
   // to carry that tenant's seeds only: kernel seeds the people tenant's record
-  // itself (PeopleTenant). `restore` has no Stratum and is refused.
+  // itself (PeopleTenant).
   repeated string stratum_seed_members = 3 [(spec.assert_max_size) = 64];
+  // tenant_type is the declared type (Config.tenant_types) of the tenant, as
+  // on CreateTenantRequest. Required for a tenant kernel does not hold yet:
+  // kernel does not start with an untyped tenant. An entry for one it holds
+  // may omit it, and then only pins the tid and carries the Stratum seeds; an
+  // entry naming another type than the record's is refused. The `people`
+  // entry names none.
+  string tenant_type = 4 [(spec.assert_max_size) = 63];
+  // services is the tenant's selection when its type selects by subset, as on
+  // CreateTenantRequest.
+  repeated string services = 5 [(spec.assert_max_size) = 64];
 }
 
 // ConfigOverride is the runtime write path for a service's Config, and for
@@ -2627,10 +2649,16 @@ message Tenant {
   // tid: exactly 8 characters of [0-9a-z], minted once (CreateTenant, or the
   // boot seed), immutable, and never reused — a deleted tenant's tid stays in
   // ConfigState.tenant_ids, tombstoned. Every all-digit tid is reserved for the
-  // platform: `people` is 00000001 and `restore` is 00000002 in every
-  // deployment. A minted tid always starts with a letter (then 7 of [0-9a-z]),
-  // so it can never fall in the reserved range.
+  // platform: `people` is 00000001 in every deployment. A minted tid always
+  // starts with a letter (then 7 of [0-9a-z]), so it can never fall in the
+  // reserved range.
   string                    tid         = 6 [(spec.assert_max_size) = 8];
+  // tenant_type is the declared type (Config.tenant_types) the tenant was
+  // created as; immutable. Empty only on the reserved `people` tenant.
+  string                    tenant_type = 7 [(spec.assert_max_size) = 63];
+  // services are the services the tenant selected when its type selects by
+  // subset; empty when its type is fixed, whose services are the type's own.
+  repeated string           services    = 8 [(spec.assert_max_size) = 64];
 }
 
 // TenantIdRow is one tid ever issued, keyed by tid in ConfigState.tenant_ids.
@@ -3173,6 +3201,13 @@ message CreateTenantRequest {
   // A top-level tenant namespace of the form /tenants/<name>.
   string      tenant_namespace = 1 [(spec.assert_required) = true, (spec.assert_min_size) = 1, (spec.assert_max_size) = 256];
   Constraints constraints      = 2;
+  // tenant_type names one of the deployment's declared types
+  // (Config.tenant_types). Refused when undeclared, or when the type is a
+  // singleton that already has its tenant (ALREADY_EXISTS).
+  string      tenant_type      = 3 [(spec.assert_required) = true, (spec.assert_min_size) = 1, (spec.assert_max_size) = 63];
+  // services is the tenant's selection, one or more of its type's services,
+  // each once, when the type selects by subset; empty when it is fixed.
+  repeated string services     = 4 [(spec.assert_max_size) = 64];
 }
 
 message DeleteTenantRequest  { string tenant_namespace = 1 [(spec.assert_required) = true]; }

@@ -634,7 +634,7 @@ class TenantDeletionTest {
 	void deleteErasesStoredTenantNames(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
 		var disk = new IdentitySnapshot(dir.toString(), null, null, null, configMap::proto, null, () -> grants, null);
 		admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, disk, svc::purgeDeletedTenant,
-				() -> TenantIds.recordDeletions(configMap, deletions), disk);
+				() -> TenantIds.recordDeletions(configMap, deletions), disk, TestTenants.TYPES);
 		disk.save();
 		disk.save();
 		deleteAcme();

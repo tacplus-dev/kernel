@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Tenant ids (kernel#3): every tenant carries a tid of exactly 8 of
  * {@code [0-9a-z]}, minted once, immutable, never reused. All-digit tids are
- * the platform's: {@code people} is 00000001 and {@code restore} 00000002.
+ * the platform's: {@code people} is 00000001.
  * A minted tid starts with a letter. A tenant the deployment's bootstrap
  * config lists is seeded under the tid it carries.
  */
@@ -47,7 +47,7 @@ class TenantIdTest {
 	@BeforeEach
 	void setUp() {
 		configMap = new ConfigMap(new InMemoryManager());
-		admin = new TenantAdminServiceImpl(configMap, () -> "test.schematic.io", () -> { });
+		admin = new TenantAdminServiceImpl(configMap, () -> "test.schematic.io", () -> { }, TestTenants.TYPES);
 	}
 
 	private Kernel.Tenant create(String ns) throws ProtoException {
@@ -256,52 +256,13 @@ class TenantIdTest {
 	}
 
 	@Test
-	void restoreIs00000002AndExistsAfterTheSeed() throws Exception {
-		RestoreTenant.seed(configMap);
-		var created = configMap.getTenants(RestoreTenant.NAMESPACE).getCreatedAt();
-		RestoreTenant.seed(configMap);
-
-		Kernel.Tenant restore = configMap.getTenants(RestoreTenant.NAMESPACE);
-		assertEquals("restore", restore.getName());
-		assertEquals("00000002", restore.getTid());
-		assertEquals(Kernel.TenantStatus.TENANT_STATUS_ACTIVE, restore.getStatus());
-		assertEquals(created, restore.getCreatedAt(), "a reseed keeps created_at");
-		assertEquals(RestoreTenant.NAMESPACE, configMap.getTenantIds("00000002").getTenantNamespace());
-
-		CollectionRuntime.Page<Kernel.Tenant> page = admin.listTenants(null,
-				Kernel.ListTenantsRequest.newBuilder().setParentNamespace("/tenants").build(),
-				new CollectionRuntime.PageParams(0, null));
-		assertEquals(List.of("00000002"), page.items.stream().map(Kernel.Tenant::getTid).toList());
-	}
-
-	@Test
-	void restoreCannotBeDeletedCreatedOrReconfigured() throws Exception {
-		RestoreTenant.seed(configMap);
-
-		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
-				() -> delete(RestoreTenant.NAMESPACE)).getCode());
-		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
-				() -> admin.createTenant(null, Kernel.CreateTenantRequest.newBuilder()
-						.setTenantNamespace(RestoreTenant.NAMESPACE).build())).getCode());
-		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
-				() -> admin.updateTenantConfig(TestTenants.rootCaller(), Kernel.SetTenantConfigRequest.newBuilder()
-						.setTenantNamespace(RestoreTenant.NAMESPACE)
-						.setConfig(TenantConfigOuterClass.TenantConfig.getDefaultInstance())
-						.build())).getCode());
-		assertEquals("00000002", configMap.getTenants(RestoreTenant.NAMESPACE).getTid(), "it is still there");
-	}
-
-	@Test
 	void theReservedTidsSurviveARestart(@TempDir Path dir) throws Exception {
 		PeopleTenant.seed(configMap, List.of());
-		RestoreTenant.seed(configMap);
 
 		ConfigMap after = restart(configMap, dir);
 		PeopleTenant.seed(after, List.of());
-		RestoreTenant.seed(after);
 
 		assertEquals("00000001", after.getTenants(PeopleTenant.NAMESPACE).getTid());
-		assertEquals("00000002", after.getTenants(RestoreTenant.NAMESPACE).getTid());
 	}
 
 	// ---- The bootstrap seed -------------------------------------------------
@@ -363,9 +324,8 @@ class TenantIdTest {
 	@Test
 	void aBootstrapEntryCannotNameAReservedTenant() {
 		assertThrows(ProtoException.class, () -> TenantAdminServiceImpl.seedBootstrapTenants(configMap,
-				List.of(bootstrap("people", "q1w2e3r4"), bootstrap("restore", ""))));
+				List.of(bootstrap("people", "q1w2e3r4"))));
 		assertTrue(configMap.getTenants(PeopleTenant.NAMESPACE).getName().isEmpty());
-		assertTrue(configMap.getTenants(RestoreTenant.NAMESPACE).getName().isEmpty());
 	}
 
 	/** A record from before tids takes the tid the bootstrap entry carries. */

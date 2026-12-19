@@ -42,7 +42,7 @@ class TopLevelTenantCeilingTest {
 
 	private final ConfigMap configMap = new ConfigMap(new InMemoryManager());
 	private final TenantAdminServiceImpl admin =
-			new TenantAdminServiceImpl(configMap, () -> "test.schematic.io", () -> {});
+			new TenantAdminServiceImpl(configMap, () -> "test.schematic.io", () -> {}, TestTenants.TYPES);
 
 	private static final JwkOuterClass.Jwk KEY = key();
 
@@ -179,7 +179,7 @@ class TopLevelTenantCeilingTest {
 		seedLegacyChild(ALPHA + "/team", ADMIN);
 
 		ProtoException e = assertThrows(ProtoException.class,
-				() -> admin.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder()
+				() -> admin.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE)
 						.setTenantNamespace(ALPHA + "/team/sub").setConstraints(ceiling(with(ADMIN, DOPPELGANGER))).build()));
 
 		assertEquals(ProtoException.INVALID_ARGUMENT, e.getCode());

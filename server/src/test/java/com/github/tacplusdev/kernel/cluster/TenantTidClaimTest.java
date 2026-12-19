@@ -159,7 +159,7 @@ class TenantTidClaimTest {
 		// kernel#70: these sign-ins are about something else; every tenant has settings.
 		svc.setTenantSettings(TestTenants.ANY_SIGN_IN);
 		admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { },
-				svc::purgeDeletedTenant);
+				svc::purgeDeletedTenant, () -> { }, null, TestTenants.TYPES);
 		// A top-level tenant comes from the tenant registry, which seeds it as a
 		// bootstrap tenant (kernel#69); acme and beta take minted tids.
 		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(
@@ -423,7 +423,7 @@ class TenantTidClaimTest {
 
 		admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(ACME_NS).build());
 		admin.createTenant(TestTenants.provisioner(),
-				Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(ACME_NS).build());
+				Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace(ACME_NS).build());
 		String newTid = configMap.getTenants(ACME_NS).getTid();
 		assertNotEquals(acmeTid, newTid);
 

@@ -114,7 +114,7 @@ class PeopleTenantMintTest {
 		principalMap = new PrincipalMap(new InMemoryManager());
 		configMap = new ConfigMap(new InMemoryManager());
 		PeopleTenant.seed(configMap, List.of());
-		var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { });
+		var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { }, TestTenants.TYPES);
 		TestTenants.create(admin, configMap, ORG_NAMESPACE);
 		startService(null);
 	}
@@ -485,7 +485,7 @@ class PeopleTenantMintTest {
 				configMap, () -> TRUST_DOMAIN, () -> { });
 
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
-				() -> admin.createTenant(CALLER, Kernel.CreateTenantRequest.newBuilder()
+				() -> admin.createTenant(CALLER, Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE)
 						.setTenantNamespace(PeopleTenant.NAMESPACE).build())).getCode());
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
 				() -> admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder()

@@ -106,7 +106,7 @@ class TenantRecreationTest {
 				throw new IllegalStateException(e);
 			}
 		}, null, null, null);
-		impl = new TenantAdminServiceImpl(configMap, () -> DOMAIN, snapshot::save);
+		impl = new TenantAdminServiceImpl(configMap, () -> DOMAIN, snapshot::save, TestTenants.TYPES);
 		TestTenants.create(impl, configMap, ACME);
 		var full = TenantAdminServiceImpl.buildFullEntitlements();
 		var parentConfig = TenantConfig.newBuilder();
@@ -246,7 +246,7 @@ class TenantRecreationTest {
 	}
 
 	private Kernel.Tenant create() throws Exception {
-		return assertNoSentinel(impl.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(tenant)
+		return assertNoSentinel(impl.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace(tenant)
 				.setConstraints(Kernel.Constraints.newBuilder().setEntitlementsCeiling(ADMIN_GRANTS)).build()));
 	}
 
@@ -545,7 +545,7 @@ class TenantRecreationTest {
 		var root = token("cred-pair:root", "/");
 		root.setServiceEntitlements(TenantAdminServiceImpl.buildFullEntitlements());
 		var stub = TenantProvisioningGrpc.newBlockingStub(channel).withInterceptors(bearer(root));
-		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace("/tenants/delta").build();
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace("/tenants/delta").build();
 		refusal(Status.Code.PERMISSION_DENIED, () -> stub.createTenant(req));
 		assertTrue(configMap.getTenants(req.getTenantNamespace()).getName().isEmpty());
 	}
@@ -553,7 +553,7 @@ class TenantRecreationTest {
 	@Test
 	void topLevelLifecycleIsDurable() throws Exception {
 		String ns = "/tenants/delta";
-		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(ns).build();
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace(ns).build();
 		var directory = new TenantDirectoryMap(manager);
 		snapshot.startDirectory(directory);
 		var first = impl.createTenant(TestTenants.provisioner(), req);
@@ -592,7 +592,7 @@ class TenantRecreationTest {
 		snapshot.startDirectory(directory);
 		String ns = "/tenants/delta";
 		var caller = TestTenants.rootCaller();
-		var created = impl.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(ns).build());
+		var created = impl.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace(ns).build());
 		impl.deleteProject(caller, Kernel.DeleteProjectRequest.newBuilder().setProjectNamespace(ns + "/default").build());
 		assertTrue(configMap.getTenantConfigs(ns).getTenantName().isEmpty());
 		assertTrue(configMap.getProjectConfigs(ns + "/default").getProjectNamespace().isEmpty());
@@ -636,7 +636,6 @@ class TenantRecreationTest {
 	@Test
 	void directoryOnlyTracksTopLevelCustomerIds() throws Exception {
 		PeopleTenant.seed(configMap, List.of());
-		RestoreTenant.seed(configMap);
 		TestTenants.create(impl, configMap, ACME + "/legacy");
 		var directory = new TenantDirectoryMap(manager);
 		snapshot.startDirectory(directory);
@@ -675,7 +674,7 @@ class TenantRecreationTest {
 
 	@Test
 	void provisioningRefusesNonSystemAndMismatchedIdentities() {
-		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace("/tenants/delta").build();
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace("/tenants/delta").build();
 		var tid = configMap.getTenants(ACME).getTid();
 		for (String ns : List.of(ACME, "/system", "/products/ledger")) {
 			var payload = new com.google.gson.JsonObject();
@@ -698,8 +697,8 @@ class TenantRecreationTest {
 		var failing = new TenantAdminServiceImpl(configMap, () -> DOMAIN, () -> {
 			assertTrue(Thread.holdsLock(snapshot));
 			throw failure;
-		}, (ns, tid) -> List.of(), () -> { }, snapshot);
-		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace("/tenants/delta").build();
+		}, (ns, tid) -> List.of(), () -> { }, snapshot, TestTenants.TYPES);
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace("/tenants/delta").build();
 		assertEquals(failure, assertThrows(IllegalStateException.class,
 				() -> failing.createTenant(TestTenants.provisioner(), req)));
 		assertTrue(directory.getDirectory().getTenantsList().stream().noneMatch(e -> "delta".equals(e.getName())));
@@ -717,8 +716,8 @@ class TenantRecreationTest {
 		var failing = new TenantAdminServiceImpl(configMap, () -> DOMAIN, () -> {
 			snapshot.save();
 			throw failure;
-		}, (ns, tid) -> List.of(), () -> { }, snapshot);
-		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace("/tenants/delta").build();
+		}, (ns, tid) -> List.of(), () -> { }, snapshot, TestTenants.TYPES);
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace("/tenants/delta").build();
 		assertEquals(failure, assertThrows(IllegalStateException.class,
 				() -> failing.createTenant(TestTenants.provisioner(), req)));
 		var committed = reopen().getTenants(req.getTenantNamespace());
@@ -732,7 +731,7 @@ class TenantRecreationTest {
 		var directory = new TenantDirectoryMap(manager);
 		snapshot.startDirectory(directory);
 		String ns = "/tenants/delta";
-		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(ns).build();
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace(ns).build();
 		var start = new java.util.concurrent.CyclicBarrier(2);
 		java.util.concurrent.Callable<Boolean> create = () -> {
 			start.await(5, TimeUnit.SECONDS);
@@ -813,8 +812,8 @@ class TenantRecreationTest {
 	void failedArchiveThenUnrelatedSaveAndRetry() throws Exception {
 		var directory = new TenantDirectoryMap(manager);
 		snapshot.startDirectory(directory);
-		var admin = new TenantAdminServiceImpl(configMap, () -> DOMAIN, snapshot::save, (ns, tid) -> List.of(), () -> { }, snapshot);
-		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace("/tenants/delta").build();
+		var admin = new TenantAdminServiceImpl(configMap, () -> DOMAIN, snapshot::save, (ns, tid) -> List.of(), () -> { }, snapshot, TestTenants.TYPES);
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace("/tenants/delta").build();
 		var original = snapshot.load();
 		var block = disk.resolve("_root/kernel_disk_state.snapshot.bak.3");
 		Files.createDirectory(block);
@@ -846,8 +845,8 @@ class TenantRecreationTest {
 	void unreadableCommitMustNotLeakIntoTheNextSave() throws Exception {
 		var directory = new TenantDirectoryMap(manager);
 		snapshot.startDirectory(directory);
-		var admin = new TenantAdminServiceImpl(configMap, () -> DOMAIN, snapshot::save, (ns, tid) -> List.of(), () -> { }, snapshot);
-		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace("/tenants/delta").build();
+		var admin = new TenantAdminServiceImpl(configMap, () -> DOMAIN, snapshot::save, (ns, tid) -> List.of(), () -> { }, snapshot, TestTenants.TYPES);
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace("/tenants/delta").build();
 		var active = disk.resolve("_root/kernel_disk_state.snapshot");
 		var previous = Files.move(active, disk.resolve("original"));
 		Files.createDirectory(active);
@@ -864,7 +863,7 @@ class TenantRecreationTest {
 	@Test
 	void unrelatedSaveCannotObserveAnUncommittedTenant() throws Exception {
 		String ns = "/tenants/delta";
-		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(ns).build();
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace(ns).build();
 		var directory = new TenantDirectoryMap(manager);
 		snapshot.startDirectory(directory);
 		var block = Files.createDirectory(disk.resolve("_root/kernel_disk_state.snapshot.bak.3"));
@@ -917,7 +916,7 @@ class TenantRecreationTest {
 					throw new AssertionError(e);
 				}
 			}
-		}, (tenant, tid) -> List.of(), () -> { }, snapshot);
+		}, (tenant, tid) -> List.of(), () -> { }, snapshot, TestTenants.TYPES);
 		assertThrows(DiskStoreException.class, () -> admin.createTenant(TestTenants.provisioner(), req));
 		other.get(5, TimeUnit.SECONDS);
 		assertEquals(List.of("after counter read", "during rollback"), observed);
@@ -943,8 +942,8 @@ class TenantRecreationTest {
 		};
 		snapshot.startDirectory(directory);
 		var admin = new TenantAdminServiceImpl(configMap, () -> DOMAIN, snapshot::save,
-				(ns, tid) -> List.of(), () -> { }, snapshot);
-		var req = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace("/tenants/delta").build();
+				(ns, tid) -> List.of(), () -> { }, snapshot, TestTenants.TYPES);
+		var req = Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace("/tenants/delta").build();
 		assertEquals(failure, assertThrows(IllegalStateException.class,
 				() -> admin.createTenant(TestTenants.provisioner(), req)));
 		var row = reopen().getTenants(req.getTenantNamespace());

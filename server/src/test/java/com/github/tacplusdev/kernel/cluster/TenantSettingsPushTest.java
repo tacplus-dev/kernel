@@ -411,9 +411,9 @@ class TenantSettingsPushTest {
 
 	@Test
 	void createdTenantAcceptsOnlyItsOwnStratumAndRetiresItsId() {
-		var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> {});
+		var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> {}, TestTenants.TYPES);
 		String ns = "/tenants/delta";
-		var request = Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(ns).build();
+		var request = Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace(ns).build();
 		var first = admin.createTenant(TestTenants.provisioner(), request);
 		settings = newKernel(false);
 		assertPushAccepted(first.getTid());

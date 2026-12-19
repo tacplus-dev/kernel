@@ -1278,3 +1278,47 @@ sign-in domain registered to another tenant has no reason yet: kernel does not r
 `PersonalLinkTest` covers opening, recording a leg, preview, confirmation, and single use. It checks the
 refusal codes and message prefixes, the principal state after a refusal, ownership changing before confirmation,
 and the survivor's authorization on a merge. K4's proven merge for a company-born person is tracked in PROPOSALS.md.
+
+## 2026-12-19 — Tenant types are the deployment's declaration; `restore` is gone (tacplus#1273, kernel#142 in part)
+
+Owner decision D1 (2026-12-17): People and other singleton tenants are a downstream concern. The design panel's
+unanimous ruling on tacplus#1273 (2026-12-19) put the declaration in kernel's startup config, enforced by kernel.
+
+### What changed
+
+- **`Config.tenant_types`** (`TenantType { name; singleton; protected; services; selection FIXED | SUBSET }`) lists
+  the tenant types a deployment allows. `TenantType` is in `common/tenanttypes.proto`, apart from the service
+  schema, so the operator's config names the same type: the operator renders it from the fleet's `operator.yaml`
+  (`tenant_types`, each tenant's type in `tenant_typing`). None declared, the default, means no tenant can be created.
+- **Every top-level tenant has a type.** `CreateTenantRequest.tenant_type` and `BootstrapTenant.tenant_type` name
+  it, and the record keeps it (`Tenant.tenant_type`, immutable). A SUBSET type's tenant names one or more of the
+  type's services (`services`, kept on the record); a FIXED type's tenant names none and runs the type's own.
+- **Kernel enforces it** (`TenantTypes`):
+  - CreateTenant refuses no type (INVALID_ARGUMENT), an undeclared type (FAILED_PRECONDITION), a second tenant of a
+    singleton type (ALREADY_EXISTS) and a selection the type does not allow (INVALID_ARGUMENT).
+  - DeleteTenant refuses a tenant of a protected type (FAILED_PRECONDITION).
+  - Kernel refuses to start on a malformed declaration, on bootstrap entries that do not match it, and on a
+    declaration that would invalidate a tenant it holds: a type in use removed, a type with two tenants made a
+    singleton, a selected service dropped, or a selection mode changed while in use.
+- **`restore` is deleted.** It hosted redo, which left it for `/system` (2026-11-07), and no Stratum calls redo
+  since stratum#87. Kernel no longer seeds it, pins its tid `00000002` or refuses its name.
+
+### Decided here (issue silent)
+
+- **Bootstrap tenants are typed too**, checked against the declarations before any is seeded, so a bad entry never
+  reaches the snapshot. An entry for a tenant kernel already holds may name no type: it only pins the tid and carries
+  the Stratum seeds (the operator renders kernel's own records back that way). An untyped entry for a new tenant is
+  refused at start by the held-tenant check, before any snapshot is written.
+- **Only top-level tenants are typed.** CreateTenant makes only top-level tenants; legacy nested records are not
+  checked.
+- **Service names are checked for shape here; the operator checks them against the fleet's tenant-owned services**
+  at assembly, since kernel's own registry is the fleet's only in a fleet build.
+- **`people` stays untyped and hardwired for now.** Removing it moves personal sign-in, credential namespaces, link
+  keys and the tacplus SPIFFE carve-out, which needs its own decision (kernel#142).
+
+### Proof
+
+`TenantTypesTest` (declarations; zero types; one protected singleton type; several repeatable types; selections;
+declarations that invalidate held tenants; bootstrap checks; `restore` as an ordinary name; no kernel source naming
+it) and `TenantTypesBootTest` (a kernel boots with zero types, and refuses to start once a type in use is removed or
+narrowed to a singleton, then boots again once it is declared back).

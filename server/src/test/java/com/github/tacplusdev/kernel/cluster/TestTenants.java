@@ -5,6 +5,7 @@ package com.github.tacplusdev.kernel.cluster;
 import com.github.tacplusdev.kernel.authz.InMemoryManager;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
 import com.github.tacplusdev.kernel.model.types.common.credentials.Credentials;
+import com.github.tacplusdev.kernel.model.types.common.tenanttypes.Tenanttypes;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.signin.Signin;
@@ -30,6 +31,14 @@ final class TestTenants {
 	static final Function<String, Credentials.KernelTenantSettings> ANY_SIGN_IN = namespace -> signInSettings(
 			Signin.Provider.PROVIDER_APPLE, Signin.Provider.PROVIDER_GOOGLE,
 			Signin.Provider.PROVIDER_MICROSOFT, Signin.Provider.PROVIDER_CUSTOM);
+
+	/**
+	 * The tenant type of tests about something else: one repeatable type with
+	 * a fixed selection of no services (tacplus-dev/tacplus#1273).
+	 */
+	static final String TYPE = "customer";
+	static final TenantTypes TYPES = TenantTypes.of(List.of(Tenanttypes.TenantType.newBuilder().setName(TYPE)
+			.setSelection(Tenanttypes.TenantServiceSelection.TENANT_SERVICE_SELECTION_FIXED).build()));
 
 	private TestTenants() {
 	}
@@ -93,7 +102,7 @@ final class TestTenants {
 		String rest = ns.startsWith(TENANTS_PREFIX) ? ns.substring(TENANTS_PREFIX.length()) : "";
 		if (rest.isEmpty()) {
 			return admin.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder()
-					.setTenantNamespace(ns).setConstraints(constraints).build());
+					.setTenantType(TYPE).setTenantNamespace(ns).setConstraints(constraints).build());
 		}
 		// Legacy data remains readable and deletable without creating it via the RPC.
 		rest = rest.substring(rest.lastIndexOf('/') + 1);

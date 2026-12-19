@@ -103,7 +103,9 @@ class KernelReadinessGatedOnListenerTest {
 		int healthPort = HazelcastTestMembers.freePort();
 		var base = config(grpcPort, healthPort);
 		var config = base.toBuilder().addClusterCa(base.getSigningCa().getChain(0))
-				.addTenants(Kernel.BootstrapTenant.newBuilder().setName("acme").setTid("acme0001")).build();
+				.addTenantTypes(TenantTypesTest.TEAM)
+				.addTenants(Kernel.BootstrapTenant.newBuilder().setName("acme").setTid("acme0001").setTenantType("team"))
+				.build();
 		owner = IdentitySnapshot.claimVolume(config.getDiskDir());
 		server = new ClusterServer(config);
 		probe = NettyChannelBuilder.forAddress("127.0.0.1", healthPort).usePlaintext().build();
@@ -145,7 +147,9 @@ class KernelReadinessGatedOnListenerTest {
 	void shutdownStopsTheServersPollers() throws Exception {
 		var base = config(HazelcastTestMembers.freePort(), HazelcastTestMembers.freePort());
 		var config = base.toBuilder().addClusterCa(base.getSigningCa().getChain(0))
-				.addTenants(Kernel.BootstrapTenant.newBuilder().setName("acme").setTid("acme0001")).build();
+				.addTenantTypes(TenantTypesTest.TEAM)
+				.addTenants(Kernel.BootstrapTenant.newBuilder().setName("acme").setTid("acme0001").setTenantType("team"))
+				.build();
 		owner = IdentitySnapshot.claimVolume(config.getDiskDir());
 		Set<Thread> before = pollers();
 		server = new ClusterServer(config);

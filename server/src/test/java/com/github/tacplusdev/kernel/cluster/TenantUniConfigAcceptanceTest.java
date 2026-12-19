@@ -116,7 +116,7 @@ class TenantUniConfigAcceptanceTest {
 				throw new IllegalStateException(e);
 			}
 		}, null, null, null);
-		impl = new TenantAdminServiceImpl(configMap, () -> DOMAIN, snapshot::save);
+		impl = new TenantAdminServiceImpl(configMap, () -> DOMAIN, snapshot::save, TestTenants.TYPES);
 		var authenticator = new SecurityAuthenticator();
 		authenticator.setKeyProvider(() -> JwkOuterClass.Jwks.newBuilder().addAllKeys(verifyingKeys).build());
 		stateServer = new ConfigStateServiceServer(manager, authenticator);
@@ -699,7 +699,7 @@ class TenantUniConfigAcceptanceTest {
 	}
 
 	private Kernel.Tenant createDisposable() {
-		return impl.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder()
+		return impl.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE)
 				.setTenantNamespace(DISPO).setConstraints(constraints()).build());
 	}
 

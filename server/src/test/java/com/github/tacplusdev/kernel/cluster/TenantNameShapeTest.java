@@ -117,12 +117,11 @@ class TenantNameShapeTest {
 
 	/**
 	 * A record written before the guard (here put straight into the map, as a
-	 * restored snapshot does) is found at boot; the reserved tenants are not.
+	 * restored snapshot does) is found at boot; the reserved tenant is not.
 	 */
 	@Test
 	void bootFindsEveryExistingTenantWithATidShapedName() throws Exception {
 		PeopleTenant.seed(configMap, List.of());
-		RestoreTenant.seed(configMap);
 		create("/tenants/acme");
 		putLegacy("/tenants/acmecorp");
 		putLegacy("/tenants/acme/00000001");

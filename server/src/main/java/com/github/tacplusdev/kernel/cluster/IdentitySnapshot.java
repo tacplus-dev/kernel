@@ -691,8 +691,7 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
     }
 
     private static boolean directoryTenant(String ns) {
-        return ns.equals(TenantIds.topTenantOf(ns)) && !PeopleTenant.NAMESPACE.equals(ns)
-                && !RestoreTenant.NAMESPACE.equals(ns);
+        return ns.equals(TenantIds.topTenantOf(ns)) && !PeopleTenant.NAMESPACE.equals(ns);
     }
 
     private static Kernel.TenantDirectorySnapshot directoryOf(Kernel.KernelDiskState state) {

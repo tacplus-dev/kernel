@@ -32,8 +32,8 @@ import org.slf4j.LoggerFactory;
  *       {@code tenantdeletion.TenantDeletions} ({@link #recordDeletions}), from
  *       which a product service deletes what it holds for the tenant.</li>
  *   <li><b>Reserved:</b> every all-digit tid is the platform's, so a human
- *       recognises one at a glance. {@code people} is {@value #PEOPLE} and
- *       {@code restore} is {@value #RESTORE} in every deployment. A minted tid
+ *       recognises one at a glance. {@code people} is {@value #PEOPLE} in
+ *       every deployment. A minted tid
  *       starts with a letter, so it can never fall in that range.</li>
  * </ul>
  */
@@ -45,9 +45,6 @@ final class TenantIds {
 
 	/** The reserved {@code people} tenant's tid (see {@link PeopleTenant}). */
 	static final String PEOPLE = "00000001";
-
-	/** The reserved {@code restore} tenant's tid (see {@link RestoreTenant}). */
-	static final String RESTORE = "00000002";
 
 	/** Every tenant namespace lies under it. */
 	private static final String TENANTS_PREFIX = "/tenants/";

@@ -162,15 +162,6 @@ class BootstrapStratumSliceTest {
 	}
 
 	@Test
-	void theRestoreTenantIsStillRefused() throws Exception {
-		RestoreTenant.seed(configMap);
-
-		assertThrows(ProtoException.class, () -> TenantAdminServiceImpl.seedBootstrapTenants(configMap,
-				List.of(bootstrap("restore", "", seeds("r:5001")))));
-		assertFalse(configMap.getTenantConfigs(RestoreTenant.NAMESPACE).getConfig().hasStratum());
-	}
-
-	@Test
 	void aRefusedTenantGetsNoSlice() throws Exception {
 		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(bootstrap("acme", "q1w2e3r4", seeds("a:5001"))));
 

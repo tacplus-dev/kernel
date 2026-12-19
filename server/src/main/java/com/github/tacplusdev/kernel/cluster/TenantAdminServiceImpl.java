@@ -121,6 +121,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
     private final IdentitySnapshot lifecycleSnapshot;
     private final DeletedTenantPurge deletedTenantPurge;
     private final DeletionRecord deletionRecord;
+    private final TenantTypes tenantTypes;
 
     /**
      * @param configMap              kernel ConfigState accessor (tenants / tenant_configs / project_configs)
@@ -154,12 +155,25 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
             SnapshotWriter writeIdentitySnapshot,
             DeletedTenantPurge deletedTenantPurge,
             DeletionRecord deletionRecord) {
-        this(configMap, trustDomainReader, writeIdentitySnapshot, deletedTenantPurge, deletionRecord, null);
+        this(configMap, trustDomainReader, writeIdentitySnapshot, deletedTenantPurge, deletionRecord, null,
+                TenantTypes.NONE);
+    }
+
+    /**
+     * @param tenantTypes            the deployment's declared tenant types ({@code Config.tenant_types})
+     */
+    TenantAdminServiceImpl(
+            ConfigMap configMap, Supplier<String> trustDomainReader, SnapshotWriter writeIdentitySnapshot,
+            TenantTypes tenantTypes) {
+        this(configMap, trustDomainReader, writeIdentitySnapshot, (ns, tid) -> List.of(), () -> { }, null,
+                tenantTypes);
     }
 
     TenantAdminServiceImpl(
             ConfigMap configMap, Supplier<String> trustDomainReader, SnapshotWriter writeIdentitySnapshot,
-            DeletedTenantPurge deletedTenantPurge, DeletionRecord deletionRecord, IdentitySnapshot lifecycleSnapshot) {
+            DeletedTenantPurge deletedTenantPurge, DeletionRecord deletionRecord, IdentitySnapshot lifecycleSnapshot,
+            TenantTypes tenantTypes) {
+        this.tenantTypes = tenantTypes;
         this.lifecycleSnapshot = lifecycleSnapshot;
         this.configMap = configMap;
         this.trustDomainReader = trustDomainReader;
@@ -203,17 +217,21 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
         if (!configMap.getTenants(ns).getName().isEmpty()) {
             throw new ProtoException(ProtoException.ALREADY_EXISTS, "tenant already exists at " + ns);
         }
+        // Kernel runs one node (ClusterServer), and this handler is synchronized,
+        // so no other create can add a tenant of a singleton type meanwhile.
+        tenantTypes.admit(request.getTenantType(), request.getServicesList(), TenantTypes.heldTypes(configMap));
         Kernel.Constraints constraints = request.hasConstraints()
                 ? request.getConstraints() : Kernel.Constraints.getDefaultInstance();
 
         // Key rotation and every other snapshot save share this monitor.
         // A failed create must be undone before any unrelated save can capture it.
         synchronized (lifecycleSnapshot == null ? this : lifecycleSnapshot) {
-            return createAndSave(ns, leaf, constraints);
+            return createAndSave(ns, leaf, constraints, request.getTenantType(), request.getServicesList());
         }
     }
 
-    private Kernel.Tenant createAndSave(String ns, String leaf, Kernel.Constraints constraints) {
+    private Kernel.Tenant createAndSave(String ns, String leaf, Kernel.Constraints constraints,
+            String tenantType, List<String> services) {
         long before = lifecycleSnapshot == null ? 0 : lifecycleSnapshot.committedWrites();
         String project = ns + "/default";
         var prior = configMap.getProjectConfigs(project);
@@ -225,6 +243,8 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
                 .setConstraints(constraints)
                 .setCreatedAt(now)
                 .setUpdatedAt(now)
+                .setTenantType(tenantType)
+                .addAllServices(services)
                 .build();
         try {
             configMap.putTenants(ns, tenant);
@@ -257,6 +277,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
         if (tenant.getName().isEmpty()) {
             throw new ProtoException(ProtoException.NOT_FOUND, "no tenant at " + ns);
         }
+        tenantTypes.refuseOffboarding(tenant);
         // Refuse to orphan a subtree. Deleting only this level left every nested
         // tenant's record and tenant_config in place, so its cred_pairs kept
         // minting tokens under a parent that no longer exists — and no ceiling
@@ -1151,7 +1172,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
         List<Kernel.BootstrapTenant> current = new ArrayList<>();
         for (var seed : tenants) {
             String ns = TENANTS_PREFIX + seed.getName();
-            if (!PeopleTenant.NAMESPACE.equals(ns) && !RestoreTenant.NAMESPACE.equals(ns)
+            if (!PeopleTenant.NAMESPACE.equals(ns)
                     && TenantIds.isWellFormed(seed.getTid()) && !TenantIds.isReserved(seed.getTid())) {
                 String held = configMap.getTenants(ns).getTid();
                 if (configMap.getTenantIds(seed.getTid()).getTombstonedAtMs() != 0
@@ -1279,6 +1300,13 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
         }
         Kernel.Tenant existing = configMap.getTenants(ns);
         if (!existing.getName().isEmpty()) {
+            // An entry naming no type only pins the tid and carries Stratum seeds.
+            if (!t.getTenantType().isEmpty() && (!existing.getTenantType().equals(t.getTenantType())
+                    || !Set.copyOf(existing.getServicesList()).equals(Set.copyOf(t.getServicesList())))) {
+                throw new ProtoException(ProtoException.FAILED_PRECONDITION,
+                        "tenant is of type \"" + existing.getTenantType() + "\" selecting "
+                                + existing.getServicesList() + "; a tenant's type and selection are immutable");
+            }
             if (!existing.getTid().isEmpty()) {
                 if (!given.isEmpty() && !given.equals(existing.getTid())) {
                     throw new ProtoException(ProtoException.FAILED_PRECONDITION,
@@ -1309,6 +1337,8 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
                 .setConstraints(Kernel.Constraints.getDefaultInstance())
                 .setCreatedAt(now)
                 .setUpdatedAt(now)
+                .setTenantType(t.getTenantType())
+                .addAllServices(t.getServicesList())
                 .build());
         configMap.putIfAbsentProjectConfigs(ns + "/default", Kernel.ProjectConfigEntry.newBuilder()
                 .setProjectNamespace(ns + "/default")
@@ -1320,17 +1350,16 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
     /**
      * Refuses any write to a RESERVED tenant namespace.
      *
-     * <p>{@code /tenants/people} and {@code /tenants/restore} are the reserved
-     * names (see {@link PeopleTenant}, {@link RestoreTenant}). Kernel creates
-     * them at boot under their fixed tids, so there is nothing here for an
-     * admin to create, reconfigure or delete — and these tenants deliberately
-     * have no admin, so the refusal is what makes that true rather than merely
-     * intended. A root-entitled caller passes the
+     * <p>{@code /tenants/people} is the reserved name (see {@link PeopleTenant}).
+     * Kernel creates it at boot under its fixed tid, so there is nothing here
+     * for an admin to create, reconfigure or delete — and the tenant
+     * deliberately has no admin, so the refusal is what makes that true rather
+     * than merely intended. A root-entitled caller passes the
      * generated level-or-below check like any other namespace, which is exactly
      * why the check cannot live in the authorizer.
      */
     private static void rejectReserved(String ns) throws ProtoException {
-        if (PeopleTenant.NAMESPACE.equals(ns) || RestoreTenant.NAMESPACE.equals(ns)) {
+        if (PeopleTenant.NAMESPACE.equals(ns)) {
             throw new ProtoException(ProtoException.PERMISSION_DENIED,
                     ns + " is a reserved tenant and is not administrable");
         }

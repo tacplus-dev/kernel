@@ -278,9 +278,9 @@ class TenantRegistryTest {
 		var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { }, (ns, tid) -> {
 			registry.purgeDeletedTenant(ns);
 			return List.of();
-		});
+		}, () -> { }, null, TestTenants.TYPES);
 		admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(NS).build());
-		admin.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(NS).build());
+		admin.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace(NS).build());
 		assertTrue(registry.delegates().isEmpty());
 		assertTrue(registry.entries().isEmpty());
 		var restored = new TenantRegistry(configMap, () -> { });
@@ -302,10 +302,10 @@ class TenantRegistryTest {
 		var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { }, (ns, tid) -> {
 			registry.purgeDeletedTenant(ns);
 			return List.of();
-		});
+		}, () -> { }, null, TestTenants.TYPES);
 		admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(NS).build());
 		var next = admin.createTenant(TestTenants.provisioner(),
-				Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(NS).build());
+				Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace(NS).build());
 		assertEquals(List.of(platform), registry.trustedDelegates());
 		registry.bindConfiguredDelegates(cfg);
 		assertEquals(List.of(platform), registry.trustedDelegates(), "old seed after restart");
@@ -352,15 +352,15 @@ class TenantRegistryTest {
 
 	@Test
 	void createTenantMakesAnIndependentTenantWithoutDerivingTrust() {
-		TenantAdminServiceImpl admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { });
+		TenantAdminServiceImpl admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { }, TestTenants.TYPES);
 		Kernel.Tenant created = admin.createTenant(TestTenants.provisioner(),
-				Kernel.CreateTenantRequest.newBuilder().setTenantNamespace("/tenants/globex").build());
+				Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace("/tenants/globex").build());
 		assertEquals("globex", created.getName());
 		assertTrue(registry.entries().isEmpty());
 		assertTrue(registry.withDelegatesOf(List.of()).isEmpty());
 		registry.apply(entry(TID, "acme", 1));
 		ProtoException e = assertThrows(ProtoException.class, () -> admin.createTenant(TestTenants.provisioner(),
-				Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(NS + "/sub").build()));
+				Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace(NS + "/sub").build()));
 		assertEquals(ProtoException.INVALID_ARGUMENT, e.getCode());
 	}
 
@@ -401,29 +401,11 @@ class TenantRegistryTest {
 		var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { }, (ns, tid) -> {
 			registry.purgeDeletedTenant(ns);
 			return List.of();
-		});
+		}, () -> { }, null, TestTenants.TYPES);
 		admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(NS).build());
-		admin.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(NS).build());
+		admin.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace(NS).build());
 		var refusal = assertThrows(ProtoException.class, () -> service.mintServiceToken(CALLER, request));
 		assertEquals(ProtoException.PERMISSION_DENIED, refusal.getCode());
-	}
-
-	@Test
-	void restoreUsesItsFixedIdAndSuspensionIsReversible() {
-		RestoreTenant.seed(configMap);
-		var restore = Kernel.Delegate.newBuilder().setTenantNamespace(RestoreTenant.NAMESPACE).setName("redo").build();
-		var cfg = Kernel.Config.newBuilder().addDelegates(restore).build();
-		registry.bindConfiguredDelegates(cfg);
-		assertEquals(List.of(restore), registry.trustedDelegates());
-		var record = configMap.getTenants(RestoreTenant.NAMESPACE);
-		configMap.putTenants(RestoreTenant.NAMESPACE, record.toBuilder()
-				.setStatus(Kernel.TenantStatus.TENANT_STATUS_SUSPENDED).build());
-		registry.bindConfiguredDelegates(cfg);
-		assertTrue(registry.trustedDelegates().isEmpty());
-		assertEquals(0, configMap.getTenantIds(TenantIds.RESTORE).getTombstonedAtMs());
-		configMap.putTenants(RestoreTenant.NAMESPACE, record);
-		registry.bindConfiguredDelegates(cfg);
-		assertEquals(List.of(restore), registry.trustedDelegates());
 	}
 
 	@Test
@@ -431,7 +413,7 @@ class TenantRegistryTest {
 		var old = Kernel.BootstrapTenant.newBuilder().setName("acme").setTid(TID).build();
 		var other = Kernel.BootstrapTenant.newBuilder().setName("beta").setTid("beta0001").build();
 		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(old));
-		var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { });
+		var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { }, TestTenants.TYPES);
 		admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(NS).build());
 
 		TenantAdminServiceImpl.restoreBootstrapTenants(configMap, List.of(old, other));
@@ -439,7 +421,7 @@ class TenantRegistryTest {
 		assertTrue(configMap.getTenantIds(TID).getTombstonedAtMs() > 0);
 		assertEquals("beta0001", configMap.getTenants("/tenants/beta").getTid());
 
-		admin.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder().setTenantNamespace(NS).build());
+		admin.createTenant(TestTenants.provisioner(), Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE).setTenantNamespace(NS).build());
 		var replacement = configMap.getTenants(NS);
 		var settings = configMap.getTenantConfigs(NS);
 		var stale = old.toBuilder().addStratumSeedMembers("old.example:5001").build();

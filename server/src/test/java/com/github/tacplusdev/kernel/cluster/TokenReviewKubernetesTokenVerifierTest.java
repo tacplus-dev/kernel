@@ -7,6 +7,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.github.tacplusdev.kernel.model.chassis.httpclient.TypedClient;
+import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -14,11 +19,9 @@ import io.grpc.Status;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -26,6 +29,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
 
 class TokenReviewKubernetesTokenVerifierTest {
 
@@ -152,8 +156,7 @@ class TokenReviewKubernetesTokenVerifierTest {
         })) {
             AtomicInteger calls = new AtomicInteger();
             Supplier<String> rotating = () -> "reviewer-token-" + calls.incrementAndGet();
-            var verifier = new TokenReviewKubernetesTokenVerifier(
-                    server.uri(), rotating, HttpClient.newHttpClient(), Duration.ofSeconds(10));
+            var verifier = new TokenReviewKubernetesTokenVerifier(server.uri(), rotating, plainHttpClient());
 
             verifier.verify(TOKEN, AUDIENCE);
             verifier.verify(TOKEN, AUDIENCE);
@@ -176,8 +179,7 @@ class TokenReviewKubernetesTokenVerifierTest {
                 throw new java.io.UncheckedIOException(
                         new IOException("token file vanished"));
             };
-            var verifier = new TokenReviewKubernetesTokenVerifier(
-                    server.uri(), failing, HttpClient.newHttpClient(), Duration.ofSeconds(10));
+            var verifier = new TokenReviewKubernetesTokenVerifier(server.uri(), failing, plainHttpClient());
             try {
                 verifier.verify(TOKEN, AUDIENCE);
                 fail("expected verifier failure");
@@ -197,7 +199,7 @@ class TokenReviewKubernetesTokenVerifierTest {
 
         IOException ex = assertThrows(
                 IOException.class,
-                () -> TokenReviewKubernetesTokenVerifier.inClusterHttpClient(missing));
+                () -> KubernetesApiClient.trustingOnly(missing));
 
         assertTrue(ex.getMessage().contains("Kubernetes in-cluster CA file"), ex.getMessage());
         assertTrue(ex.getMessage().contains(missing.toString()), ex.getMessage());
@@ -209,13 +211,95 @@ class TokenReviewKubernetesTokenVerifierTest {
 
         IOException ex = assertThrows(
                 IOException.class,
-                () -> TokenReviewKubernetesTokenVerifier.inClusterHttpClient(empty));
+                () -> KubernetesApiClient.trustingOnly(empty));
 
         assertTrue(ex.getMessage().contains("Kubernetes in-cluster CA file"), ex.getMessage());
     }
 
+    @Test
+    void inClusterClientFailsClosedWhenCaFileHoldsNoCertificate(@TempDir Path dir) throws Exception {
+        Path garbage = Files.writeString(dir.resolve("ca.crt"), "not a certificate\n");
+
+        ProtoException ex = assertThrows(ProtoException.class, () -> KubernetesApiClient.trustingOnly(garbage));
+
+        assertEquals(ProtoException.INVALID_ARGUMENT, ex.getCode(), ex.getMessage());
+    }
+
+    @Test
+    void inClusterClientTrustsEveryCertificateOfTheCaFile(@TempDir Path dir) throws Exception {
+        // A ca.crt bundle (a CA being rotated): the server's CA is the second certificate.
+        TestPki.Ca other = TestPki.Ca.create("other-ca");
+        TestPki.Ca cluster = TestPki.Ca.create("cluster-ca");
+        Path ca = Files.writeString(dir.resolve("ca.crt"), other.pem() + cluster.pem());
+        try (var server = new TestPki.Server(cluster, "/apis/authentication.k8s.io/v1/tokenreviews",
+                exchange -> send(exchange, 201, AUTHENTICATED))) {
+            var verifier = new TokenReviewKubernetesTokenVerifier(
+                    server.uri(), "reviewer-token", KubernetesApiClient.trustingOnly(ca));
+
+            assertEquals("oauth", verifier.verify(TOKEN, AUDIENCE).kubernetesServiceAccount());
+        }
+    }
+
+    @Test
+    void inClusterClientRefusesAServerFromAnotherCa(@TempDir Path dir) throws Exception {
+        // Only the in-cluster CA: a certificate from any other CA, a public one in the JVM's
+        // default trust store included, cannot answer for the API server.
+        TestPki.Ca cluster = TestPki.Ca.create("cluster-ca");
+        TestPki.Ca impostor = TestPki.Ca.create("impostor-ca");
+        Path ca = Files.writeString(dir.resolve("ca.crt"), cluster.pem());
+        AtomicInteger requests = new AtomicInteger();
+        try (var server = new TestPki.Server(impostor, "/apis/authentication.k8s.io/v1/tokenreviews", exchange -> {
+            requests.incrementAndGet();
+            send(exchange, 201, AUTHENTICATED);
+        })) {
+            var verifier = new TokenReviewKubernetesTokenVerifier(
+                    server.uri(), "reviewer-token", KubernetesApiClient.trustingOnly(ca));
+
+            var ex = assertThrows(KubernetesTokenVerifier.K8sTokenVerificationException.class,
+                    () -> verifier.verify(TOKEN, AUDIENCE));
+            assertEquals(Status.UNAVAILABLE.getCode(), ex.status().getCode());
+            assertTrue(ex.getMessage().contains("unable to find valid certification path"), ex.getMessage());
+            assertEquals(0, requests.get());
+        }
+    }
+
+    @Test
+    void traceLogLeavesOutTheTokenReviewBodies() throws Exception {
+        // The request carries the presented token, the answer the identity: TokenReview is sensitive.
+        var typedClientLog = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(TypedClient.class);
+        Level level = typedClientLog.getLevel();
+        ListAppender<ILoggingEvent> events = new ListAppender<>();
+        events.start();
+        typedClientLog.addAppender(events);
+        typedClientLog.setLevel(Level.TRACE);
+        try (MockTokenReviewServer server = MockTokenReviewServer.responding(exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            send(exchange, 201, AUTHENTICATED);
+        })) {
+            newVerifier(server.uri()).verify(TOKEN, AUDIENCE);
+        } finally {
+            typedClientLog.detachAppender(events);
+            typedClientLog.setLevel(level);
+        }
+        List<String> logged = events.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+        assertTrue(logged.stream().anyMatch(m -> m.contains("not logged")), logged.toString());
+        assertTrue(logged.stream().noneMatch(m -> m.contains(TOKEN) || m.contains("system:serviceaccount")),
+                logged.toString());
+    }
+
+    private static final String AUTHENTICATED = """
+            {"status":{"authenticated":true,"audiences":["schematic-kernel"],
+             "user":{"username":"system:serviceaccount:schematic:oauth"}}}
+            """;
+
+    /** A client for the plain-HTTP mock server: the typed client needs some root even then. */
+    private static TypedClient plainHttpClient() {
+        return new TypedClient(KubernetesApiClient.config(
+                TestPki.Ca.create("unused-ca").pem().getBytes(StandardCharsets.US_ASCII)));
+    }
+
     private static TokenReviewKubernetesTokenVerifier newVerifier(URI uri) {
-        return new TokenReviewKubernetesTokenVerifier(uri, "reviewer-token", HttpClient.newHttpClient());
+        return new TokenReviewKubernetesTokenVerifier(uri, "reviewer-token", plainHttpClient());
     }
 
     private static KubernetesTokenVerifier.K8sTokenVerificationException expectFailure(

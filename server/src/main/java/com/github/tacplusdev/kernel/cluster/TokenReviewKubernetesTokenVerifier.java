@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.github.tacplusdev.kernel.cluster;
 
+import com.github.tacplusdev.kernel.model.chassis.httpclient.HttpStatusException;
+import com.github.tacplusdev.kernel.model.chassis.httpclient.RequestOptions;
+import com.github.tacplusdev.kernel.model.chassis.httpclient.TypedClient;
+import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -9,27 +13,16 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import io.grpc.Status;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.GeneralSecurityException;
-import java.security.KeyStore;
-import java.security.cert.Certificate;
-import java.security.cert.CertificateFactory;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.TrustManagerFactory;
 
 /**
  * Kubernetes TokenReview-backed verifier for projected service-account tokens.
@@ -37,56 +30,48 @@ import javax.net.ssl.TrustManagerFactory;
  * <p>This verifier authenticates incoming workload tokens by asking the local
  * Kubernetes API server to review the presented token for the configured kernel
  * audience. It uses the kernel pod's own projected service-account token only
- * as the reviewer credential.
+ * as the reviewer credential. It calls the API server through the generated
+ * typed HTTP client, which trusts only the in-cluster CA
+ * ({@link KubernetesApiClient}).
  */
 public final class TokenReviewKubernetesTokenVerifier implements KubernetesTokenVerifier {
 
     static final String DEFAULT_TOKEN_FILE = "/var/run/secrets/kubernetes.io/serviceaccount/token";
-    static final String DEFAULT_CA_FILE = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt";
-    static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(10);
 
     private static final Gson GSON = new Gson();
     private static final String SERVICE_ACCOUNT_USERNAME_PREFIX = "system:serviceaccount:";
     private static final String TOKENREVIEWS_PATH = "/apis/authentication.k8s.io/v1/tokenreviews";
+    // The request carries the presented token and the answer the identity: keep both out of the trace log.
+    private static final RequestOptions TOKEN_REVIEW = new RequestOptions(null, "application/json", true);
 
     private final URI tokenReviewUri;
-    private final Supplier<String> reviewerTokenSupplier;
-    private final HttpClient client;
-    private final Duration timeout;
+    private final TypedClient client;
 
-    TokenReviewKubernetesTokenVerifier(URI apiServerUri, String reviewerToken, HttpClient client) {
-        this(apiServerUri, reviewerToken, client, DEFAULT_TIMEOUT);
-    }
-
-    TokenReviewKubernetesTokenVerifier(
-            URI apiServerUri,
-            String reviewerToken,
-            HttpClient client,
-            Duration timeout) {
-        this(apiServerUri, fixedReviewerToken(reviewerToken), client, timeout);
+    TokenReviewKubernetesTokenVerifier(URI apiServerUri, String reviewerToken, TypedClient client) {
+        this(apiServerUri, fixedReviewerToken(reviewerToken), client);
     }
 
     /**
      * Production constructor that re-reads the reviewer token on every {@link #verify} call via the
-     * supplied {@code reviewerTokenSupplier}. The kernel's projected service-account token rotates
-     * (BoundServiceAccountToken), so the reviewer credential must be re-read per call rather than
-     * cached once. The supplier is not invoked here.
+     * supplied {@code reviewerTokenSupplier}, which the client's header provider calls. The
+     * kernel's projected service-account token rotates (BoundServiceAccountToken), so the reviewer
+     * credential must be re-read per call rather than cached once. The supplier is not invoked here.
      */
     TokenReviewKubernetesTokenVerifier(
             URI apiServerUri,
             Supplier<String> reviewerTokenSupplier,
-            HttpClient client,
-            Duration timeout) {
+            TypedClient client) {
         if (apiServerUri == null) {
             throw new IllegalArgumentException("apiServerUri is required");
         }
         if (reviewerTokenSupplier == null) {
             throw new IllegalArgumentException("reviewerTokenSupplier is required");
         }
+        if (client == null) {
+            throw new IllegalArgumentException("client is required");
+        }
         this.tokenReviewUri = apiServerUri.resolve(TOKENREVIEWS_PATH);
-        this.reviewerTokenSupplier = reviewerTokenSupplier;
-        this.client = client == null ? HttpClient.newHttpClient() : client;
-        this.timeout = timeout == null ? DEFAULT_TIMEOUT : timeout;
+        this.client = client.withHeaderProvider(KubernetesApiClient.serviceAccountHeaders(reviewerTokenSupplier));
     }
 
     private static Supplier<String> fixedReviewerToken(String reviewerToken) {
@@ -97,18 +82,16 @@ public final class TokenReviewKubernetesTokenVerifier implements KubernetesToken
         return () -> stripped;
     }
 
-    static TokenReviewKubernetesTokenVerifier inCluster()
-            throws IOException, GeneralSecurityException {
+    static TokenReviewKubernetesTokenVerifier inCluster() throws IOException {
         URI apiServerUri = inClusterApiServerUri();
         String tokenFile = getenvDefault("KERNEL_KUBE_TOKEN_FILE", DEFAULT_TOKEN_FILE);
         Path tokenPath = Path.of(tokenFile);
         // Read once at startup to fail-fast on misconfiguration (missing/empty token file),
         // but do not cache the value: verify() re-reads the file per call to follow rotation.
         Files.readString(tokenPath, StandardCharsets.UTF_8);
-        HttpClient client = inClusterHttpClient(
-                Path.of(getenvDefault("KERNEL_KUBE_CA_FILE", DEFAULT_CA_FILE)));
-        return new TokenReviewKubernetesTokenVerifier(
-                apiServerUri, () -> readReviewerToken(tokenPath), client, DEFAULT_TIMEOUT);
+        TypedClient client = KubernetesApiClient.trustingOnly(
+                Path.of(getenvDefault("KERNEL_KUBE_CA_FILE", KubernetesApiClient.DEFAULT_CA_FILE)));
+        return new TokenReviewKubernetesTokenVerifier(apiServerUri, () -> readReviewerToken(tokenPath), client);
     }
 
     private static String readReviewerToken(Path path) {
@@ -128,17 +111,6 @@ public final class TokenReviewKubernetesTokenVerifier implements KubernetesToken
                     "kernel Kubernetes token audience is not configured");
         }
 
-        // Re-read the kernel reviewer token per call: the projected SA token rotates, so a cached
-        // value goes stale (HTTP 401 after ~1h). Fail closed if the current token cannot be read.
-        String reviewerToken;
-        try {
-            reviewerToken = reviewerTokenSupplier.get();
-        } catch (RuntimeException e) {
-            throw new K8sTokenVerificationException(
-                    Status.UNAVAILABLE,
-                    "unable to read kernel reviewer token: " + e.getMessage());
-        }
-
         JsonObject body = new JsonObject();
         body.addProperty("apiVersion", "authentication.k8s.io/v1");
         body.addProperty("kind", "TokenReview");
@@ -149,34 +121,26 @@ public final class TokenReviewKubernetesTokenVerifier implements KubernetesToken
         spec.add("audiences", audiences);
         body.add("spec", spec);
 
-        HttpRequest request = HttpRequest.newBuilder(tokenReviewUri)
-                .timeout(timeout)
-                .header("Authorization", "Bearer " + reviewerToken)
-                .header("Content-Type", "application/json")
-                .header("Accept", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(body), StandardCharsets.UTF_8))
-                .build();
-
-        HttpResponse<String> response;
+        // The client's header provider re-reads the kernel reviewer token per call: the projected SA
+        // token rotates, so a cached value goes stale (HTTP 401 after ~1h). It fails closed, before
+        // the request is sent, if the current token cannot be read.
+        String response;
         try {
             // trace: unrelated: the Kubernetes API server's TokenReview takes no trace_id.
-            response = client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new K8sTokenVerificationException(Status.UNAVAILABLE, "kubernetes TokenReview interrupted");
-        } catch (IOException e) {
+            response = client.doPostWithResponse(tokenReviewUri.toString(),
+                    GSON.toJson(body).getBytes(StandardCharsets.UTF_8),
+                    bytes -> new String(bytes, StandardCharsets.UTF_8), TOKEN_REVIEW);
+        } catch (HttpStatusException e) {
             throw new K8sTokenVerificationException(
                     Status.UNAVAILABLE,
-                    "kubernetes TokenReview request failed: " + e.getMessage());
+                    "kubernetes TokenReview HTTP " + e.statusCode() + ": "
+                            + trimBody(new String(e.body(), StandardCharsets.UTF_8)));
+        } catch (ProtoException e) {
+            throw new K8sTokenVerificationException(Status.UNAVAILABLE, KubernetesApiClient.describe(e,
+                    "unable to read kernel reviewer token", "kubernetes TokenReview request failed"));
         }
 
-        if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            throw new K8sTokenVerificationException(
-                    Status.UNAVAILABLE,
-                    "kubernetes TokenReview HTTP " + response.statusCode() + ": " + trimBody(response.body()));
-        }
-
-        return parseTokenReviewResponse(response.body(), requiredAudience);
+        return parseTokenReviewResponse(response, requiredAudience);
     }
 
     private static VerifiedK8sIdentity parseTokenReviewResponse(String json, String requiredAudience)
@@ -255,47 +219,6 @@ public final class TokenReviewKubernetesTokenVerifier implements KubernetesToken
             throw new IllegalStateException("Kubernetes API endpoint is not configured");
         }
         return URI.create("https://" + host + ":" + port);
-    }
-
-    /**
-     * Builds the TokenReview HTTP client pinned to the in-cluster Kubernetes CA.
-     *
-     * <p>Fails closed when the CA file is missing, unreadable or empty: falling back to the JVM
-     * default trust store would let any certificate chaining to a public CA impersonate the API
-     * server and forge TokenReview responses.
-     */
-    static HttpClient inClusterHttpClient(Path caPath) throws IOException, GeneralSecurityException {
-        if (!Files.isReadable(caPath) || Files.size(caPath) == 0) {
-            throw new IOException(
-                    "Kubernetes in-cluster CA file is missing, unreadable or empty: " + caPath);
-        }
-        return HttpClient.newBuilder()
-                .connectTimeout(DEFAULT_TIMEOUT)
-                .sslContext(sslContextForCA(caPath))
-                .build();
-    }
-
-    private static SSLContext sslContextForCA(Path caPath)
-            throws IOException, GeneralSecurityException {
-        CertificateFactory certFactory = CertificateFactory.getInstance("X.509");
-        KeyStore trustStore = KeyStore.getInstance(KeyStore.getDefaultType());
-        trustStore.load(null, null);
-        try (InputStream in = Files.newInputStream(caPath)) {
-            int i = 0;
-            for (Certificate cert : certFactory.generateCertificates(in)) {
-                trustStore.setCertificateEntry("kubernetes-ca-" + i, cert);
-                i++;
-            }
-            if (i == 0) {
-                throw new GeneralSecurityException("no certificates found in " + caPath);
-            }
-        }
-
-        TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-        tmf.init(trustStore);
-        SSLContext sslContext = SSLContext.getInstance("TLS");
-        sslContext.init(null, tmf.getTrustManagers(), null);
-        return sslContext;
     }
 
     private static Map<String, String> podExtras(JsonObject extra) {

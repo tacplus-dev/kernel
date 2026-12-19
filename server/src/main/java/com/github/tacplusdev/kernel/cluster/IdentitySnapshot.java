@@ -38,7 +38,8 @@ import org.slf4j.LoggerFactory;
  * the public verifying set, the cluster CA + per-service intermediate CAs, the
  * tenant/project tree, workload revocations, standing grant revocations, and
  * the people registry (people, their devices, the link index and the tenant
- * user links) — written as one atomic object on the
+ * user links), and the tenant namespace requests kernel makes of
+ * deploymentproxy (kernel#135) — written as one atomic object on the
  * kernel's local volume. Ephemeral, rebuilt-at-runtime state (cluster
  * membership, service health, localities, FQDN, trusted CAs from Config) is
  * deliberately NOT snapshotted.
@@ -133,6 +134,10 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
     // One synchronized writer owns this volume. Restore only while stopped.
     // Null means the outcome of any previous write must be read from disk.
     private List<Kernel.TenantIdRow> durableTenantIds;
+    // Tenant namespace requests by tid (kernel#135), as last loaded or saved.
+    // Until load(), and after a failed write, they are read back from disk.
+    private final Map<String, Kernel.TenantNamespaceRequest> namespaceRequests = new java.util.TreeMap<>();
+    private boolean namespaceRequestsCurrent;
     private List<Kernel.GrantRevocation> durableGrantRevocations;
     private final KeyRotator keyRotator;
     private final Supplier<List<JwkOuterClass.Jwk>> verifyingKeysReader;
@@ -371,6 +376,8 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
         if (state == null) {
             finishErasure(null, false);
             rememberReservations(null);
+            namespaceRequests.clear();
+            namespaceRequestsCurrent = true;
             logger.info("No kernel disk snapshot at {} — cold start", base);
             return null;
         }
@@ -395,6 +402,7 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
         // Rehydration indexes by tid. Reject duplicate rows before one can
         // hide another or any recovery write can replace the original file.
         indexTenantIds(state);
+        var requests = indexNamespaceRequests(state);
         // Migrate the validated disk object itself. The live maps have not been
         // rehydrated yet, so taking a new snapshot here would lose other state.
         if (state.getPeopleList().stream().anyMatch(IdentitySnapshot::legacyRedirect)) {
@@ -416,7 +424,95 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
         }
         firstLoginFence = state.getFirstLoginFence();
         rememberReservations(state);
+        namespaceRequests.clear();
+        namespaceRequests.putAll(requests);
+        namespaceRequestsCurrent = true;
         return state;
+    }
+
+    // Refuse a row no requester could have written before anything acts on it.
+    private static Map<String, Kernel.TenantNamespaceRequest> indexNamespaceRequests(Kernel.KernelDiskStateOrBuilder state) {
+        var byTid = new java.util.TreeMap<String, Kernel.TenantNamespaceRequest>();
+        for (var row : state.getTenantNamespaceRequestsList()) {
+            requireValidRequest(row);
+            if (byTid.put(row.getTid(), row) != null) {
+                throw DiskStoreException.invalidData("Duplicate tenant namespace request");
+            }
+        }
+        return byTid;
+    }
+
+    private static void requireValidRequest(Kernel.TenantNamespaceRequestOrBuilder row) {
+        boolean pinned = !row.getRequestUid().isEmpty();
+        boolean child = !row.getChildNamespace().isEmpty() && !row.getChildNamespaceUid().isEmpty();
+        boolean valid = TenantIds.isWellFormed(row.getTid()) && !row.getRequestToken().isEmpty()
+                && !row.getFleetNamespace().isEmpty() && !row.getDeployment().isEmpty()
+                && switch (row.getPhase()) {
+                    case TENANT_NAMESPACE_PHASE_INTENDED -> !pinned && !child && row.getFailure().isEmpty();
+                    case TENANT_NAMESPACE_PHASE_REQUESTED -> pinned && !child && row.getFailure().isEmpty();
+                    case TENANT_NAMESPACE_PHASE_READY -> pinned && child && row.getFailure().isEmpty();
+                    case TENANT_NAMESPACE_PHASE_FAILED -> !row.getFailure().isEmpty();
+                    default -> false;
+                };
+        if (!valid) {
+            throw DiskStoreException.invalidData("Malformed tenant namespace request");
+        }
+    }
+
+    // A request only moves forward, and what it pinned stays pinned.
+    private static void requireTransition(Kernel.TenantNamespaceRequest prior, Kernel.TenantNamespaceRequest next) {
+        boolean kept = prior.getRequestToken().equals(next.getRequestToken())
+                && prior.getFleetNamespace().equals(next.getFleetNamespace())
+                && prior.getDeployment().equals(next.getDeployment())
+                && prior.getPhase() != Kernel.TenantNamespacePhase.TENANT_NAMESPACE_PHASE_FAILED
+                && next.getPhase().getNumber() >= prior.getPhase().getNumber()
+                && (prior.getRequestUid().isEmpty() || prior.getRequestUid().equals(next.getRequestUid()))
+                && (prior.getChildNamespaceUid().isEmpty()
+                        || prior.getChildNamespace().equals(next.getChildNamespace())
+                        && prior.getChildNamespaceUid().equals(next.getChildNamespaceUid()));
+        if (!kept) {
+            throw DiskStoreException.invalidData("Tenant namespace request may not move back or change what it pinned");
+        }
+    }
+
+    // The requests as committed: read back from disk unless memory is known to match it.
+    private Map<String, Kernel.TenantNamespaceRequest> currentNamespaceRequests() {
+        if (!namespaceRequestsCurrent) {
+            var prior = DiskStores.loadKernelDiskState(base, NS);
+            namespaceRequests.clear();
+            if (prior != null) {
+                namespaceRequests.putAll(indexNamespaceRequests(prior));
+            }
+            namespaceRequestsCurrent = true;
+        }
+        return namespaceRequests;
+    }
+
+    /** The committed tenant namespace requests, by tid (kernel#135). */
+    synchronized Map<String, Kernel.TenantNamespaceRequest> tenantNamespaceRequests() {
+        requireClaim();
+        return java.util.Collections.unmodifiableMap(new java.util.TreeMap<>(currentNamespaceRequests()));
+    }
+
+    /**
+     * Records {@code row} as its tid's request and writes the snapshot. Throws
+     * if the write fails, so no caller acts on a step that may not be durable;
+     * the requests are then read back from disk before they are used again.
+     */
+    synchronized void putTenantNamespaceRequest(Kernel.TenantNamespaceRequest row) {
+        requireClaim();
+        requireValidRequest(row);
+        var prior = currentNamespaceRequests().get(row.getTid());
+        if (prior != null && !prior.equals(row)) {
+            requireTransition(prior, row);
+        }
+        currentNamespaceRequests().put(row.getTid(), row);
+        try {
+            save();
+        } catch (RuntimeException e) {
+            namespaceRequestsCurrent = false;
+            throw e;
+        }
     }
 
     private static boolean legacyRedirect(Kernel.PersonOrBuilder person) {
@@ -692,6 +788,7 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
                 b.setClusterId(clusterId).setPeopleState(companyPeople == null ? peopleReader.get() : companyPeople.proto())
                         .setFirstLoginFence(firstLoginFence);
             }
+            b.addAllTenantNamespaceRequests(currentNamespaceRequests().values());
             requirePermanentTenantIds(b);
             addGrantRevocations(b);
             var state = b.build();

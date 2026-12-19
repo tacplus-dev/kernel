@@ -2991,6 +2991,51 @@ message KernelDiskState {
   // A bound snapshot requires independent verification of both IDs before use.
   string installation_id = 24 [(spec.assert_max_size) = 36];
   string volume_id = 25 [(spec.assert_max_size) = 36];
+  // tenant_namespace_requests are the tenant namespaces kernel asks
+  // deploymentproxy for (kernel#135), one per tid, each written here before
+  // the Kubernetes call it leads to, so a restarted kernel resumes the step
+  // it was on. Never derived from Kubernetes: a missing object is not a
+  // reason to forget a request.
+  repeated TenantNamespaceRequest tenant_namespace_requests = 26 [(spec.assert_max_size) = 4096];
+}
+
+// TenantNamespacePhase is how far a TenantNamespaceRequest has got.
+enum TenantNamespacePhase {
+  TENANT_NAMESPACE_PHASE_UNSPECIFIED = 0;
+  // Recorded, request_token chosen; the TenantNamespace may or may not exist.
+  TENANT_NAMESPACE_PHASE_INTENDED    = 1;
+  // The TenantNamespace carrying request_token was seen; request_uid pins it.
+  TENANT_NAMESPACE_PHASE_REQUESTED   = 2;
+  // deploymentproxy reported it Ready; child_namespace and child_namespace_uid pin the child.
+  TENANT_NAMESPACE_PHASE_READY       = 3;
+  // The pinned TenantNamespace was deleted or replaced, or names another
+  // child. Kernel stops; failure says why.
+  TENANT_NAMESPACE_PHASE_FAILED      = 4;
+}
+
+// TenantNamespaceRequest is kernel's durable request for one tenant
+// namespace: the TenantNamespace named by tid in kernel's fleet namespace.
+// Pinned fields are set once and never change.
+message TenantNamespaceRequest {
+  string tid = 1 [(spec.assert_required) = true, (spec.assert_max_size) = 8];
+  // A random token, recorded before the create and written on the object as
+  // the kernel.tacplus.dev/request-token annotation. Only an object carrying
+  // it is this request's, so a create whose reply was lost is still recognised
+  // and another object of the same name is never adopted.
+  string request_token = 2 [(spec.assert_required) = true, (spec.assert_max_size) = 36];
+  TenantNamespacePhase phase = 3;
+  // The TenantNamespace's metadata.uid, from REQUESTED on.
+  string request_uid = 4 [(spec.assert_max_size) = 64];
+  // The child's status.namespace and status.namespaceUID, from READY on.
+  string child_namespace = 5 [(spec.assert_max_size) = 63];
+  string child_namespace_uid = 6 [(spec.assert_max_size) = 64];
+  // Why the request FAILED.
+  string failure = 7 [(spec.assert_max_size) = 512];
+  // The fleet namespace the object lives in and the deployment its child is
+  // named for, as recorded with the intent. A requester configured otherwise
+  // leaves the request alone.
+  string fleet_namespace = 8 [(spec.assert_required) = true, (spec.assert_max_size) = 63];
+  string deployment = 9 [(spec.assert_required) = true, (spec.assert_max_size) = 16];
 }
 
 // ============================================================================

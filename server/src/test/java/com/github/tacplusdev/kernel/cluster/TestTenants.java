@@ -37,17 +37,41 @@ final class TestTenants {
 	 * a fixed selection of no services (tacplus-dev/tacplus#1273).
 	 */
 	static final String TYPE = "customer";
+
+	/**
+	 * The personal identity tenant of tests about something else: a downstream's
+	 * declared singleton, protected type carrying personal_identity (kernel#142),
+	 * named {@code people} as one might name it, and its one tenant.
+	 */
+	static final Tenanttypes.TenantType PEOPLE_TYPE = Tenanttypes.TenantType.newBuilder().setName("people")
+			.setSingleton(true).setProtected(true).setPersonalIdentity(true)
+			.setSelection(Tenanttypes.TenantServiceSelection.TENANT_SERVICE_SELECTION_FIXED).build();
+	static final String PEOPLE = "/tenants/people";
+	static final String PEOPLE_TID = "peop0001";
+
 	static final TenantTypes TYPES = TenantTypes.of(List.of(Tenanttypes.TenantType.newBuilder().setName(TYPE)
-			.setSelection(Tenanttypes.TenantServiceSelection.TENANT_SERVICE_SELECTION_FIXED).build()));
+			.setSelection(Tenanttypes.TenantServiceSelection.TENANT_SERVICE_SELECTION_FIXED).build(), PEOPLE_TYPE));
 
 	private TestTenants() {
+	}
+
+	/**
+	 * Seeds {@link #PEOPLE} as kernel's boot does: its bootstrap entry, then its
+	 * fixed IdP set from {@code credentials}.
+	 */
+	static void seedPeople(ConfigMap configMap, List<Kernel.PeopleIdpCredential> credentials) throws ProtoException {
+		if (configMap.getTenants(PEOPLE).getName().isEmpty()) {
+			TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(Kernel.BootstrapTenant.newBuilder()
+					.setName("people").setTid(PEOPLE_TID).setTenantType(PEOPLE_TYPE.getName()).build()));
+		}
+		PersonalIdentityTenant.seed(configMap, PEOPLE, credentials);
 	}
 
 	/** Live Acme and People rows for minting tests, including the permanent ID index. */
 	static ConfigMap acmeAndPeople() {
 		ConfigMap configMap = new ConfigMap(new InMemoryManager());
 		try {
-			PeopleTenant.seed(configMap, List.of());
+			seedPeople(configMap, List.of());
 			TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(
 					Kernel.BootstrapTenant.newBuilder().setName("acme").setTid("acme0001").build()));
 		} catch (ProtoException e) {

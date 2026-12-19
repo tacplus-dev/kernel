@@ -135,6 +135,7 @@ class WorkloadBrokerTest {
 				null,            // kubernetesTokenVerifier
 				null,            // kubernetesTokenAudience
 				null);           // webauthnRelyingParty (fail closed)
+		identityService.setPersonalNamespace(TestTenants.PEOPLE);
 
 		authorizer = new Authorizer(new LocalJwkSource(() -> verifyingKeys));
 		Mint.registerMethodAuth(authorizer);

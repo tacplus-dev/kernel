@@ -76,6 +76,7 @@ class MintServiceTokenGceTest {
                 null,            // kubernetesTokenVerifier
                 null,            // kubernetesTokenAudience
                 null);           // webauthnRelyingParty
+        svc.setPersonalNamespace(TestTenants.PEOPLE);
         svc.setGceIdentity(new GceIdentityTokenVerifier(
                 kid -> GceIdentityTokens.KID.equals(kid) ? google.getPublic() : null,
                 () -> Instant.now().getEpochSecond()), AUDIENCE);

@@ -100,6 +100,7 @@ class MemberPortAudienceTest {
 				null,            // kubernetesTokenVerifier
 				null,            // kubernetesTokenAudience
 				null);           // webauthnRelyingParty
+		svc.setPersonalNamespace(TestTenants.PEOPLE);
 	}
 
 	@AfterEach

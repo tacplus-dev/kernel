@@ -65,6 +65,8 @@ final class KernelIdentityGraph implements IdentityGraph {
 	private final BooleanSupplier signupsPaused;
 	private final LongSupplier clock;
 	private final Object lock = new Object();
+	@javax.annotation.Nullable
+	private volatile String personalNamespace;
 
 	/**
 	 * @param principalMap  kernel's principal registry
@@ -82,6 +84,11 @@ final class KernelIdentityGraph implements IdentityGraph {
 		this.persist = persist;
 		this.signupsPaused = signupsPaused;
 		this.clock = clock;
+	}
+
+	@Override
+	public void setPersonalNamespace(@javax.annotation.Nullable String namespace) {
+		personalNamespace = namespace;
 	}
 
 	/** The link index key: {@code <idp_id>|<provider_subject>}. */
@@ -133,17 +140,14 @@ final class KernelIdentityGraph implements IdentityGraph {
 			}
 			String xid = candidate;
 			long nowMs = clock.getAsLong();
-			Kernel.Person person = Kernel.Person.newBuilder()
+			Kernel.Person person = withPersonalMembership(Kernel.Person.newBuilder()
 					.setXid(xid)
 					.setCreatedAtMs(nowMs)
 					.setLastSignedInAtMs(nowMs)
 					.addLinks(Kernel.IdentityLink.newBuilder()
 							.setIdpId(idpId)
 							.setProviderSubject(providerSubject)
-							.setCreatedAtMs(nowMs))
-					.addMemberships(Kernel.PersonMembership.newBuilder()
-							.setTenantNamespace(PeopleTenant.NAMESPACE)
-							.setCreatedAtMs(nowMs))
+							.setCreatedAtMs(nowMs)), nowMs)
 					.build();
 			write(() -> {
 				principalMap.putPeople(xid, person);
@@ -153,6 +157,14 @@ final class KernelIdentityGraph implements IdentityGraph {
 			logger.info("Created person: xid={} idp_id={}", xid, idpId);
 			return new Resolved(person, true);
 		}
+	}
+
+	/** {@code person} with the personal identity tenant's membership, when there is that tenant. */
+	private Kernel.Person.Builder withPersonalMembership(Kernel.Person.Builder person, long nowMs) {
+		String personal = personalNamespace;
+		return personal == null ? person : person.addMemberships(Kernel.PersonMembership.newBuilder()
+				.setTenantNamespace(personal)
+				.setCreatedAtMs(nowMs));
 	}
 
 	@Override
@@ -425,7 +437,7 @@ final class KernelIdentityGraph implements IdentityGraph {
 	}
 
 	/**
-	 * A new person with no link and the {@code people} membership: the
+	 * A new person with no link and the personal identity tenant membership: the
 	 * company-born XID of a binding that linked no personal account. It never
 	 * gains a personal link; a personal account joins it only by a proven merge.
 	 */
@@ -447,13 +459,10 @@ final class KernelIdentityGraph implements IdentityGraph {
 		}
 		String xid = candidate;
 		long nowMs = clock.getAsLong();
-		Kernel.Person person = Kernel.Person.newBuilder()
+		Kernel.Person person = withPersonalMembership(Kernel.Person.newBuilder()
 				.setXid(xid)
 				.setCreatedAtMs(nowMs)
-				.setLastSignedInAtMs(nowMs)
-				.addMemberships(Kernel.PersonMembership.newBuilder()
-						.setTenantNamespace(PeopleTenant.NAMESPACE)
-						.setCreatedAtMs(nowMs))
+				.setLastSignedInAtMs(nowMs), nowMs)
 				.build();
 		write(() -> principalMap.putPeople(xid, person), "person");
 		logger.info("Created person with no personal link: xid={}", xid);

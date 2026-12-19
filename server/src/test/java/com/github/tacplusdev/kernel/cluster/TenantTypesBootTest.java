@@ -53,7 +53,7 @@ class TenantTypesBootTest {
 				.addTenants(TenantTypesTest.bootstrap("green", "")).build()));
 
 		run("zero", "boots");
-		assertEquals(List.of(PeopleTenant.NAMESPACE), held(base), "no tenant but the reserved people tenant");
+		assertEquals(List.of(), held(base), "no tenant at all: kernel names none (kernel#142)");
 
 		run("declare", "boots");
 		run("removed", "refused", "/tenants/red", "/tenants/blue");
@@ -61,8 +61,51 @@ class TenantTypesBootTest {
 		run("retyped", "refused", "immutable");
 		run("untyped", "refused", "/tenants/green");
 		run("declare", "boots");
-		assertEquals(List.of("/tenants/blue", PeopleTenant.NAMESPACE, "/tenants/red"), held(base),
+		assertEquals(List.of("/tenants/blue", "/tenants/red"), held(base),
 				"a refused start keeps nothing it seeded");
+	}
+
+	/**
+	 * The personal identity tenant is the declared role's, under the name the
+	 * deployment gave its type (kernel#142): kernel boots without it, refuses
+	 * to start with the role and no tenant, and seeds its fixed IdP set when the
+	 * deployment lists it.
+	 */
+	@Test
+	void thePersonalIdentityTenantIsTheDeclaredRoles() throws Exception {
+		Kernel.Config base = config(root);
+		var google = Kernel.PeopleIdpCredential.newBuilder()
+				.setProvider(Kernel.PeopleIdpProvider.PEOPLE_IDP_PROVIDER_GOOGLE)
+				.setClientId("client").setClientSecret("secret").build();
+		Kernel.Config roleOnly = base.toBuilder().addTenantTypes(TenantTypesTest.INDIVIDUALS)
+				.addPeopleIdpCredentials(google).build();
+		Files.write(root.resolve("role-only.bin"), Helpers.configToBinary(roleOnly));
+		Files.write(root.resolve("listed.bin"), Helpers.configToBinary(roleOnly.toBuilder()
+				.addTenants(TenantTypesTest.bootstrap("individuals", "individuals")).build()));
+
+		run("role-only", "refused", "/tenants/individuals");
+		assertEquals(List.of(), held(base), "a refused start keeps nothing it seeded");
+		run("listed", "boots");
+		assertEquals(List.of("/tenants/individuals"), held(base));
+		var state = DiskStores.loadKernelDiskState(Path.of(base.getDiskDir()), "/");
+		var oauth = state.getTenantConfigsList().stream()
+				.filter(c -> c.getTenantName().equals("/tenants/individuals")).findFirst().orElseThrow()
+				.getConfig().getOauth();
+		assertEquals(List.of("https://accounts.google.com"),
+				oauth.getProvidersList().stream().map(p -> p.getIssuerUrl()).toList());
+		// Kept, it is held: the bootstrap entry is no longer needed.
+		run("role-only", "boots");
+	}
+
+	@Test
+	void personalIdpCredentialsWithoutTheRoleAreRefusedBeforeStartup() throws Exception {
+		var invalid = config(root).toBuilder().addTenantTypes(TEAM)
+				.addPeopleIdpCredentials(Kernel.PeopleIdpCredential.newBuilder()
+						.setProvider(Kernel.PeopleIdpProvider.PEOPLE_IDP_PROVIDER_APPLE)
+						.setClientId("client").setClientSecret("secret"))
+				.build();
+		var failure = assertThrows(IllegalArgumentException.class, () -> new ClusterServer(invalid));
+		assertTrue(failure.getMessage().contains("personal_identity"), failure.getMessage());
 	}
 
 	private static List<String> held(Kernel.Config config) throws Exception {

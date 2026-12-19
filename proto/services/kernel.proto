@@ -270,19 +270,22 @@ message Config {
   // carries it; its removal is a later tacplus-side change. Kernel ignores it.
   host.Host ratis_listener = 37 [(spec.default_host) = {host: "0.0.0.0", port: 5002}];
 
-  // people_idp_credentials are the OAuth client credentials for the RESERVED
-  // `people` tenant's two fixed identity providers (Sign in with Apple, Google
-  // Sign-In). Kernel seeds them into /tenants/people's TenantConfig.oauth at
-  // every boot, exactly as root_cred_pairs are seeded into the root namespace.
+  // people_idp_credentials are the OAuth client credentials for the personal
+  // identity tenant's fixed identity providers (Sign in with Apple, Google
+  // Sign-In, Microsoft): the tenant of the type that carries
+  // TenantType.personal_identity (kernel#142). Kernel seeds them into that
+  // tenant's TenantConfig.oauth at every boot, exactly as root_cred_pairs are
+  // seeded into the root namespace. Kernel does not start with any set and no
+  // type carrying the role.
   //
   // Only the client credentials are configurable: each entry names a provider
   // from the closed PeopleIdpProvider enum and kernel supplies the issuer URL
-  // from its own fixed table. "The `people` tenant's IdP set is fixed" is
+  // from its own fixed table. "The personal identity tenant's IdP set is fixed" is
   // therefore a property of this type, not of an operator's discipline — there
   // is no field a deployment could point at a third issuer.
   repeated PeopleIdpCredential people_idp_credentials = 38 [(spec.assert_max_size) = 3];
 
-  // people_signups_paused refuses the CREATE half of the people tenant's
+  // people_signups_paused refuses the CREATE half of a person's
   // find-or-create on first IdP login: a (provider, subject) pair kernel has
   // no Person row for mints nothing, while everyone who already has a row
   // signs in as before. It is the data gate's sign-ups kill switch. This is
@@ -398,7 +401,7 @@ message BootstrapTenant {
   // name is the bare tenant name; the tenant is /tenants/<name>.
   string name = 1 [(spec.assert_required) = true, (spec.assert_min_size) = 1, (spec.assert_max_size) = 128];
   // Bootstrap requires a permanent tid of 8 lowercase letters or digits,
-  // not all digits. The reserved people seed may omit its fixed tid.
+  // not all digits.
   string tid = 2 [(spec.assert_max_size) = 8];
   // stratum_seed_members are this tenant's Stratum seed members, state the
   // operator derives (kernel#34): one
@@ -410,17 +413,14 @@ message BootstrapTenant {
   // Stratum reads it through ConfigState's tenant-pinned read. A plain list, not
   // the slice's message: a proto with (spec.service_state) cannot import
   // stratum's.
-  //
-  // An entry may name the reserved `people` tenant (its tid empty or 00000001)
-  // to carry that tenant's seeds only: kernel seeds the people tenant's record
-  // itself (PeopleTenant).
   repeated string stratum_seed_members = 3 [(spec.assert_max_size) = 64];
   // tenant_type is the declared type (Config.tenant_types) of the tenant, as
   // on CreateTenantRequest. Required for a tenant kernel does not hold yet:
   // kernel does not start with an untyped tenant. An entry for one it holds
   // may omit it, and then only pins the tid and carries the Stratum seeds; an
-  // entry naming another type than the record's is refused. The `people`
-  // entry names none.
+  // entry naming another type than the record's is refused. The personal
+  // identity tenant (TenantType.personal_identity) comes only from here, named
+  // after its type.
   string tenant_type = 4 [(spec.assert_max_size) = 63];
   // services is the tenant's selection when its type selects by subset, as on
   // CreateTenantRequest.
@@ -1826,26 +1826,28 @@ message WorkloadState {
 }
 
 // ============================================================================
-// People: the XID, its links, and the reserved `people` tenant
+// People: the XID, its links, and the personal identity tenant
 // ============================================================================
 //
 // A human is spiffe://<td>/users/<xid>. The XID is minted at first login,
-// random, immutable, never reused, and names no tenant, cluster or IdP. The
-// `people` tenant is the DEFAULT tenant every XID is a member of from first
-// login: RESERVED, always present, no admin, its IdP set fixed to the providers
-// below, created by kernel at boot rather than through TenantAdmin (which
-// refuses the name). The personal token IS the `people` tenant's access token
-// (sub = /users/<xid>, namespace = /tenants/people): every token is a tenant
-// token, so the authorizer's single-namespace model is unchanged.
+// random, immutable, never reused, and names no tenant, cluster or IdP. A
+// deployment may declare a personal identity tenant (TenantType.personal_identity,
+// kernel#142; the platform names none): the DEFAULT tenant every XID is a
+// member of from first login, no admin, its IdP set fixed to the providers
+// below, given by the deployment's bootstrap tenants rather than through
+// TenantAdmin (which refuses it). The personal token IS that tenant's access
+// token (sub = /users/<xid>, namespace = /tenants/<its name>): every token is
+// a tenant token, so the authorizer's single-namespace model is unchanged.
+// With no such tenant, a sign-in must be routed to a tenant.
 //
 // (Decision record: identity-session-credential-2026-10-25. It replaces the
-// provider-keyed /tenants/people/users/<provider>.<sub> row of
+// provider-keyed <personal identity tenant>/users/<provider>.<sub> row of
 // identity-people-tenant-devices-private-2026-09-21 §1, and the
 // /people/<principal_id> device root, retired by tacplus#131: a device is a
 // credential of the XID, Person.devices.)
 
-// PeopleIdpProvider is the CLOSED set of identity providers the `people` tenant
-// accepts. Closed is the point: "one provider identity = one person" only holds
+// PeopleIdpProvider is the CLOSED set of identity providers the personal
+// identity tenant accepts. Closed is the point: "one provider identity = one person" only holds
 // if the provider half of a person's identity comes from a fixed vocabulary, so
 // the enum — not config — is what fixes the IdP set.
 enum PeopleIdpProvider {
@@ -1861,11 +1863,10 @@ enum PeopleIdpProvider {
 }
 
 // PeopleIdpCredential is one provider's OAuth client credentials, the only part
-// of the `people` tenant's IdP configuration a deployment supplies. Kernel adds
-// the issuer URL from its fixed table and writes the pair into
-// /tenants/people's oauth.OAuthTenantConfig, so oauth reads the `people`
-// tenant's providers through the same per-tenant config slice every other
-// tenant uses.
+// of the personal identity tenant's IdP configuration a deployment supplies.
+// Kernel adds the issuer URL from its fixed table and writes the pair into
+// that tenant's oauth.OAuthTenantConfig, so oauth reads its providers through
+// the same per-tenant config slice every other tenant uses.
 message PeopleIdpCredential {
   PeopleIdpProvider provider = 1 [(spec.assert_enum_defined) = true];
   // client_id is the OAuth2 client identifier registered with the provider.
@@ -1881,7 +1882,7 @@ message PeopleIdpCredential {
 message IdentityLink {
   // idp_id names the IdP record, never its issuer URL (the URL is a mutable
   // attribute of the record). The fixed people providers carry fixed ids:
-  // `apple`, `google` (PeopleTenant.idpId).
+  // `apple`, `google`, `microsoft` (PersonalIdentityTenant.idpId).
   string idp_id = 1 [(spec.assert_required) = true, (spec.assert_max_size) = 128];
   // provider_subject is the IdP's own `sub` claim, verbatim. Never an email:
   // an email is reassignable, and comparing them is how one human's rows become
@@ -1902,8 +1903,9 @@ message IdentityLinkRow {
   string xid = 2 [(spec.assert_required) = true, (spec.assert_max_size) = 128];
 }
 
-// PersonMembership is one person's membership of one tenant. `people` is
-// written at first login and never removed; an org's is written the first time
+// PersonMembership is one person's membership of one tenant. The personal
+// identity tenant's, when the deployment declares one, is written at first
+// login and never removed; an org's is written the first time
 // the org's IdP routes this person into it. An access token for a tenant is
 // minted only while its membership exists and is not revoked — the read that
 // lets an org removing a member reach a running session at its next mint.
@@ -1916,7 +1918,7 @@ message PersonMembership {
 }
 
 // Person is one human, keyed by XID. Created at first login with its first link
-// and its `people` membership; found through the link index on every login
+// and its personal identity tenant membership (when there is that tenant); found through the link index on every login
 // after that, from any device or browser.
 message Person {
   // xid is minted by kernel: random, immutable, never reused. It is the leaf of
@@ -1936,7 +1938,8 @@ message Person {
   // links are the provider identities that resolve to this XID. The index
   // (PrincipalState.identity_links) is written with them and is the lookup.
   repeated IdentityLink links = 6 [(spec.assert_max_size) = 64];
-  // memberships are the tenants this person belongs to; `people` is always one.
+  // memberships are the tenants this person belongs to; the personal identity
+  // tenant, when the deployment declares one, is always one.
   repeated PersonMembership memberships = 7 [(spec.assert_max_size) = 64];
   // generation is bumped by sign-out-everywhere; a session credential carrying
   // an older generation mints nothing.
@@ -2381,8 +2384,9 @@ message TenantUserLinkSide {
   // ---- The device shape (identity decision doc §3, WebAuthn/passkey arm) ----
 
   // device_assertion is a WebAuthn assertion signed by the device's passkey.
-  // Setting it makes this a DEVICE side: the peer side must then be a `people`
-  // login, and the two are bound by the pair of checks the §3 design names —
+  // Setting it makes this a DEVICE side: the peer side must then be a login
+  // through a personal identity provider (and the deployment must declare a
+  // personal identity tenant), and the two are bound by the pair of checks the §3 design names —
   // the peer's id_token `nonce` is this key's RFC 7638 thumbprint, and this
   // assertion's challenge names that exact login. Neither half alone is
   // accepted and nothing can be replayed onto a different device.
@@ -2411,7 +2415,8 @@ message CreateTenantUserLinkRequest {
 }
 
 message CreateTenantUserLinkResponse {
-  // The person the device was enrolled onto, as "/tenants/people|<sub>", in
+  // The person the device was enrolled onto, as
+  // "<personal identity tenant namespace>|<sub>", in
   // both keys: a device is not an identity of its own. Returned so the caller
   // can see which person it enrolled onto — neither is echoed from the
   // request. created_at_ms is when the device was enrolled.
@@ -2452,8 +2457,9 @@ message PendingApproval {
   string approval_id = 1 [
     (spec.indexed) = true, (spec.assert_required) = true,
     (spec.assert_min_size) = 1, (spec.assert_max_size) = 128];
-  // person_user_key is WHO: "/tenants/people|<the person's SPIFFE sub>", the
-  // person's people-tenant key, sub = spiffe://<td>/users/<xid>. The approving
+  // person_user_key is WHO: "<personal identity tenant namespace>|<the
+  // person's SPIFFE sub>", the person's key in that tenant, sub =
+  // spiffe://<td>/users/<xid>. The approving
   // device must be a credential on that XID (Person.devices).
   string person_user_key = 2 [
     (spec.assert_required) = true, (spec.assert_max_size) = 1024];
@@ -2649,16 +2655,23 @@ message Tenant {
   // tid: exactly 8 characters of [0-9a-z], minted once (CreateTenant, or the
   // boot seed), immutable, and never reused — a deleted tenant's tid stays in
   // ConfigState.tenant_ids, tombstoned. Every all-digit tid is reserved for the
-  // platform: `people` is 00000001 in every deployment. A minted tid always
+  // platform, and no tenant holds one (kernel#142). A minted tid always
   // starts with a letter (then 7 of [0-9a-z]), so it can never fall in the
   // reserved range.
   string                    tid         = 6 [(spec.assert_max_size) = 8];
   // tenant_type is the declared type (Config.tenant_types) the tenant was
-  // created as; immutable. Empty only on the reserved `people` tenant.
+  // created as; immutable.
   string                    tenant_type = 7 [(spec.assert_max_size) = 63];
   // services are the services the tenant selected when its type selects by
   // subset; empty when its type is fixed, whose services are the type's own.
   repeated string           services    = 8 [(spec.assert_max_size) = 64];
+  // personal_identity marks the deployment's personal identity tenant
+  // (TenantType.personal_identity, kernel#142): kernel sets it when it first
+  // seeds the tenant as such and never clears it. Persons belong to that
+  // tenant, so kernel does not start while a marked tenant is not the declared
+  // one: the role cannot move to another type or be removed while kernel
+  // holds the tenant.
+  bool                      personal_identity = 9;
 }
 
 // TenantIdRow is one tid ever issued, keyed by tid in ConfigState.tenant_ids.

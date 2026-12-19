@@ -96,6 +96,7 @@ class LegacyDelegationMintTest {
                 null,            // kubernetesTokenVerifier
                 KERNEL_AUDIENCE,
                 null);           // webauthnRelyingParty (fail closed)
+        signIn.setPersonalNamespace(TestTenants.PEOPLE);
         // kernel#70: these sign-ins are about something else; every tenant has settings.
         signIn.setTenantSettings(TestTenants.ANY_SIGN_IN);
         return signIn;

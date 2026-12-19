@@ -112,6 +112,7 @@ class TraceHopTidTest {
                 new WorkloadMap(new InMemoryManager()),
                 new PrincipalMap(new InMemoryManager()),
                 null, null, null, null);
+        svc.setPersonalNamespace(TestTenants.PEOPLE);
         authorizer = new Authorizer(new LocalJwkSource(() -> verifyingKeys));
         Mint.registerMethodAuth(authorizer);
 

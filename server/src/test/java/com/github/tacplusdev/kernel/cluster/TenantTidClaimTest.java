@@ -132,7 +132,7 @@ class TenantTidClaimTest {
 				.build());
 
 		configMap = new ConfigMap(new InMemoryManager());
-		PeopleTenant.seed(configMap, List.of());
+		TestTenants.seedPeople(configMap, List.of());
 		svc = new IdentityServiceImpl(
 				3600, 900, 86_400, 86_400, 86_400,
 				keyRotator,
@@ -156,6 +156,7 @@ class TenantTidClaimTest {
 						ACME_K8S_NS, SERVICE_NAME, List.of(KERNEL_AUDIENCE))),
 				KERNEL_AUDIENCE,
 				null);           // webauthnRelyingParty (fail closed)
+		svc.setPersonalNamespace(TestTenants.PEOPLE);
 		// kernel#70: these sign-ins are about something else; every tenant has settings.
 		svc.setTenantSettings(TestTenants.ANY_SIGN_IN);
 		admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { },
@@ -184,11 +185,11 @@ class TenantTidClaimTest {
 		Tokenrequest.TokenMintResponse login = personLogin();
 		TokenWrapper credential = refreshToken(login);
 
-		assertEquals(PeopleTenant.NAMESPACE, credential.getNamespace());
-		assertEquals(TenantIds.PEOPLE, credential.getTid());
+		assertEquals(TestTenants.PEOPLE, credential.getNamespace());
+		assertEquals(TestTenants.PEOPLE_TID, credential.getTid());
 		assertTid(acmeTid, accessToken(login), ACME_NS);
 		assertTid(acmeTid, accessToken(exchange(credential, ACME_NS)), ACME_NS);
-		assertTid(TenantIds.PEOPLE, accessToken(exchange(credential, "")), PeopleTenant.NAMESPACE);
+		assertTid(TestTenants.PEOPLE_TID, accessToken(exchange(credential, "")), TestTenants.PEOPLE);
 	}
 
 	/** A tenant IdP login's refresh and access tokens, and every refresh after it. */
@@ -339,7 +340,7 @@ class TenantTidClaimTest {
 
 		// The credential holds the login's claims in its proof, which every
 		// exchange replays.
-		assertTid(TenantIds.PEOPLE, credential, PeopleTenant.NAMESPACE);
+		assertTid(TestTenants.PEOPLE_TID, credential, TestTenants.PEOPLE);
 		assertEquals(ENTRA_DIRECTORY, SessionCredential.proofsOf(credential).get(0).claims()
 				.getFieldsOrThrow(IdentityServiceImpl.ORIGIN_TID).getStringValue());
 		for (TokenWrapper token : List.of(accessToken(login), accessToken(exchange(credential, ACME_NS)))) {

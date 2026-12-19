@@ -217,6 +217,7 @@ class OfflinePeopleConversionTest {
             map.putEntries(id,entry.build());
         }
         var graph = new PeopleIdentityGraph(map,clock, noErasure(() -> fail("unexpected save")));
+        graph.setPersonalNamespace(TestTenants.PEOPLE);
         assertEquals(ProtoException.FAILED_PRECONDITION, assertThrows(ProtoException.class,
                 () -> graph.xidForLink("apple", "synthetic")).getCode());
     }
@@ -225,6 +226,7 @@ class OfflinePeopleConversionTest {
         var people = new PeopleMap(new InMemoryManager());
         var graph = new PeopleIdentityGraph(people, new FlockClock("caller", () -> 1000L),
                 noErasure(() -> fail("the winning person must not be written twice")));
+        graph.setPersonalNamespace(TestTenants.PEOPLE);
         var winner = bornOn("winner");
         graph.setSignupsPaused(() -> false);
         graph.setFirstLoginFence(new FirstLoginFence() {
@@ -255,7 +257,7 @@ class OfflinePeopleConversionTest {
             var writer = new IdentitySnapshot(disk.toString(), null, null, null, null,
                     null, null, null, List::of, people::proto);
             writer.load();
-            var graph = writer.peopleGraph(people, new FlockClock("original", System::currentTimeMillis));
+            var graph = writer.peopleGraph(people, new FlockClock("original", System::currentTimeMillis), TestTenants.PEOPLE);
             graph.setSignupsPaused(() -> false);
             graph.setFirstLoginFence(grantsAfter(49));
             xid = graph.resolveOrCreate("google", "original").person().getXid();
@@ -273,7 +275,7 @@ class OfflinePeopleConversionTest {
             var row = persisted.getPeopleState().getEntries(0);
             assertEquals(xid, row.getXid());
             people.putEntries(xid, row);
-            var graph = writer.peopleGraph(people, new FlockClock("recovered", System::currentTimeMillis));
+            var graph = writer.peopleGraph(people, new FlockClock("recovered", System::currentTimeMillis), TestTenants.PEOPLE);
             graph.setSignupsPaused(() -> false);
             assertEquals(xid, graph.resolveOrCreate("google", "original").person().getXid());
             var before = capture(disk);
@@ -296,6 +298,7 @@ class OfflinePeopleConversionTest {
         var people = new PeopleMap(new InMemoryManager());
         var graph = new PeopleIdentityGraph(people, new FlockClock("owner", System::currentTimeMillis),
                 noErasure(() -> {}));
+        graph.setPersonalNamespace(TestTenants.PEOPLE);
         graph.setSignupsPaused(() -> false);
         var denied = assertThrows(IdentityServiceImpl.StatusException.class,
                 () -> graph.resolveOrCreate("google", "unseen"));
@@ -327,6 +330,7 @@ class OfflinePeopleConversionTest {
     private static PersonEntry bornOn(String node) throws Exception {
         var map = new PeopleMap(new InMemoryManager());
         var graph = new PeopleIdentityGraph(map, new FlockClock(node, () -> 1000L), noErasure(() -> {}));
+        graph.setPersonalNamespace(TestTenants.PEOPLE);
         graph.setFirstLoginFence(grantsAfter(0));
         graph.setSignupsPaused(() -> false);
         var login = graph.resolveOrCreate("google", "fixture");
@@ -383,6 +387,7 @@ class OfflinePeopleConversionTest {
             @Override public void save() { fail("ordinary write"); }
             @Override public void saveAfterErasure() { calls.incrementAndGet(); }
         });
+        graph.setPersonalNamespace(TestTenants.PEOPLE);
         assertEquals(0, graph.removeTenantMemberships(retired));
         assertFalse(new String(table.proto().toByteArray(), StandardCharsets.ISO_8859_1).contains(retired));
         assertTrue(new String(table.proto().toByteArray(), StandardCharsets.ISO_8859_1)
@@ -478,7 +483,7 @@ class OfflinePeopleConversionTest {
             var disk = new IdentitySnapshot(root.toString(), null, null, null, null, null, null, null,
                     List::of, table::proto);
             disk.loadWithCompanies(table, registry);
-            var graph = disk.peopleGraph(table, new FlockClock("fixture", System::currentTimeMillis));
+            var graph = disk.peopleGraph(table, new FlockClock("fixture", System::currentTimeMillis), TestTenants.PEOPLE);
             var people = table.proto();
             var companies = registry.proto();
             var files = capture(root);
@@ -502,6 +507,7 @@ class OfflinePeopleConversionTest {
             @Override public void save() {}
             @Override public void saveAfterErasure() { throw new IllegalStateException("simulated failure"); }
         });
+        graph.setPersonalNamespace(TestTenants.PEOPLE);
         graph.setFirstLoginFence(grantsAfter(0));
         graph.setSignupsPaused(() -> false);
         for (var name : List.of("one", "two")) {
@@ -528,7 +534,7 @@ class OfflinePeopleConversionTest {
             var writer = new IdentitySnapshot(disk.toString(), null, null, null, null,
                     null, null, null, List::of, table::proto);
             writer.load();
-            var graph = writer.peopleGraph(table, clock);
+            var graph = writer.peopleGraph(table, clock, TestTenants.PEOPLE);
             graph.setFirstLoginFence(grantsAfter(0));
             graph.setSignupsPaused(() -> false);
             live = graph.resolveOrCreate("google", "active-person").person().getXid();
@@ -563,7 +569,7 @@ class OfflinePeopleConversionTest {
                 assertEquals(old.getLinksList(), clean.getLinksList());
                 assertEquals(2, clean.getMembershipsCount());
                 assertTrue(clean.getMembershipsList().stream().anyMatch(m -> kept.equals(m.getTenantNamespace())));
-                assertTrue(clean.getMembershipsList().stream().anyMatch(m -> PeopleTenant.NAMESPACE.equals(m.getTenantNamespace())));
+                assertTrue(clean.getMembershipsList().stream().anyMatch(m -> TestTenants.PEOPLE.equals(m.getTenantNamespace())));
                 for (var row : List.of(clean, FlockHelpers.flockMergePersonEntry(old, clean),
                         FlockHelpers.flockMergePersonEntry(clean, old))) {
                     assertFalse(new String(row.toByteArray(), StandardCharsets.ISO_8859_1).contains(retired));
@@ -611,7 +617,7 @@ class OfflinePeopleConversionTest {
                         assertTrue(row.getMembershipsList().stream().anyMatch(m -> kept.equals(m.getTenantNamespace())));
                         restored.putEntries(row.getXid(), row);
                     }
-                    var graph = writer.peopleGraph(restored, new FlockClock("restored", System::currentTimeMillis));
+                    var graph = writer.peopleGraph(restored, new FlockClock("restored", System::currentTimeMillis), TestTenants.PEOPLE);
                     assertEquals(2, state.getEntriesCount());
                     assertEquals(args[0], graph.xidForLink("google", "active-person"));
                     assertTrue(restored.getEntries(args[1]).hasDeleted());
@@ -633,7 +639,7 @@ class OfflinePeopleConversionTest {
             var writer = new IdentitySnapshot(disk.toString(), null, null, null, null,
                     null, null, null, List::of, people::proto);
             writer.load();
-            var graph = writer.peopleGraph(people, new FlockClock("owner", now::get));
+            var graph = writer.peopleGraph(people, new FlockClock("owner", now::get), TestTenants.PEOPLE);
             graph.setFirstLoginFence(grantsAfter(0));
             graph.setSignupsPaused(() -> false);
             var ageing = new XidAgeing(graph, XidAgeing.MIN_PERIOD_SECONDS, now::get);
@@ -673,7 +679,7 @@ class OfflinePeopleConversionTest {
             assertEquals(0, row.getDevicesCount());
             assertFalse(new String(row.toByteArray(), StandardCharsets.ISO_8859_1).contains("expired-subject"));
             restored.putEntries(xid, row);
-            var graph = writer.peopleGraph(restored, new FlockClock("restart", now::get));
+            var graph = writer.peopleGraph(restored, new FlockClock("restart", now::get), TestTenants.PEOPLE);
             graph.setFirstLoginFence(grantsAfter(1));
             graph.setSignupsPaused(() -> false);
             assertNotEquals(xid, graph.resolveOrCreate("google", "expired-subject").person().getXid());
@@ -703,6 +709,7 @@ class OfflinePeopleConversionTest {
         FlockHelpers.flockSetPersonEntryDisabledAtMs(disabled, 3L, clock.now());
         people.putEntries("disabled", disabled.build());
         var graph = new PeopleIdentityGraph(people, clock, noErasure(() -> {}));
+        graph.setPersonalNamespace(TestTenants.PEOPLE);
         assertTrue(graph.ageOut(9000L).isEmpty());
         assertEquals(10000L, people.getEntries("recent").getLastSignedInAtMs());
         assertEquals(10000L, people.getEntries("unknown").getLastSignedInAtMs());
@@ -719,18 +726,18 @@ class OfflinePeopleConversionTest {
                     null, null, null, List::of, people::proto);
             writer.load();
             var clock = new FlockClock("original", System::currentTimeMillis);
-            graph = writer.peopleGraph(people, clock);
-            assertThrows(DiskStoreException.class, () -> writer.peopleGraph(new PeopleMap(new InMemoryManager()), clock));
+            graph = writer.peopleGraph(people, clock, TestTenants.PEOPLE);
+            assertThrows(DiskStoreException.class, () -> writer.peopleGraph(new PeopleMap(new InMemoryManager()), clock, TestTenants.PEOPLE));
             assertThrows(DiskStoreException.class,
-                    () -> writer.peopleGraph(people, new FlockClock("other", System::currentTimeMillis)));
-            assertSame(graph, writer.peopleGraph(people, clock));
+                    () -> writer.peopleGraph(people, new FlockClock("other", System::currentTimeMillis), TestTenants.PEOPLE));
+            assertSame(graph, writer.peopleGraph(people, clock, TestTenants.PEOPLE));
             graph.setFirstLoginFence(grantsAfter(0));
             graph.setSignupsPaused(() -> false);
             assertTrue(graph.resolveOrCreate("google", "live").created());
             var other = new IdentitySnapshot(disk.toString(), null, null, null, null,
                     null, null, null, List::of, people::proto);
             assertThrows(DiskStoreException.class,
-                    () -> other.peopleGraph(people, new FlockClock("duplicate", System::currentTimeMillis)));
+                    () -> other.peopleGraph(people, new FlockClock("duplicate", System::currentTimeMillis), TestTenants.PEOPLE));
             var initial = people.proto();
             graph.setSignupsPaused(() -> {
                 try { claim.close(); } catch (java.io.IOException e) { throw new AssertionError(e); }
@@ -785,10 +792,10 @@ class OfflinePeopleConversionTest {
             PeopleIdentityGraph.validateTable(restored);
             for (var row : restored.getEntriesList()) assertEquals(row, owner.putIfAbsentEntries(row.getXid(), row));
             var clock = new FlockClock("owner", System::currentTimeMillis);
-            var graph = writer.peopleGraph(owner, clock);
+            var graph = writer.peopleGraph(owner, clock, TestTenants.PEOPLE);
             graph.setFirstLoginFence(grantsAfter(0));
             graph.setSignupsPaused(() -> expected != null);
-            var second = writer.peopleGraph(owner, clock);
+            var second = writer.peopleGraph(owner, clock, TestTenants.PEOPLE);
             assertSame(graph, second);
             String xid;
             var barrier = new java.util.concurrent.CyclicBarrier(2);
@@ -838,6 +845,7 @@ class OfflinePeopleConversionTest {
         var saves = new java.util.concurrent.atomic.AtomicInteger();
         var graph = new PeopleIdentityGraph(map, new FlockClock("fixture", () -> 123456789L),
                 noErasure(saves::incrementAndGet));
+        graph.setPersonalNamespace(TestTenants.PEOPLE);
         graph.setFirstLoginFence(grantsAfter(0));
         graph.setSignupsPaused(() -> false);
         var ready = new java.util.concurrent.CyclicBarrier(2);
@@ -859,6 +867,7 @@ class OfflinePeopleConversionTest {
         var map = new PeopleMap(new InMemoryManager());
         var graph = new PeopleIdentityGraph(map, new FlockClock("fixture", System::currentTimeMillis),
                 noErasure(() -> { throw new IllegalStateException("fixture"); }));
+        graph.setPersonalNamespace(TestTenants.PEOPLE);
         graph.setFirstLoginFence(grantsAfter(0));
         graph.setSignupsPaused(() -> false);
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -873,6 +882,7 @@ class OfflinePeopleConversionTest {
         var clock = new FlockClock("fixture", () -> 100L);
         map.putEntries("first", FlockHelpers.flockNewPersonEntry("first", clock.now()));
         var graph = new PeopleIdentityGraph(map, clock, noErasure(() -> { throw new IllegalStateException("fixture"); }));
+        graph.setPersonalNamespace(TestTenants.PEOPLE);
         assertEquals(io.grpc.Status.Code.UNAVAILABLE, assertThrows(IdentityServiceImpl.StatusException.class,
                 () -> graph.bumpGeneration("first")).toGrpcStatus().getCode());
         assertEquals(io.grpc.Status.Code.UNAVAILABLE, assertThrows(IdentityServiceImpl.StatusException.class,
@@ -959,6 +969,7 @@ class OfflinePeopleConversionTest {
                     throw new IllegalStateException("interrupted before archive rotation");
                 }
             });
+            interrupted.setPersonalNamespace(TestTenants.PEOPLE);
             assertEquals(io.grpc.Status.Code.UNAVAILABLE, assertThrows(IdentityServiceImpl.StatusException.class,
                     () -> interrupted.deleteAccount("fixture")).toGrpcStatus().getCode());
             assertEquals(ProtoException.UNAVAILABLE, assertThrows(ProtoException.class,
@@ -1053,6 +1064,7 @@ class OfflinePeopleConversionTest {
             for (int i=0; i<=Snapshot.Opts.defaults().archiveCount; i++) disk.save();
             assertEquals(2,disk.load().getCompanyMappingsCount());
             var graph = new KernelIdentityGraph(principals,disk,() -> true);
+            graph.setPersonalNamespace(TestTenants.PEOPLE);
             // The people are already in the separate conversion result. This
             // exercises just the principal-owned records, never a serving graph.
             assertEquals(0,graph.removeTenantMemberships("/tenants/alpha"));
@@ -1089,7 +1101,7 @@ class OfflinePeopleConversionTest {
                 }
             };
             assertEquals(full,disk.loadWithCompanies(people,principals));
-            var graph = disk.peopleGraph(people,new FlockClock("fixture",System::currentTimeMillis));
+            var graph = disk.peopleGraph(people,new FlockClock("fixture",System::currentTimeMillis), TestTenants.PEOPLE);
             assertEquals("pair-alpha",graph.companyMapping("/tenants/alpha","same").getPairwiseId());
             assertEquals("pair-beta",graph.companyMapping("/tenants/beta","same").getPairwiseId());
             assertEquals("winner",graph.pairwiseId("pair-alpha").getXid());
@@ -1152,8 +1164,8 @@ class OfflinePeopleConversionTest {
             assertTrue(claim.isOpen());
             var disk = new IdentitySnapshot(root.toString(),null,null,null,null,null,null,null,List::of,table::proto);
             disk.loadWithCompanies(table,registry);
-            assertThrows(DiskStoreException.class,() -> disk.peopleGraph(new PeopleMap(new InMemoryManager()),clock));
-            graph = disk.peopleGraph(table,clock);
+            assertThrows(DiskStoreException.class,() -> disk.peopleGraph(new PeopleMap(new InMemoryManager()),clock, TestTenants.PEOPLE));
+            graph = disk.peopleGraph(table,clock, TestTenants.PEOPLE);
             assertEquals("winner",graph.pairwiseId("pair-alpha").getXid());
         }
         assertThrows(PeopleIdentityGraph.ReadFailure.class,() -> graph.companyMapping("/tenants/alpha","same"));
@@ -1181,7 +1193,7 @@ class OfflinePeopleConversionTest {
             assertEquals(0,registry.proto().getPairwiseIdsCount());
             assertAll(
                     () -> assertThrows(DiskStoreException.class,() -> disk.peopleGraph(table,
-                            new FlockClock("fixture",System::currentTimeMillis))),
+                            new FlockClock("fixture",System::currentTimeMillis), TestTenants.PEOPLE)),
                     () -> assertThrows(DiskStoreException.class,disk::save),
                     () -> assertThrows(DiskStoreException.class,disk::saveAfterErasure),
                     () -> assertThrows(DiskStoreException.class,disk::load),
@@ -1201,7 +1213,7 @@ class OfflinePeopleConversionTest {
                 var registry = new PrincipalMap(new InMemoryManager());
                 var disk = new IdentitySnapshot(dir.toString(),null,null,null,null,null,null,null,List::of,people::proto);
                 disk.loadWithCompanies(people,registry);
-                var graph = disk.peopleGraph(people,new FlockClock("fixture",System::currentTimeMillis));
+                var graph = disk.peopleGraph(people,new FlockClock("fixture",System::currentTimeMillis), TestTenants.PEOPLE);
                 if (expiry) assertEquals(List.of("winner"),graph.ageOut(Long.MAX_VALUE));
                 else graph.deleteAccount("winner");
                 disk.save();
@@ -1238,7 +1250,7 @@ class OfflinePeopleConversionTest {
             var restored = writer.load();
             assertEquals(converted, restored);
             people.putEntries(disabled.getXid(), restored.getPeopleState().getEntries(0));
-            var graph = writer.peopleGraph(people, new FlockClock("restored", System::currentTimeMillis));
+            var graph = writer.peopleGraph(people, new FlockClock("restored", System::currentTimeMillis), TestTenants.PEOPLE);
             graph.setSignupsPaused(() -> false);
             graph.setFirstLoginFence(grantsAfter(0));
             assertEquals(disabled, graph.person(disabled.getXid()));
@@ -1289,7 +1301,7 @@ class OfflinePeopleConversionTest {
             var writer = new IdentitySnapshot(output.toString(), null, null, null, null,
                     null, null, null, List::of, people::proto);
             assertEquals(saved, writer.loadWithCompanies(people, companies));
-            var graph = writer.peopleGraph(people, new FlockClock("restored", System::currentTimeMillis));
+            var graph = writer.peopleGraph(people, new FlockClock("restored", System::currentTimeMillis), TestTenants.PEOPLE);
             assertEquals(original.getXid(), graph.pairwiseId(base.getPairwiseIds(0).getPairwiseId()).getXid());
             var redirect = graph.person(original.getXid());
             assertEquals(target.getXid(), redirect.getMergedIntoXid());
@@ -1357,6 +1369,7 @@ class OfflinePeopleConversionTest {
         var principals = new PrincipalMap(new InMemoryManager());
         ClusterServer.restorePeople(GOOD, principals);
         var legacy = new KernelIdentityGraph(principals, () -> {}, () -> false, () -> 12345L);
+        legacy.setPersonalNamespace(TestTenants.PEOPLE);
         if (expire) assertEquals(List.of(LIVE.getXid()), legacy.ageOut(100));
         else legacy.deleteAccount(LIVE.getXid());
         var row = legacy.person(LIVE.getXid());
@@ -1401,7 +1414,7 @@ class OfflinePeopleConversionTest {
                 var writer = new IdentitySnapshot(disk.toString(), null, null, null, null,
                         null, null, null, List::of, people::proto);
                 writer.loadWithCompanies(people, new PrincipalMap(new InMemoryManager()));
-                var graph = writer.peopleGraph(people, clock);
+                var graph = writer.peopleGraph(people, clock, TestTenants.PEOPLE);
                 var ageing = new XidAgeing(graph, 0, now::get);
                 assertEquals("", graph.xidForLink("apple", "late-subject"));
                 assertEquals("", graph.deviceOwner(key.credentialId).getXid());
@@ -1415,7 +1428,7 @@ class OfflinePeopleConversionTest {
                 var writer = new IdentitySnapshot(disk.toString(), null, null, null, null,
                         null, null, null, List::of, people::proto);
                 writer.loadWithCompanies(people, new PrincipalMap(new InMemoryManager()));
-                var graph = writer.peopleGraph(people, new FlockClock("restored", now::get));
+                var graph = writer.peopleGraph(people, new FlockClock("restored", now::get), TestTenants.PEOPLE);
                 var ageing = new XidAgeing(graph, 0, now::get);
                 assertTrue(ageing.sweep().isEmpty());
                 var clean = people.getEntries("winner");

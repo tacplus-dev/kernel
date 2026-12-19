@@ -15,7 +15,7 @@ import java.util.function.Predicate;
  *
  * <p>This is the contract of the people service (decision records
  * {@code identity-session-credential-2026-10-25} and
- * {@code stratum-per-tenant-2026-10-25}): a service in the {@code people}
+ * {@code stratum-per-tenant-2026-10-25}): a service in the personal identity
  * tenant owns the graph on that tenant's Stratum, and kernel calls it. Until
  * that service exists, {@link KernelIdentityGraph} implements this contract on
  * kernel's own state, so moving the graph is swapping the implementation, not
@@ -33,14 +33,22 @@ import java.util.function.Predicate;
  */
 interface IdentityGraph {
 
+	/**
+	 * Wires the personal identity tenant ({@link TenantTypes#personalNamespace}),
+	 * which every person created from now on is a member of; null, the default,
+	 * is none (kernel#142).
+	 */
+	void setPersonalNamespace(@javax.annotation.Nullable String namespace);
+
 	/** A login's person, and whether this call created it (the XID began here). */
 	record Resolved(Kernel.Person person, boolean created) {
 	}
 
 	/**
 	 * The person a verified login resolves to, created on first sight with this
-	 * link and the {@code people} membership. Refuses a disabled or deleted
-	 * person, and a new person while sign-ups are paused.
+	 * link and, when the deployment has one, the personal identity tenant's
+	 * membership. Refuses a disabled or deleted person, and a new person while
+	 * sign-ups are paused.
 	 */
 	Resolved resolveOrCreate(String idpId, String providerSubject) throws IdentityServiceImpl.StatusException;
 

@@ -47,9 +47,16 @@ final class PeopleIdentityGraph implements IdentityGraph {
 		firstLoginFence = java.util.Objects.requireNonNull(fence);
 	}
 	private volatile java.util.function.BooleanSupplier signupsPaused = () -> true;
+	@javax.annotation.Nullable
+	private volatile String personalNamespace;
 
 	void setSignupsPaused(java.util.function.BooleanSupplier paused) {
 		signupsPaused = java.util.Objects.requireNonNull(paused);
+	}
+
+	@Override
+	public void setPersonalNamespace(@javax.annotation.Nullable String namespace) {
+		personalNamespace = namespace;
 	}
 
 	// Read methods on IdentityGraph do not declare StatusException. A
@@ -84,8 +91,9 @@ final class PeopleIdentityGraph implements IdentityGraph {
 		return true;
 	}
 
-	boolean boundTo(PeopleMap people, FlockClock clock) {
-		return this.people == people && this.clock == clock;
+	boolean boundTo(PeopleMap people, FlockClock clock, @javax.annotation.Nullable String personalNamespace) {
+		return this.people == people && this.clock == clock
+				&& java.util.Objects.equals(this.personalNamespace, personalNamespace);
 	}
 
 	// Keep the principal-owned company tables unchanged. A stopped conversion
@@ -204,7 +212,7 @@ final class PeopleIdentityGraph implements IdentityGraph {
 		}
 	}
 
-	private static Kernel.Person project(Kernel.PersonEntry entry) {
+	private Kernel.Person project(Kernel.PersonEntry entry) {
 		var target = FlockHelpers.flockRedirectPersonEntry(entry);
 		if (target.isPresent()) {
 			return Kernel.Person.newBuilder().setXid(entry.getXid()).setMergedIntoXid(target.get())
@@ -224,7 +232,7 @@ final class PeopleIdentityGraph implements IdentityGraph {
 		for (var m : entry.getMembershipsList()) {
 			// The generated set sorts by identity. The legacy projection
 			// exposes the personal membership first, even after org sign-in.
-			int at = PeopleTenant.NAMESPACE.equals(m.getTenantNamespace()) ? 0 : person.getMembershipsCount();
+			int at = m.getTenantNamespace().equals(personalNamespace) ? 0 : person.getMembershipsCount();
 			person.addMemberships(at, Kernel.PersonMembership.newBuilder().setTenantNamespace(m.getTenantNamespace())
 					.setCreatedAtMs(m.getCreatedAtMs()).setRevokedAtMs(m.getRevokedAtMs()));
 		}
@@ -357,8 +365,11 @@ final class PeopleIdentityGraph implements IdentityGraph {
 			FlockHelpers.flockAddPersonEntryLinks(entry, Kernel.XidLink.newBuilder()
 					.setIdpId(idp).setProviderSubject(subject).setCreatedAtMs(now).build(), stamp);
 		}
-		FlockHelpers.flockAddPersonEntryMemberships(entry, Kernel.XidMembership.newBuilder()
-				.setTenantNamespace(PeopleTenant.NAMESPACE).setCreatedAtMs(now).build(), clock.now());
+		String personal = personalNamespace;
+		if (personal != null) {
+			FlockHelpers.flockAddPersonEntryMemberships(entry, Kernel.XidMembership.newBuilder()
+					.setTenantNamespace(personal).setCreatedAtMs(now).build(), clock.now());
+		}
 		return entry;
 	}
 

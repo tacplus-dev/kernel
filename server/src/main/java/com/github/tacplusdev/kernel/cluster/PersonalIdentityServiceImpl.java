@@ -56,12 +56,18 @@ public class PersonalIdentityServiceImpl implements PersonalIdentity.PersonalIde
 	private static final int MAX_LIVE_APPROVALS_PER_PERSON = 16;
 
 	private final PrincipalMap principalMap;
+	/** The personal identity tenant (kernel#142), or null when the deployment declares none. */
+	@javax.annotation.Nullable
+	private final String personalNamespace;
 
 	/**
-	 * @param principalMap kernel PrincipalState accessor (pending_approvals)
+	 * @param principalMap      kernel PrincipalState accessor (pending_approvals)
+	 * @param personalNamespace the personal identity tenant, null for none: then
+	 *                          nobody has a device to approve with
 	 */
-	public PersonalIdentityServiceImpl(PrincipalMap principalMap) {
+	public PersonalIdentityServiceImpl(PrincipalMap principalMap, @javax.annotation.Nullable String personalNamespace) {
 		this.principalMap = principalMap;
+		this.personalNamespace = personalNamespace;
 		logger.info("PersonalIdentityServiceImpl initialised");
 	}
 
@@ -97,7 +103,7 @@ public class PersonalIdentityServiceImpl implements PersonalIdentity.PersonalIde
 		}
 		// The minted pair as it stands in the token, not a re-derivation of it —
 		// the same reason revokeTenantUserLink reads the claims directly.
-		String personKey = IdentityServiceImpl.personUserKey(caller.getSubject());
+		String personKey = IdentityServiceImpl.personUserKey(personalNamespace, caller.getSubject());
 		if (personKey == null) {
 			// A caller who is not an XID has no devices to approve with.
 			throw ProtoException.newErrPermissionDenied(null, "the caller is not a person");

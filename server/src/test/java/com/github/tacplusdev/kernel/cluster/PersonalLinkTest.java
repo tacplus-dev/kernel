@@ -94,7 +94,7 @@ class PersonalLinkTest {
 				.build();
 		principalMap = new PrincipalMap(new InMemoryManager());
 		ConfigMap configMap = new ConfigMap(new InMemoryManager());
-		PeopleTenant.seed(configMap, List.of());
+		TestTenants.seedPeople(configMap, List.of());
 		TenantAdminServiceImpl admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { });
 		TestTenants.create(admin, configMap, ACME);
 		svc = new IdentityServiceImpl(
@@ -119,6 +119,7 @@ class PersonalLinkTest {
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
 				null, graph);    // webauthnRelyingParty, identityGraph
+		svc.setPersonalNamespace(TestTenants.PEOPLE);
 		// kernel#70: a sign-in into a tenant needs the settings its Stratum pushed.
 		svc.setTenantSettings(TestTenants.ANY_SIGN_IN);
 	}
@@ -178,7 +179,7 @@ class PersonalLinkTest {
 		assertNotEquals(survivor, googleXid(secondSub));
 
 		Caller caller = new Caller("{\"sub\":\"" + anchor.getSubject() + "\",\"namespace\":\""
-				+ PeopleTenant.NAMESPACE + "\"}", "test-req");
+				+ TestTenants.PEOPLE + "\"}", "test-req");
 		Kernel.MergePeopleResponse merged = svc.mergePeople(caller, Kernel.MergePeopleRequest.newBuilder()
 				.setCredentialA(anchor.getBase64()).setCredentialB(second.getBase64()).build());
 
@@ -288,7 +289,7 @@ class PersonalLinkTest {
 				.setSubject(SpiffeIds.userSubject(TRUST_DOMAIN, xid)).setAudience("kernel")
 				.setIssuedAt(created / 1000).setExpiration(created / 1000 + 600)
 				.setJTI(UUID.randomUUID().toString());
-		empty.setNamespace(PeopleTenant.NAMESPACE);
+		empty.setNamespace(TestTenants.PEOPLE);
 		empty.setCustomField(SessionCredential.CLAIM_GENERATION, "0");
 		empty.setCustomField(SessionCredential.CLAIM_PROOFS, "[]");
 		empty.sign(keyRotator.getActiveSigningKey(KeyRotator.SigAlg.ED25519));
@@ -351,7 +352,7 @@ class PersonalLinkTest {
 		var writer = new IdentitySnapshot(disk.toString(), null, null, null, null,
 				null, null, null, List::of, people::proto);
 		for (var entry : writer.load().getPeopleState().getEntriesList()) people.putEntries(entry.getXid(), entry);
-		var graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis));
+		var graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis), TestTenants.PEOPLE);
 		startService(graph);
 		svc.setPeopleSignupsPaused(() -> false);
 		return graph;
@@ -363,6 +364,7 @@ class PersonalLinkTest {
 		var clock = new FlockClock("fixture", System::currentTimeMillis);
 		var writes = new java.util.concurrent.atomic.AtomicInteger();
 		var graph = new PeopleIdentityGraph(people, clock, OfflinePeopleConversionTest.noErasure(writes::incrementAndGet));
+		graph.setPersonalNamespace(TestTenants.PEOPLE);
 		var entry = FlockHelpers.flockNewPersonEntry("existing", clock.now()).toBuilder();
 		people.putEntries("existing", entry.build());
 		IdentityGraph.LinkCheck unspent = p -> { throw new AssertionError("refusal spent step"); };
@@ -389,6 +391,7 @@ class PersonalLinkTest {
 		var people = new PeopleMap(new InMemoryManager());
 		var graph = new PeopleIdentityGraph(people, new FlockClock("fixture", System::currentTimeMillis),
 				OfflinePeopleConversionTest.noErasure(() -> {}));
+		graph.setPersonalNamespace(TestTenants.PEOPLE);
 		graph.setFirstLoginFence(OfflinePeopleConversionTest.grantsAfter(0));
 		startService(graph);
 		svc.setPeopleSignupsPaused(() -> false);
@@ -440,7 +443,7 @@ class PersonalLinkTest {
 		assertEquals(2, proofs.size());
 		assertEquals(SessionCredential.proofsOf(anchor).get(0), proofs.get(0));
 		assertTrue(proofs.get(1).sameIdentity("google", SECOND_SUB));
-		assertEquals(List.of(PeopleTenant.NAMESPACE), proofs.get(1).tenants());
+		assertEquals(List.of(TestTenants.PEOPLE), proofs.get(1).tenants());
 		assertEquals((long) leg.getFieldsOrThrow("auth_time").getNumberValue(), proofs.get(1).authTime());
 		assertFalse(proofs.get(1).claims().containsFields(IdentityServiceImpl.CLAIM_SIGNIN_TRANSACTION));
 		assertEquals(0, principalMap.proto().getPersonalLinkStepsCount());
@@ -707,7 +710,7 @@ class PersonalLinkTest {
 	/** The authenticated person's subject as supplied by the user RPC wrapper. */
 	static Caller callerOf(TokenWrapper credential) {
 		return new Caller("{\"sub\":\"" + credential.getSubject() + "\",\"namespace\":\""
-				+ PeopleTenant.NAMESPACE + "\"}", "test-req");
+				+ TestTenants.PEOPLE + "\"}", "test-req");
 	}
 
 	/** A fresh link leg as oauth relays it. */

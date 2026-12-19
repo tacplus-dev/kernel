@@ -108,12 +108,12 @@ class PeopleTenantMintTest {
 				.build());
 		delegates.add(Kernel.Delegate.newBuilder()
 				.setName(BROKER_NAME)
-				.setTenantNamespace(PeopleTenant.NAMESPACE)
+				.setTenantNamespace(TestTenants.PEOPLE)
 				.addAuthBrokerKinds(Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP)
 				.build());
 		principalMap = new PrincipalMap(new InMemoryManager());
 		configMap = new ConfigMap(new InMemoryManager());
-		PeopleTenant.seed(configMap, List.of());
+		TestTenants.seedPeople(configMap, List.of());
 		var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { }, TestTenants.TYPES);
 		TestTenants.create(admin, configMap, ORG_NAMESPACE);
 		startService(null);
@@ -142,6 +142,7 @@ class PeopleTenantMintTest {
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
 				null, graph);    // webauthnRelyingParty (fail closed)
+		svc.setPersonalNamespace(TestTenants.PEOPLE);
 		// kernel#70: these sign-ins are about something else; every tenant has settings.
 		svc.setTenantSettings(TestTenants.ANY_SIGN_IN);
 	}
@@ -171,7 +172,7 @@ class PeopleTenantMintTest {
 		assertEquals("google", person.getLinks(0).getIdpId());
 		assertEquals(GOOGLE_SUB, person.getLinks(0).getProviderSubject());
 		assertEquals(1, person.getMembershipsCount());
-		assertEquals(PeopleTenant.NAMESPACE, person.getMemberships(0).getTenantNamespace());
+		assertEquals(TestTenants.PEOPLE, person.getMemberships(0).getTenantNamespace());
 		assertTrue(person.getCreatedAtMs() > 0, "the row records when the person was created");
 	}
 
@@ -300,10 +301,10 @@ class PeopleTenantMintTest {
 		// The long-lived token is the session credential; the first access token
 		// is the people tenant's.
 		assertTrue(SessionCredential.isCredential(refresh));
-		assertEquals(PeopleTenant.NAMESPACE, refresh.getNamespace());
+		assertEquals(TestTenants.PEOPLE, refresh.getNamespace());
 		TokenWrapper access = TokenWrapper.parse(resp.getAccessToken().getBase64());
 		assertEquals(refresh.getSubject(), access.getSubject());
-		assertEquals(PeopleTenant.NAMESPACE, access.getNamespace());
+		assertEquals(TestTenants.PEOPLE, access.getNamespace());
 
 		// And again: the repeat login finds the same person rather than a second one.
 		Tokenrequest.TokenMintResponse again = login(GOOGLE_ISSUER, GOOGLE_SUB, "");
@@ -321,7 +322,7 @@ class PeopleTenantMintTest {
 		TokenWrapper viaSystem = TokenWrapper.parse(
 				login(GOOGLE_ISSUER, GOOGLE_SUB, "").getRefreshToken().getBase64());
 		TokenWrapper viaPeople = TokenWrapper.parse(
-				login(GOOGLE_ISSUER, GOOGLE_SUB, PeopleTenant.NAMESPACE).getRefreshToken().getBase64());
+				login(GOOGLE_ISSUER, GOOGLE_SUB, TestTenants.PEOPLE).getRefreshToken().getBase64());
 
 		assertEquals(viaSystem.getSubject(), viaPeople.getSubject());
 		assertEquals(1, principalMap.proto().getPeopleCount());
@@ -345,7 +346,7 @@ class PeopleTenantMintTest {
 		assertEquals(ORG_NAMESPACE,
 				TokenWrapper.parse(resp.getAccessToken().getBase64()).getNamespace());
 		assertEquals(2, person.getMembershipsCount());
-		assertEquals(PeopleTenant.NAMESPACE, person.getMemberships(0).getTenantNamespace());
+		assertEquals(TestTenants.PEOPLE, person.getMemberships(0).getTenantNamespace());
 		assertEquals(ORG_NAMESPACE, person.getMemberships(1).getTenantNamespace());
 
 		login(GOOGLE_ISSUER, GOOGLE_SUB, "");
@@ -356,7 +357,7 @@ class PeopleTenantMintTest {
 		TokenWrapper personal = TokenWrapper.parse(
 				login(GOOGLE_ISSUER, GOOGLE_SUB, "").getAccessToken().getBase64());
 		assertEquals(refresh.getSubject(), personal.getSubject());
-		assertEquals(PeopleTenant.NAMESPACE, personal.getNamespace());
+		assertEquals(TestTenants.PEOPLE, personal.getNamespace());
 	}
 
 	/** An org that removed a member: a revoked membership mints no org token. */
@@ -433,20 +434,20 @@ class PeopleTenantMintTest {
 	 */
 	@Test
 	void seedCreatesTheTenantWithBothFixedProviders() throws Exception {
-		PeopleTenant.seed(configMap, List.of(
+		TestTenants.seedPeople(configMap, List.of(
 				credential(Kernel.PeopleIdpProvider.PEOPLE_IDP_PROVIDER_APPLE, "apple-client"),
 				credential(Kernel.PeopleIdpProvider.PEOPLE_IDP_PROVIDER_GOOGLE, "google-client")));
 
-		assertEquals(PeopleTenant.NAME, configMap.getTenants(PeopleTenant.NAMESPACE).getName());
+		assertEquals("people", configMap.getTenants(TestTenants.PEOPLE).getName());
 		assertEquals(Kernel.TenantStatus.TENANT_STATUS_ACTIVE,
-				configMap.getTenants(PeopleTenant.NAMESPACE).getStatus());
-		var oauth = configMap.getTenantConfigs(PeopleTenant.NAMESPACE).getConfig().getOauth();
+				configMap.getTenants(TestTenants.PEOPLE).getStatus());
+		var oauth = configMap.getTenantConfigs(TestTenants.PEOPLE).getConfig().getOauth();
 		assertEquals(2, oauth.getProvidersCount());
 		assertEquals(APPLE_ISSUER, oauth.getProviders(0).getIssuerUrl());
 		assertEquals("apple-client", oauth.getProviders(0).getClientId());
 		assertEquals(GOOGLE_ISSUER, oauth.getProviders(1).getIssuerUrl());
 		// No admin: nothing seeds a cred_pair, so no token is ever entitled here.
-		assertEquals(0, configMap.getTenantConfigs(PeopleTenant.NAMESPACE)
+		assertEquals(0, configMap.getTenantConfigs(TestTenants.PEOPLE)
 				.getConfig().getKernel().getCredPairsCount());
 	}
 
@@ -457,16 +458,16 @@ class PeopleTenantMintTest {
 	 */
 	@Test
 	void reSeedingKeepsTheTenantsCreatedAt() throws Exception {
-		PeopleTenant.seed(configMap, List.of(
+		TestTenants.seedPeople(configMap, List.of(
 				credential(Kernel.PeopleIdpProvider.PEOPLE_IDP_PROVIDER_APPLE, "apple-client")));
-		var created = configMap.getTenants(PeopleTenant.NAMESPACE).getCreatedAt();
+		var created = configMap.getTenants(TestTenants.PEOPLE).getCreatedAt();
 
-		PeopleTenant.seed(configMap, List.of(
+		TestTenants.seedPeople(configMap, List.of(
 				credential(Kernel.PeopleIdpProvider.PEOPLE_IDP_PROVIDER_APPLE, "rotated-client"),
 				credential(Kernel.PeopleIdpProvider.PEOPLE_IDP_PROVIDER_GOOGLE, "google-client")));
 
-		assertEquals(created, configMap.getTenants(PeopleTenant.NAMESPACE).getCreatedAt());
-		var oauth = configMap.getTenantConfigs(PeopleTenant.NAMESPACE).getConfig().getOauth();
+		assertEquals(created, configMap.getTenants(TestTenants.PEOPLE).getCreatedAt());
+		var oauth = configMap.getTenantConfigs(TestTenants.PEOPLE).getConfig().getOauth();
 		assertEquals(2, oauth.getProvidersCount());
 		assertEquals("rotated-client", oauth.getProviders(0).getClientId());
 	}
@@ -479,25 +480,104 @@ class PeopleTenantMintTest {
 	 */
 	@Test
 	void tenantAdminRefusesTheReservedNamespace() throws Exception {
-		PeopleTenant.seed(configMap, List.of(
+		TestTenants.seedPeople(configMap, List.of(
 				credential(Kernel.PeopleIdpProvider.PEOPLE_IDP_PROVIDER_APPLE, "apple-client")));
 		TenantAdminServiceImpl admin = new TenantAdminServiceImpl(
-				configMap, () -> TRUST_DOMAIN, () -> { });
+				configMap, () -> TRUST_DOMAIN, () -> { }, TestTenants.TYPES);
 
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
 				() -> admin.createTenant(CALLER, Kernel.CreateTenantRequest.newBuilder().setTenantType(TestTenants.TYPE)
-						.setTenantNamespace(PeopleTenant.NAMESPACE).build())).getCode());
+						.setTenantNamespace(TestTenants.PEOPLE).build())).getCode());
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
 				() -> admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder()
-						.setTenantNamespace(PeopleTenant.NAMESPACE).build())).getCode());
+						.setTenantNamespace(TestTenants.PEOPLE).build())).getCode());
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
 				() -> admin.updateTenantConfig(TestTenants.rootCaller(), Kernel.SetTenantConfigRequest.newBuilder()
-						.setTenantNamespace(PeopleTenant.NAMESPACE)
-						.setConfig(configMap.getTenantConfigs(PeopleTenant.NAMESPACE).getConfig())
+						.setTenantNamespace(TestTenants.PEOPLE)
+						.setConfig(configMap.getTenantConfigs(TestTenants.PEOPLE).getConfig())
 						.build())).getCode());
 
-		assertEquals(PeopleTenant.NAME, configMap.getTenants(PeopleTenant.NAMESPACE).getName(),
+		assertEquals("people", configMap.getTenants(TestTenants.PEOPLE).getName(),
 				"the reserved tenant is still standing after all three refusals");
+	}
+
+	// ------------------------------------------------------------------
+	// The personal identity tenant is the declared role's (kernel#142)
+	// ------------------------------------------------------------------
+
+	/**
+	 * A deployment that declares no personal identity tenant has no personal
+	 * sign-in: a login no tenant routes is refused before any write, as is a
+	 * personal link leg.
+	 */
+	@Test
+	void withNoPersonalIdentityTenantAnUnroutedLoginIsRefusedAndCreatesNobody() throws Exception {
+		svc.setPersonalNamespace(null);
+
+		assertEquals(ProtoException.FAILED_PRECONDITION, assertThrows(ProtoException.class,
+				() -> login(GOOGLE_ISSUER, GOOGLE_SUB, "")).getCode());
+		assertPeopleRegistryEmpty();
+		assertEquals(ProtoException.FAILED_PRECONDITION, assertThrows(ProtoException.class,
+				() -> mint(Tokenrequest.MintUserTokenRequest.newBuilder()
+						.setBrokerKind(Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP)
+						.setClaims(idpClaims(GOOGLE_ISSUER, GOOGLE_SUB).toBuilder()
+								.putFields(IdentityServiceImpl.CLAIM_SIGNIN_LEG, Value.newBuilder().setStringValue("link").build())
+								.putFields(IdentityServiceImpl.CLAIM_SIGNIN_TRANSACTION, Value.newBuilder().setStringValue("t1").build()))
+						.build(), "")).getCode());
+		assertPeopleRegistryEmpty();
+		assertEquals(null, IdentityServiceImpl.personUserKey(null, SpiffeIds.userSubject(TRUST_DOMAIN, "x")));
+	}
+
+	/**
+	 * Without a personal identity tenant a routed login still signs the person
+	 * in: the org's token and membership only, and a session credential rooted
+	 * at the person's own platform namespace.
+	 */
+	@Test
+	void withNoPersonalIdentityTenantARoutedLoginIsTheOrgsOnly() throws Exception {
+		svc.setPersonalNamespace(null);
+		opaNamespace = ORG_NAMESPACE;
+
+		Tokenrequest.TokenMintResponse resp = login(GOOGLE_ISSUER, GOOGLE_SUB, "");
+
+		Kernel.Person person = person("google", GOOGLE_SUB);
+		assertEquals(List.of(ORG_NAMESPACE), person.getMembershipsList().stream()
+				.map(Kernel.PersonMembership::getTenantNamespace).toList());
+		assertEquals(ORG_NAMESPACE, TokenWrapper.parse(resp.getAccessToken().getBase64()).getNamespace());
+		TokenWrapper credential = TokenWrapper.parse(resp.getRefreshToken().getBase64());
+		assertEquals("/users/" + person.getXid(), credential.getNamespace());
+		assertFalse(credential.getProto().toString().contains(TestTenants.PEOPLE));
+	}
+
+	/**
+	 * The role, not the name: a deployment naming its personal identity tenant
+	 * {@code individuals} gets every personal behaviour there, and nothing in
+	 * {@code /tenants/people}.
+	 */
+	@Test
+	void aPersonalIdentityTenantUnderAnotherNameCarriesEveryPersonalBehaviour() throws Exception {
+		String individuals = "/tenants/individuals";
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(Kernel.BootstrapTenant.newBuilder()
+				.setName("individuals").setTid("indi0001").setTenantType("individuals").build()));
+		PersonalIdentityTenant.seed(configMap, individuals, List.of());
+		svc.setPersonalNamespace(individuals);
+
+		Tokenrequest.TokenMintResponse resp = login(GOOGLE_ISSUER, GOOGLE_SUB, "");
+
+		Kernel.Person person = person("google", GOOGLE_SUB);
+		assertEquals(List.of(individuals), person.getMembershipsList().stream()
+				.map(Kernel.PersonMembership::getTenantNamespace).toList());
+		TokenWrapper access = TokenWrapper.parse(resp.getAccessToken().getBase64());
+		assertEquals(individuals, access.getNamespace());
+		assertEquals("indi0001", access.getTid());
+		assertEquals(individuals, TokenWrapper.parse(resp.getRefreshToken().getBase64()).getNamespace());
+		String sub = SpiffeIds.userSubject(TRUST_DOMAIN, person.getXid());
+		assertEquals(individuals + "|" + sub, IdentityServiceImpl.personUserKey(individuals, sub));
+		// An org login vouches the org and the personal identity tenant.
+		opaNamespace = ORG_NAMESPACE;
+		login(GOOGLE_ISSUER, GOOGLE_SUB, "");
+		assertEquals(List.of(individuals, ORG_NAMESPACE), person("google", GOOGLE_SUB).getMembershipsList()
+				.stream().map(Kernel.PersonMembership::getTenantNamespace).toList());
 	}
 
 	// ------------------------------------------------------------------
@@ -673,7 +753,7 @@ class PeopleTenantMintTest {
 			assertEquals(first, before.getFirstLoginFence() == 0);
 			try (var lock = RatisFencedLock.start(peer.getId(), RaftGroup.valueOf(RatisFencedLock.GROUP_ID, peer),
 					Path.of("raft").toFile(), fleet.kernelPort(300), address, before.getFirstLoginFence())) {
-				var graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis));
+				var graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis), TestTenants.PEOPLE);
 				graph.setFirstLoginFence(new RatisFirstLoginFence(lock, "kernel-a"));
 				startService(graph);
 				checkEnrollment(first, disk, before);
@@ -691,6 +771,10 @@ class PeopleTenantMintTest {
 			var ca = TlsCertServiceImplTest.serviceCa("kernel",
 					com.github.tacplusdev.kernel.model.chassis.x509.ImmutableCertChain.from(base.getSigningCa()));
 			config = base.toBuilder().setSpiffeTrustDomain(TRUST_DOMAIN)
+					// The deployment declares its personal identity tenant (kernel#142).
+					.addTenantTypes(TestTenants.PEOPLE_TYPE)
+					.addTenants(Kernel.BootstrapTenant.newBuilder().setName("people")
+							.setTid(TestTenants.PEOPLE_TID).setTenantType(TestTenants.PEOPLE_TYPE.getName()))
 					.clearTrustedCas().addTrustedCas(ca.getChain(0)).setSigningCa(ca)
 					.setTls(TlsCertServiceImplTest.kernelListener(ca, Spiffe.serviceSpiffeId(TRUST_DOMAIN, "", "kernel")))
 					.build();
@@ -740,7 +824,7 @@ class PeopleTenantMintTest {
 		var backends = ClusterServer.class.getDeclaredField("backendServers");
 		backends.setAccessible(true);
 		configMap = ((BackendServers) backends.get(server)).services().getConfigMap();
-		assertEquals(TenantIds.PEOPLE, TenantIds.liveTid(configMap, PeopleTenant.NAMESPACE));
+		assertEquals(TestTenants.PEOPLE_TID, TenantIds.liveTid(configMap, TestTenants.PEOPLE));
 		startService(people);
 	}
 
@@ -767,7 +851,7 @@ class PeopleTenantMintTest {
 		assertTrue(SessionCredential.isCredential(credential));
 		var xid = SessionCredential.xidOf(credential);
 		assertFalse(xid.isEmpty());
-		assertEquals(PeopleTenant.NAMESPACE, credential.getNamespace());
+		assertEquals(TestTenants.PEOPLE, credential.getNamespace());
 		var stored = DiskStores.loadKernelDiskState(disk, "/");
 		assertTrue(stored.hasPeopleState());
 		assertEquals(1, stored.getPeopleState().getEntriesCount());
@@ -777,7 +861,7 @@ class PeopleTenantMintTest {
 		assertEquals("google", entry.getLinks(0).getIdpId());
 		assertEquals(GOOGLE_SUB, entry.getLinks(0).getProviderSubject());
 		assertEquals(1, entry.getMembershipsCount());
-		assertEquals(PeopleTenant.NAMESPACE, entry.getMemberships(0).getTenantNamespace());
+		assertEquals(TestTenants.PEOPLE, entry.getMemberships(0).getTenantNamespace());
 		assertEquals(0, entry.getMemberships(0).getRevokedAtMs());
 		assertEquals(0, stored.getPeopleCount());
 		assertEquals(0, stored.getIdentityLinksCount());

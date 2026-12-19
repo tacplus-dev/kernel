@@ -28,9 +28,11 @@ import javax.annotation.Nullable;
  * link and membership checks, and the credential path must never read a legacy
  * refresh token as a proof set.
  *
- * <p>A credential's {@code namespace} claim is {@code /tenants/people}, the
- * default tenant every person belongs to (a signed user token must carry one).
- * It never selects what the credential mints: the tenant is chosen at the
+ * <p>A credential's {@code namespace} claim is the personal identity tenant,
+ * which every person belongs to, or the person's platform root
+ * {@code /users/<xid>} when the deployment declares no such tenant (kernel#142;
+ * a signed user token must carry one). It never selects what the credential
+ * mints: the tenant is chosen at the
  * exchange, against the proofs.
  */
 final class SessionCredential {
@@ -55,8 +57,9 @@ final class SessionCredential {
 	 * @param authTime        when the IdP authenticated the person (epoch seconds)
 	 * @param exp             when this proof stops vouching (epoch seconds)
 	 * @param tenants         the tenant namespaces this proof vouches for; an org
-	 *                        proof lists the org and {@code /tenants/people}, a
-	 *                        personal proof lists {@code /tenants/people} only
+	 *                        proof lists the org and the personal identity
+	 *                        tenant (when there is one), a personal proof lists
+	 *                        the personal identity tenant only
 	 * @param claims          the verified IdP claims the broker relayed at login,
 	 *                        replayed into OPA for entitlements at every mint from
 	 *                        this proof

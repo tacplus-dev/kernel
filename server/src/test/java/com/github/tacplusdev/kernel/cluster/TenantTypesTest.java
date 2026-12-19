@@ -3,6 +3,7 @@
 package com.github.tacplusdev.kernel.cluster;
 
 import com.github.tacplusdev.kernel.authz.InMemoryManager;
+import com.github.tacplusdev.kernel.model.types.common.credentials.Credentials;
 import com.github.tacplusdev.kernel.model.types.common.tenanttypes.Tenanttypes;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
@@ -10,10 +11,12 @@ import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -34,6 +37,12 @@ class TenantTypesTest {
 	/** Repeatable types: uniform and variable service selections. */
 	static final Tenanttypes.TenantType TEAM = type("team", false, false, FIXED, "tenantecho");
 	static final Tenanttypes.TenantType CUSTOMER = type("customer", false, false, SUBSET, "tenantecho", "mailbox");
+	/** A personal identity type under a name kernel has never heard of (kernel#142). */
+	static final Tenanttypes.TenantType INDIVIDUALS = personal(type("individuals", true, true, FIXED));
+
+	static Tenanttypes.TenantType personal(Tenanttypes.TenantType type) {
+		return type.toBuilder().setPersonalIdentity(true).build();
+	}
 
 	private final ConfigMap configMap = new ConfigMap(new InMemoryManager());
 
@@ -203,12 +212,145 @@ class TenantTypesTest {
 		}
 	}
 
+	// ---- the personal identity role (kernel#142) ----
+
 	@Test
-	void theReservedPeopleTenantIsNotTyped() throws Exception {
-		PeopleTenant.seed(configMap, List.of());
-		assertDoesNotThrow(() -> TenantTypes.NONE.checkHeld(configMap));
+	void personalIdentityIsOnOneProtectedSingletonType() {
+		for (var bad : List.of(
+				List.of(personal(type("individuals", false, true, FIXED))),
+				List.of(personal(type("individuals", true, false, FIXED))),
+				List.of(personal(type("individuals", false, false, FIXED))),
+				List.of(INDIVIDUALS, personal(HOME)))) {
+			var e = assertThrows(IllegalArgumentException.class, () -> TenantTypes.of(bad), bad.toString());
+			assertTrue(e.getMessage().contains("personal_identity"), e.getMessage());
+		}
+		assertEquals("/tenants/individuals", TenantTypes.of(List.of(TEAM, INDIVIDUALS)).personalNamespace());
+		assertEquals("/tenants/home", TenantTypes.of(List.of(personal(HOME))).personalNamespace());
+	}
+
+	@Test
+	void noTypeCarryingTheRoleMeansNoPersonalIdentityTenant() {
+		assertNull(TenantTypes.NONE.personalNamespace());
+		assertNull(TenantTypes.of(List.of()).personalNamespace());
+		assertNull(TenantTypes.of(List.of(HOME, TEAM, CUSTOMER)).personalNamespace(),
+				"a protected singleton is not the personal identity tenant unless it says so");
+	}
+
+	@Test
+	void thePersonalIdentityTenantComesOnlyFromTheBootstrapTenantsNamedAfterItsType() throws Exception {
+		var types = TenantTypes.of(List.of(TEAM, INDIVIDUALS));
+		assertDoesNotThrow(() -> types.checkBootstrap(List.of(bootstrap("individuals", "individuals"))));
+		var misnamed = assertThrows(IllegalArgumentException.class,
+				() -> types.checkBootstrap(List.of(bootstrap("folks", "individuals"))));
+		assertTrue(misnamed.getMessage().contains("/tenants/folks"), misnamed.getMessage());
+		// CreateTenant never makes it: under its name the namespace is not
+		// administrable, and under another the type is not admitted.
+		for (var refusal : Map.of("individuals", ProtoException.PERMISSION_DENIED,
+				"folks", ProtoException.FAILED_PRECONDITION).entrySet()) {
+			assertEquals(refusal.getValue(), code(assertThrows(ProtoException.class,
+					() -> admin(TEAM, INDIVIDUALS).createTenant(TestTenants.provisioner(),
+							create(refusal.getKey(), "individuals")))),
+					refusal.getKey());
+		}
+		assertTrue(configMap.proto().getTenantsList().isEmpty());
+	}
+
+	@Test
+	void thePersonalIdentityTenantHasNoAdmin() throws Exception {
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(bootstrap("individuals", "individuals")));
+		var admin = admin(TEAM, INDIVIDUALS);
 		assertEquals(ProtoException.PERMISSION_DENIED, code(assertThrows(ProtoException.class,
-				() -> admin(TEAM).createTenant(TestTenants.provisioner(), create("people", "team")))));
+				() -> admin.deleteTenant(TestTenants.rootCaller(), delete("individuals")))));
+		assertEquals(ProtoException.PERMISSION_DENIED, code(assertThrows(ProtoException.class,
+				() -> admin.updateTenantConfig(TestTenants.rootCaller(), Kernel.SetTenantConfigRequest.newBuilder()
+						.setTenantNamespace("/tenants/individuals").build()))));
+		// Without the role the same name is an ordinary tenant.
+		var people = admin(TEAM).createTenant(TestTenants.provisioner(), create("people", "team"));
+		assertTrue(Character.isLetter(people.getTid().charAt(0)), "a minted tid, not a reserved one");
+	}
+
+	@Test
+	void aHeldTenantOfThePersonalIdentityTypeMustBeNamedAfterIt() throws Exception {
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(bootstrap("folks", "home")));
+		assertDoesNotThrow(() -> TenantTypes.of(List.of(HOME)).checkHeld(configMap));
+		var e = assertThrows(IllegalStateException.class,
+				() -> TenantTypes.of(List.of(personal(HOME))).checkHeld(configMap));
+		assertTrue(e.getMessage().contains("/tenants/folks"), e.getMessage());
+	}
+
+	/** Under its name, only a tenant of the personal identity type is the personal identity tenant. */
+	@Test
+	void thePersonalIdentityTenantIsOfThePersonalIdentityType() throws Exception {
+		var types = TenantTypes.of(List.of(TEAM, INDIVIDUALS));
+		var listed = assertThrows(IllegalArgumentException.class,
+				() -> types.checkBootstrap(List.of(bootstrap("individuals", "team"))));
+		assertTrue(listed.getMessage().contains("/tenants/individuals"), listed.getMessage());
+		// A tenant kernel already holds under that name, of another type.
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(bootstrap("individuals", "team")));
+		assertDoesNotThrow(() -> TenantTypes.of(List.of(TEAM)).checkHeld(configMap));
+		var held = assertThrows(IllegalStateException.class, () -> types.checkHeld(configMap));
+		assertTrue(held.getMessage().contains("/tenants/individuals"), held.getMessage());
+	}
+
+	/** Every person's token names the tenant, so the chassis grammar must accept its namespace. */
+	@Test
+	void thePersonalIdentityTypeIsNotNamedAfterAReservedTag() {
+		for (String reserved : List.of("users", "system", "services", "workspaces")) {
+			var e = assertThrows(IllegalArgumentException.class,
+					() -> TenantTypes.of(List.of(personal(type(reserved, true, true, FIXED)))), reserved);
+			assertTrue(e.getMessage().contains("personal_identity"), e.getMessage());
+			assertDoesNotThrow(() -> TenantTypes.of(List.of(type(reserved, true, true, FIXED))), reserved);
+		}
+	}
+
+	/** Persons belong to the tenant the role marked, so the role cannot leave it while kernel holds it. */
+	@Test
+	void thePersonalIdentityRoleStaysOnTheTenantItMarked() throws Exception {
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(bootstrap("individuals", "individuals")));
+		assertFalse(configMap.getTenants("/tenants/individuals").getPersonalIdentity());
+		PersonalIdentityTenant.seed(configMap, "/tenants/individuals", List.of());
+		assertTrue(configMap.getTenants("/tenants/individuals").getPersonalIdentity());
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(bootstrap("individuals", "individuals")));
+		assertTrue(configMap.getTenants("/tenants/individuals").getPersonalIdentity(), "a re-seed keeps the mark");
+
+		assertDoesNotThrow(() -> TenantTypes.of(List.of(TEAM, INDIVIDUALS)).checkHeld(configMap));
+		var unmarked = type("individuals", true, true, FIXED);
+		for (var moved : List.of(List.of(TEAM, unmarked), List.of(unmarked, personal(HOME)))) {
+			var e = assertThrows(IllegalStateException.class, () -> TenantTypes.of(moved).checkHeld(configMap),
+					moved.toString());
+			assertTrue(e.getMessage().contains("/tenants/individuals"), e.getMessage());
+		}
+	}
+
+	/** It has no admin: a tenant someone administers does not become it. */
+	@Test
+	void anAdministeredTenantDoesNotBecomeThePersonalIdentityTenant() throws Exception {
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(bootstrap("individuals", "individuals")));
+		configMap.putTenantConfigs("/tenants/individuals", Kernel.TenantConfigEntry.newBuilder()
+				.setTenantName("/tenants/individuals")
+				.setConfig(com.github.tacplusdev.kernel.model.types.generated.tenant_config.TenantConfigOuterClass.TenantConfig
+						.newBuilder().setKernel(Credentials.KernelTenantConfig.newBuilder()
+								.addCredPairs(Credentials.CredPair.newBuilder().setId("admin").setTenantName("/tenants/individuals")
+										.setPublicKey(com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass.Jwk.newBuilder().setKid("admin").setCreated(1_800_000_000L)))))
+				.build());
+		var e = assertThrows(IllegalStateException.class,
+				() -> PersonalIdentityTenant.seed(configMap, "/tenants/individuals", List.of()));
+		assertTrue(e.getMessage().contains("cred_pairs"), e.getMessage());
+		assertFalse(configMap.getTenants("/tenants/individuals").getPersonalIdentity());
+	}
+
+	@Test
+	void thePersonalIdentitySeedNeedsItsTenant() throws Exception {
+		var e = assertThrows(IllegalStateException.class,
+				() -> PersonalIdentityTenant.seed(configMap, "/tenants/individuals", List.of()));
+		assertTrue(e.getMessage().contains("/tenants/individuals"), e.getMessage());
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(bootstrap("individuals", "individuals")));
+		PersonalIdentityTenant.seed(configMap, "/tenants/individuals", List.of(Kernel.PeopleIdpCredential.newBuilder()
+				.setProvider(Kernel.PeopleIdpProvider.PEOPLE_IDP_PROVIDER_GOOGLE).setClientId("c").setClientSecret("s")
+				.build()));
+		assertEquals(1, configMap.getTenantConfigs("/tenants/individuals").getConfig().getOauth().getProvidersCount());
+		assertTrue(configMap.getTenants("/people").getName().isEmpty());
+		assertTrue(configMap.getTenants(TestTenants.PEOPLE).getName().isEmpty(), "no /tenants/people");
 	}
 
 	// ---- restore is no longer built in (kernel#142) ----
@@ -220,19 +362,31 @@ class TenantTypesTest {
 		admin(TEAM).deleteTenant(TestTenants.rootCaller(), delete("restore"));
 	}
 
-	/** AP-2 (tacplus-dev/tacplus#1295): kernel names no built-in restore tenant. */
+	/**
+	 * AP-2 (tacplus-dev/tacplus#1295): kernel names no built-in tenant, neither
+	 * restore nor people (kernel#142). People is the declared personal identity
+	 * role, never a name or a fixed tid.
+	 */
 	@Test
-	void noKernelSourceNamesRestoreAsABuiltInTenant() throws Exception {
-		var main = java.nio.file.Path.of("src/main");
-		assertTrue(java.nio.file.Files.isDirectory(main), main.toAbsolutePath().toString());
-		try (var files = java.nio.file.Files.walk(main)) {
-			for (var file : files.filter(f -> f.toString().endsWith(".java")).toList()) {
-				String text = java.nio.file.Files.readString(file);
-				for (String hardwired : List.of("RestoreTenant", "tenants/restore", "00000002", "TenantIds.RESTORE")) {
-					assertFalse(text.contains(hardwired), file + " names " + hardwired);
+	void noKernelSourceNamesABuiltInTenant() throws Exception {
+		var hardwired = java.util.regex.Pattern.compile("RestoreTenant|PeopleTenant\\b|tenants/(restore|people)\\b"
+				+ "|\\b0000000[12]\\b|TenantIds\\.(RESTORE|PEOPLE)|\"(people|restore)\"|\\bname:\\s*(people|restore)\\b");
+		// The one "people" literal that names no tenant: the people table's snapshot label.
+		String allowed = "snapshotReader(\"people\", people::proto)";
+		int scanned = 0;
+		for (var root : List.of(java.nio.file.Path.of("src/main"), java.nio.file.Path.of("../proto"))) {
+			assertTrue(java.nio.file.Files.isDirectory(root), root.toAbsolutePath().toString());
+			try (var files = java.nio.file.Files.walk(root)) {
+				for (var file : files.filter(java.nio.file.Files::isRegularFile).toList()) {
+					String text = new String(java.nio.file.Files.readAllBytes(file),
+							java.nio.charset.StandardCharsets.ISO_8859_1).replace(allowed, "");
+					var found = hardwired.matcher(text);
+					assertFalse(found.find(), () -> file + " names " + found.group());
+					scanned++;
 				}
 			}
 		}
+		assertTrue(scanned > 50, "scanned " + scanned + " files");
 	}
 
 	// ---- bootstrap tenants ----
@@ -241,7 +395,7 @@ class TenantTypesTest {
 	void bootstrapTenantsAreCheckedAgainstTheDeclarationsBeforeSeeding() {
 		var types = TenantTypes.of(List.of(HOME, TEAM, CUSTOMER));
 		assertDoesNotThrow(() -> types.checkBootstrap(List.of(
-				bootstrap("people", ""), bootstrap("home", "home"), bootstrap("red", "team"),
+				bootstrap("people", "team"), bootstrap("home", "home"), bootstrap("red", "team"),
 				bootstrap("blue", "team"), bootstrap("acme", "customer", "mailbox"))));
 		// An untyped entry is a held tenant's tid pin and seeds; checkHeld refuses a new one.
 		assertDoesNotThrow(() -> types.checkBootstrap(List.of(bootstrap("acme", ""))));
@@ -250,8 +404,7 @@ class TenantTypesTest {
 				List.of(bootstrap("acme", "nope")),
 				List.of(bootstrap("home", "home"), bootstrap("home2", "home")),
 				List.of(bootstrap("acme", "customer")),
-				List.of(bootstrap("red", "team", "tenantecho")),
-				List.of(bootstrap("people", "team")))) {
+				List.of(bootstrap("red", "team", "tenantecho")))) {
 			assertThrows(IllegalArgumentException.class, () -> types.checkBootstrap(bad), bad.toString());
 		}
 	}
@@ -289,10 +442,7 @@ class TenantTypesTest {
 
 	/** A bootstrap entry; its tid follows from its name, so a repeated entry names the same tid. */
 	static Kernel.BootstrapTenant bootstrap(String name, String type, String... services) {
-		var b = Kernel.BootstrapTenant.newBuilder().setName(name).setTenantType(type).addAllServices(List.of(services));
-		if (!name.equals("people")) {
-			b.setTid((name + "zzzzzzzz").substring(0, 8));
-		}
-		return b.build();
+		return Kernel.BootstrapTenant.newBuilder().setName(name).setTenantType(type).addAllServices(List.of(services))
+				.setTid((name + "zzzzzzzz").substring(0, 8)).build();
 	}
 }

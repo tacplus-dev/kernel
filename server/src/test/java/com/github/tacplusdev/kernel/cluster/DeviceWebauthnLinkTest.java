@@ -106,7 +106,7 @@ class DeviceWebauthnLinkTest {
 
 	@BeforeEach
 	void setUp() throws Exception {
-		PeopleTenant.seed(configMap, List.of());
+		TestTenants.seedPeople(configMap, List.of());
 		var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { });
 		TestTenants.create(admin, configMap, TENANT_NAMESPACE);
 		keyRotator = new KeyRotator(
@@ -120,7 +120,7 @@ class DeviceWebauthnLinkTest {
 		// broker rooted at /system, and a tenant broker that is an IdP broker
 		// only. The broker KIND is the gate a device link has to pass; where the
 		// broker is rooted is not (the fleet's one oauth brokers every login).
-		delegates.add(delegate(PeopleTenant.NAMESPACE,
+		delegates.add(delegate(TestTenants.PEOPLE,
 				Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE));
 		delegates.add(delegate("", Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE));
 		delegates.add(delegate(TENANT_NAMESPACE,
@@ -148,6 +148,7 @@ class DeviceWebauthnLinkTest {
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
 				RELYING_PARTY);
+		svc.setPersonalNamespace(TestTenants.PEOPLE);
 		// kernel#70: these sign-ins are about something else; every tenant has settings.
 		svc.setTenantSettings(TestTenants.ANY_SIGN_IN);
 		passkey = Passkey.generate();
@@ -184,7 +185,7 @@ class DeviceWebauthnLinkTest {
 		assertEquals("Jody's ThinkPad", device.getLabel());
 		assertEquals(0, device.getRevokedAtMs());
 
-		String personKey = PeopleTenant.NAMESPACE + "|" + personSubject();
+		String personKey = TestTenants.PEOPLE + "|" + personSubject();
 		assertEquals(personKey, resp.getAUserKey());
 		assertEquals(personKey, resp.getBUserKey());
 		assertEquals(device.getCreatedAtMs(), resp.getCreatedAtMs());
@@ -198,7 +199,7 @@ class DeviceWebauthnLinkTest {
 		req.getABuilder().setDevicePublicKey(invalid.applyTo(passkey.publicJwk));
 
 		var before = principalMap.proto();
-		invalid.assertRefusal(assertThrows(ProtoException.class, () -> linkCall(req.build(), PeopleTenant.NAMESPACE,
+		invalid.assertRefusal(assertThrows(ProtoException.class, () -> linkCall(req.build(), TestTenants.PEOPLE,
 				Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE)), "device_public_key");
 		assertEquals(before, principalMap.proto());
 	}
@@ -215,7 +216,7 @@ class DeviceWebauthnLinkTest {
 	void aDeviceKeyThatNoLoginsNonceNamesCannotLink() {
 		ProtoException ex = assertThrows(ProtoException.class,
 				() -> linkCall(request(passkey, "a-nonce-from-some-other-ceremony",
-						APPLE_ISSUER, APPLE_SUB), PeopleTenant.NAMESPACE,
+						APPLE_ISSUER, APPLE_SUB), TestTenants.PEOPLE,
 						Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE));
 
 		assertEquals(ProtoException.PERMISSION_DENIED, ex.getCode());
@@ -241,7 +242,7 @@ class DeviceWebauthnLinkTest {
 		ProtoException ex = assertThrows(ProtoException.class,
 				() -> linkCall(requestWith(stale, passkey.publicJwk,
 						WebauthnProof.thumbprint(passkey.publicJwk), APPLE_ISSUER, APPLE_SUB),
-						PeopleTenant.NAMESPACE,
+						TestTenants.PEOPLE,
 						Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE));
 
 		assertEquals(ProtoException.PERMISSION_DENIED, ex.getCode());
@@ -267,7 +268,7 @@ class DeviceWebauthnLinkTest {
 		ProtoException ex = assertThrows(ProtoException.class,
 				() -> linkCall(requestWith(elsewhere, passkey.publicJwk,
 						WebauthnProof.thumbprint(passkey.publicJwk), APPLE_ISSUER, APPLE_SUB),
-						PeopleTenant.NAMESPACE,
+						TestTenants.PEOPLE,
 						Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE));
 
 		assertEquals(ProtoException.PERMISSION_DENIED, ex.getCode());
@@ -291,7 +292,7 @@ class DeviceWebauthnLinkTest {
 		ProtoException ex = assertThrows(ProtoException.class,
 				() -> linkCall(requestWith(elsewhere, passkey.publicJwk,
 						WebauthnProof.thumbprint(passkey.publicJwk), APPLE_ISSUER, APPLE_SUB),
-						PeopleTenant.NAMESPACE,
+						TestTenants.PEOPLE,
 						Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE));
 
 		assertEquals(ProtoException.PERMISSION_DENIED, ex.getCode());
@@ -360,7 +361,7 @@ class DeviceWebauthnLinkTest {
 						good.toBuilder().setSignature(ByteString.copyFrom(tampered)).build(),
 						passkey.publicJwk, WebauthnProof.thumbprint(passkey.publicJwk),
 						APPLE_ISSUER, APPLE_SUB),
-						PeopleTenant.NAMESPACE,
+						TestTenants.PEOPLE,
 						Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE));
 
 		assertEquals(ProtoException.PERMISSION_DENIED, ex.getCode());
@@ -384,7 +385,7 @@ class DeviceWebauthnLinkTest {
 
 		ProtoException ex = assertThrows(ProtoException.class,
 				() -> linkCall(request(impostor, WebauthnProof.thumbprint(impostor.publicJwk),
-						APPLE_ISSUER, APPLE_SUB), PeopleTenant.NAMESPACE,
+						APPLE_ISSUER, APPLE_SUB), TestTenants.PEOPLE,
 						Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE));
 
 		assertEquals(ProtoException.PERMISSION_DENIED, ex.getCode());
@@ -404,7 +405,7 @@ class DeviceWebauthnLinkTest {
 
 		ProtoException ex = assertThrows(ProtoException.class,
 				() -> linkCall(request(passkey, WebauthnProof.thumbprint(passkey.publicJwk),
-						APPLE_ISSUER, otherSub), PeopleTenant.NAMESPACE,
+						APPLE_ISSUER, otherSub), TestTenants.PEOPLE,
 						Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE));
 
 		assertEquals(ProtoException.PERMISSION_DENIED, ex.getCode());
@@ -424,7 +425,7 @@ class DeviceWebauthnLinkTest {
 
 		ProtoException ex = assertThrows(ProtoException.class,
 				() -> linkCall(request(passkey, thumbprint, TENANT_ISSUER, "jody"),
-						PeopleTenant.NAMESPACE,
+						TestTenants.PEOPLE,
 						Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE));
 
 		assertEquals(ProtoException.PERMISSION_DENIED, ex.getCode());
@@ -462,7 +463,7 @@ class DeviceWebauthnLinkTest {
 				.build();
 
 		assertEquals(ProtoException.INVALID_ARGUMENT,
-				assertThrows(ProtoException.class, () -> linkCall(request, PeopleTenant.NAMESPACE,
+				assertThrows(ProtoException.class, () -> linkCall(request, TestTenants.PEOPLE,
 						Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE)).getCode());
 		assertNothingWritten();
 	}
@@ -485,7 +486,7 @@ class DeviceWebauthnLinkTest {
 				.build();
 
 		assertEquals(ProtoException.INVALID_ARGUMENT,
-				assertThrows(ProtoException.class, () -> linkCall(request, PeopleTenant.NAMESPACE,
+				assertThrows(ProtoException.class, () -> linkCall(request, TestTenants.PEOPLE,
 						Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE)).getCode());
 		assertNothingWritten();
 	}
@@ -529,7 +530,7 @@ class DeviceWebauthnLinkTest {
 		for (TokenWrapper token : List.of(TokenWrapper.parse(minted.getRefreshToken().getBase64()),
 				TokenWrapper.parse(minted.getAccessToken().getBase64()))) {
 			assertEquals(personSubject(), token.getSubject());
-			assertEquals(PeopleTenant.NAMESPACE, token.getNamespace());
+			assertEquals(TestTenants.PEOPLE, token.getNamespace());
 			assertNotEquals(TENANT_NAMESPACE, token.getNamespace(),
 					"a device side must never take its namespace from OPA");
 			assertEquals(passkey.credentialId, token.getCustomField(IdentityServiceImpl.CLAIM_DEVICE));
@@ -545,7 +546,7 @@ class DeviceWebauthnLinkTest {
 		link();
 
 		Kernel.GetLinkedAccountsResponse accounts = svc.getLinkedAccounts(
-				linkOwner(PeopleTenant.NAMESPACE, personSubject()),
+				linkOwner(TestTenants.PEOPLE, personSubject()),
 				Kernel.GetLinkedAccountsRequest.getDefaultInstance());
 
 		assertEquals(1, accounts.getDevicesCount());
@@ -564,7 +565,7 @@ class DeviceWebauthnLinkTest {
 		deviceMint();
 
 		Kernel.RevokeDeviceCredentialResponse revoked = svc.revokeDeviceCredential(
-				linkOwner(PeopleTenant.NAMESPACE, personSubject()),
+				linkOwner(TestTenants.PEOPLE, personSubject()),
 				Kernel.RevokeDeviceCredentialRequest.newBuilder()
 						.setCredential(sessionCredential())
 						.setCredentialId(passkey.credentialId)
@@ -578,7 +579,7 @@ class DeviceWebauthnLinkTest {
 				assertThrows(ProtoException.class, this::link).getCode());
 		// Revoking twice is the same fact.
 		assertEquals(revoked.getRevokedAtMs(), svc.revokeDeviceCredential(
-				linkOwner(PeopleTenant.NAMESPACE, personSubject()),
+				linkOwner(TestTenants.PEOPLE, personSubject()),
 				Kernel.RevokeDeviceCredentialRequest.newBuilder()
 						.setCredential(sessionCredential())
 						.setCredentialId(passkey.credentialId)
@@ -595,7 +596,7 @@ class DeviceWebauthnLinkTest {
 
 		ProtoException ex = assertThrows(ProtoException.class,
 				() -> svc.revokeDeviceCredential(
-						linkOwner(PeopleTenant.NAMESPACE, personSubject()),
+						linkOwner(TestTenants.PEOPLE, personSubject()),
 						Kernel.RevokeDeviceCredentialRequest.newBuilder()
 								.setCredential(sessionCredential())
 								.setCredentialId("some-other-credential")
@@ -723,7 +724,7 @@ class DeviceWebauthnLinkTest {
 	private Kernel.CreateTenantUserLinkResponse link() throws Exception {
 		return linkCall(
 				request(passkey, WebauthnProof.thumbprint(passkey.publicJwk), APPLE_ISSUER, APPLE_SUB),
-				PeopleTenant.NAMESPACE, Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE);
+				TestTenants.PEOPLE, Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE);
 	}
 
 	private Kernel.CreateTenantUserLinkResponse linkCall(

@@ -112,7 +112,7 @@ class SessionCredentialTest {
 
 	private void startService(IdentityGraph graph, PrincipalMap principals) {
 		var config = new ConfigMap(new InMemoryManager());
-		PeopleTenant.seed(config, List.of());
+		TestTenants.seedPeople(config, List.of());
 		var admin = new TenantAdminServiceImpl(config, () -> TRUST_DOMAIN, () -> { });
 		TestTenants.create(admin, config, ACME);
 		TestTenants.create(admin, config, BETA);
@@ -139,6 +139,7 @@ class SessionCredentialTest {
 				null, null,
 				KERNEL_AUDIENCE,
 				null, graph);
+		svc.setPersonalNamespace(TestTenants.PEOPLE);
 		// kernel#70: these sign-ins are about something else; every tenant has settings.
 		svc.setTenantSettings(TestTenants.ANY_SIGN_IN);
 	}
@@ -148,6 +149,7 @@ class SessionCredentialTest {
 		var people = new PeopleMap(new InMemoryManager());
 		var graph = new PeopleIdentityGraph(people, new FlockClock("fixture", System::currentTimeMillis),
 				OfflinePeopleConversionTest.noErasure(() -> { throw new AssertionError("unexpected write"); }));
+		graph.setPersonalNamespace(TestTenants.PEOPLE);
 		var clean = new PrincipalMap(new InMemoryManager());
 		startService(graph, clean);
 		var before = clean.proto();
@@ -178,7 +180,7 @@ class SessionCredentialTest {
 			DiskStores.saveKernelDiskState(disk, "/", Kernel.KernelDiskState.newBuilder()
 					.setPeopleState(Kernel.PeopleState.getDefaultInstance()).build(), Snapshot.Opts.defaults());
 			writer.loadWithCompanies(people, principals);
-			graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis));
+			graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis), TestTenants.PEOPLE);
 			assertThrows(IllegalArgumentException.class, () -> startService(graph, new PrincipalMap(new InMemoryManager())));
 			startService(graph, principals);
 		}
@@ -188,7 +190,7 @@ class SessionCredentialTest {
 	@Test
 	void convertedServerRestart(@TempDir Path root) throws Exception {
 		var seed = new ConfigMap(new InMemoryManager());
-		PeopleTenant.seed(seed, List.of());
+		TestTenants.seedPeople(seed, List.of());
 		startService(null, new PrincipalMap(new InMemoryManager()), seed);
 		var initial = credential(login(GOOGLE_ISSUER, GOOGLE_SUB));
 		var xid = SessionCredential.xidOf(initial);
@@ -214,7 +216,12 @@ class SessionCredentialTest {
 		var fixture = new KernelReadinessGatedOnListenerTest();
 		fixture.disk = root;
 		var config = fixture.config(HazelcastTestMembers.freePort(), HazelcastTestMembers.freePort())
-					.toBuilder().setNodeCount(1).setSpiffeTrustDomain(TRUST_DOMAIN).build();
+					.toBuilder().setNodeCount(1).setSpiffeTrustDomain(TRUST_DOMAIN)
+					// The deployment declares the personal identity tenant the tokens name (kernel#142).
+					.addTenantTypes(TestTenants.PEOPLE_TYPE)
+					.addTenants(Kernel.BootstrapTenant.newBuilder().setName("people")
+							.setTid(TestTenants.PEOPLE_TID).setTenantType(TestTenants.PEOPLE_TYPE.getName()))
+					.build();
 		var ca = TlsCertServiceImplTest.serviceCa("kernel",
 				com.github.tacplusdev.kernel.model.chassis.x509.ImmutableCertChain.from(config.getSigningCa()));
 		config = config.toBuilder().clearTrustedCas().addTrustedCas(ca.getChain(0))
@@ -462,7 +469,7 @@ class SessionCredentialTest {
 		verifyingKeys.addAll(state.getVerifyingKeysList());
 		for (var row : state.getTenantIdsList()) config.putTenantIds(row.getTid(),row);
 		for (var row : state.getPeopleState().getEntriesList()) people.putEntries(row.getXid(),row);
-		var converted = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis));
+		var converted = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis), TestTenants.PEOPLE);
 		converted.setFirstLoginFence(OfflinePeopleConversionTest.grantsAfter(state.getFirstLoginFence()));
 		startService(converted, principals);
 		var subject = "732849503263405215690";
@@ -485,10 +492,10 @@ class SessionCredentialTest {
 		assertEquals(1, created.getLinksCount());
 		assertEquals(subject, created.getLinks(0).getProviderSubject());
 		assertEquals(1, created.getMembershipsCount());
-		assertEquals(PeopleTenant.NAMESPACE, created.getMemberships(0).getTenantNamespace());
+		assertEquals(TestTenants.PEOPLE, created.getMemberships(0).getTenantNamespace());
 		assertEquals(3, people.proto().getEntriesCount());
 		opaNamespace = ACME;
-		assertEquals(PeopleTenant.NAMESPACE, accessToken(exchange(other, "")).getNamespace());
+		assertEquals(TestTenants.PEOPLE, accessToken(exchange(other, "")).getNamespace());
 		if ("recover".equals(phase)) {
 			var removed = people.getEntries(xid);
 			assertEquals(DeleteReason.DELETE_REASON_USER, removed.getDeleted().getReason());
@@ -584,10 +591,10 @@ class SessionCredentialTest {
 		assertEquals(1, proofs.size());
 		assertEquals("google", proofs.get(0).idpId());
 		assertEquals(GOOGLE_SUB, proofs.get(0).providerSubject());
-		assertEquals(List.of(PeopleTenant.NAMESPACE), proofs.get(0).tenants());
+		assertEquals(List.of(TestTenants.PEOPLE), proofs.get(0).tenants());
 
-		TokenWrapper people = accessToken(exchange(credential, PeopleTenant.NAMESPACE));
-		assertEquals(PeopleTenant.NAMESPACE, people.getNamespace());
+		TokenWrapper people = accessToken(exchange(credential, TestTenants.PEOPLE));
+		assertEquals(TestTenants.PEOPLE, people.getNamespace());
 		assertEquals(credential.getSubject(), people.getSubject());
 		assertEquals(credential.getJTI(), people.getCustomField("parent_jti"));
 
@@ -603,18 +610,42 @@ class SessionCredentialTest {
 		Tokenrequest.TokenMintResponse resp = login(GOOGLE_ISSUER, GOOGLE_SUB);
 		TokenWrapper credential = credential(resp);
 
-		assertEquals(List.of(ACME, PeopleTenant.NAMESPACE),
+		assertEquals(List.of(ACME, TestTenants.PEOPLE),
 				SessionCredential.proofsOf(credential).get(0).tenants());
 		assertEquals(ACME, accessToken(resp).getNamespace(), "the first AT is the org's");
 		assertEquals(ACME, accessToken(exchange(credential, ACME)).getNamespace());
-		assertEquals(PeopleTenant.NAMESPACE,
-				accessToken(exchange(credential, PeopleTenant.NAMESPACE)).getNamespace());
-		assertEquals(PeopleTenant.NAMESPACE, accessToken(exchange(credential, "")).getNamespace(),
+		assertEquals(TestTenants.PEOPLE,
+				accessToken(exchange(credential, TestTenants.PEOPLE)).getNamespace());
+		assertEquals(TestTenants.PEOPLE, accessToken(exchange(credential, "")).getNamespace(),
 				"no tenant named means people");
 
 		ProtoException ex = assertThrows(ProtoException.class, () -> exchange(credential, BETA));
 		assertEquals(ProtoException.PERMISSION_DENIED, ex.getCode());
 		assertTrue(ex.getMessage().contains(STEP_UP), ex.getMessage());
+	}
+
+	/**
+	 * With no personal identity tenant (kernel#142) an org login yields the org
+	 * alone: the credential names the person's platform root, and an exchange
+	 * must name its tenant, as there is none to default to.
+	 */
+	@Test
+	void withNoPersonalIdentityTenantAnOrgProofYieldsTheOrgAlone() throws Exception {
+		svc.setPersonalNamespace(null);
+		opaNamespace = ACME;
+		Tokenrequest.TokenMintResponse resp = login(GOOGLE_ISSUER, GOOGLE_SUB);
+		TokenWrapper credential = credential(resp);
+
+		assertEquals(List.of(ACME), SessionCredential.proofsOf(credential).get(0).tenants());
+		assertEquals("/users/" + SessionCredential.xidOf(credential), credential.getNamespace());
+		assertEquals(List.of(ACME), principalMap.getPeople(SessionCredential.xidOf(credential)).getMembershipsList()
+				.stream().map(Kernel.PersonMembership::getTenantNamespace).toList(), "no personal membership");
+		assertEquals(ACME, accessToken(resp).getNamespace());
+		assertEquals(ACME, accessToken(exchange(credential, ACME)).getNamespace());
+		assertEquals(ProtoException.INVALID_ARGUMENT,
+				assertThrows(ProtoException.class, () -> exchange(credential, "")).getCode());
+		assertEquals(ProtoException.PERMISSION_DENIED,
+				assertThrows(ProtoException.class, () -> exchange(credential, TestTenants.PEOPLE)).getCode());
 	}
 
 	/**
@@ -653,8 +684,8 @@ class SessionCredentialTest {
 		assertEquals(personal.getSubject(), merged.getSubject());
 		assertEquals(2, SessionCredential.proofsOf(merged).size());
 		assertEquals(ACME, accessToken(exchange(merged, ACME)).getNamespace());
-		assertEquals(PeopleTenant.NAMESPACE,
-				accessToken(exchange(merged, PeopleTenant.NAMESPACE)).getNamespace());
+		assertEquals(TestTenants.PEOPLE,
+				accessToken(exchange(merged, TestTenants.PEOPLE)).getNamespace());
 	}
 
 	/** The same identity presented twice is one proof — the fresher one. */
@@ -711,8 +742,8 @@ class SessionCredentialTest {
 		assertEquals(ProtoException.PERMISSION_DENIED,
 				assertThrows(ProtoException.class, () -> exchange(remaining, ACME)).getCode(),
 				"the dropped proof no longer vouches acme");
-		assertEquals(PeopleTenant.NAMESPACE,
-				accessToken(exchange(remaining, PeopleTenant.NAMESPACE)).getNamespace());
+		assertEquals(TestTenants.PEOPLE,
+				accessToken(exchange(remaining, TestTenants.PEOPLE)).getNamespace());
 		// Unmerge changes only what the credential can mint: the link remains.
 		assertEquals(2, principalMap.proto().getIdentityLinksCount());
 
@@ -757,7 +788,7 @@ class SessionCredentialTest {
 		assertEquals("google", left.get(0).idpId());
 		TokenWrapper at = TokenWrapper.parse(outOfApple.getAccessToken().getBase64());
 		assertEquals(googleOnly.getSubject(), at.getSubject());
-		assertEquals(PeopleTenant.NAMESPACE, at.getNamespace(), "acme is no longer vouched: the AT is people's");
+		assertEquals(TestTenants.PEOPLE, at.getNamespace(), "acme is no longer vouched: the AT is people's");
 		ProtoException stepUp = assertThrows(ProtoException.class, () -> exchange(googleOnly, ACME));
 		assertEquals(ProtoException.PERMISSION_DENIED, stepUp.getCode());
 		assertTrue(stepUp.getMessage().contains(STEP_UP), "the removed proof is a step-up away again");
@@ -854,8 +885,8 @@ class SessionCredentialTest {
 		ProtoException ex = assertThrows(ProtoException.class, () -> exchange(merged, ACME));
 		assertEquals(ProtoException.PERMISSION_DENIED, ex.getCode());
 		assertTrue(ex.getMessage().contains(STEP_UP), ex.getMessage());
-		assertEquals(PeopleTenant.NAMESPACE,
-				accessToken(exchange(merged, PeopleTenant.NAMESPACE)).getNamespace(),
+		assertEquals(TestTenants.PEOPLE,
+				accessToken(exchange(merged, TestTenants.PEOPLE)).getNamespace(),
 				"the personal proof is the long-lived one");
 	}
 
@@ -866,7 +897,7 @@ class SessionCredentialTest {
 		principalMap.deleteIdentityLinks(IdentityServiceImpl.identityLinkKey("google", GOOGLE_SUB));
 
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
-				() -> exchange(credential, PeopleTenant.NAMESPACE)).getCode());
+				() -> exchange(credential, TestTenants.PEOPLE)).getCode());
 	}
 
 	/** The second mint-time read: an org that removed the member stops the org token at the next mint. */
@@ -882,8 +913,8 @@ class SessionCredentialTest {
 
 		assertEquals(ProtoException.PERMISSION_DENIED,
 				assertThrows(ProtoException.class, () -> exchange(credential, ACME)).getCode());
-		assertEquals(PeopleTenant.NAMESPACE,
-				accessToken(exchange(credential, PeopleTenant.NAMESPACE)).getNamespace(),
+		assertEquals(TestTenants.PEOPLE,
+				accessToken(exchange(credential, TestTenants.PEOPLE)).getNamespace(),
 				"people is not the org's to take");
 	}
 
@@ -895,15 +926,15 @@ class SessionCredentialTest {
 		principalMap.putPeople(person.getXid(), person.toBuilder().setGeneration(1).build());
 
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
-				() -> exchange(credential, PeopleTenant.NAMESPACE)).getCode());
+				() -> exchange(credential, TestTenants.PEOPLE)).getCode());
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
 				() -> svc.mergeCredentials(callerOf(credential), Kernel.MergeCredentialsRequest.newBuilder()
 						.addCredentials(credential.getBase64()).build())).getCode());
 
 		TokenWrapper fresh = credential(login(GOOGLE_ISSUER, GOOGLE_SUB));
 		assertEquals("1", fresh.getCustomField(SessionCredential.CLAIM_GENERATION));
-		assertEquals(PeopleTenant.NAMESPACE,
-				accessToken(exchange(fresh, PeopleTenant.NAMESPACE)).getNamespace());
+		assertEquals(TestTenants.PEOPLE,
+				accessToken(exchange(fresh, TestTenants.PEOPLE)).getNamespace());
 	}
 
 	/** A disabled person's credential mints nothing. */
@@ -915,7 +946,7 @@ class SessionCredentialTest {
 				.setDisabledAtMs(System.currentTimeMillis()).build());
 
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
-				() -> exchange(credential, PeopleTenant.NAMESPACE)).getCode());
+				() -> exchange(credential, TestTenants.PEOPLE)).getCode());
 	}
 
 	// ------------------------------------------------------------------
@@ -940,7 +971,7 @@ class SessionCredentialTest {
 		assertNull(legacy.getCustomField(SessionCredential.CLAIM_PROOFS));
 
 		ProtoException ex = assertThrows(ProtoException.class,
-				() -> exchange(legacy, PeopleTenant.NAMESPACE));
+				() -> exchange(legacy, TestTenants.PEOPLE));
 		assertEquals(ProtoException.INVALID_ARGUMENT, ex.getCode());
 		assertFalse(ex.getMessage().contains(STEP_UP), "the credential arm never saw it");
 
@@ -961,7 +992,7 @@ class SessionCredentialTest {
 		assertNull(access.getCustomField(SessionCredential.CLAIM_PROOFS),
 				"a clone would have copied the proofs into the access token");
 		assertNull(access.getCustomField(SessionCredential.CLAIM_GENERATION));
-		assertEquals(PeopleTenant.NAMESPACE, access.getNamespace());
+		assertEquals(TestTenants.PEOPLE, access.getNamespace());
 
 		// offline_access hands the same credential back, not a renewed one.
 		Tokenrequest.TokenMintResponse withCredential = svc.mintToken(CALLER,
@@ -996,7 +1027,7 @@ class SessionCredentialTest {
 		SessionCredential.Proof proof = SessionCredential.proofsOf(credential).get(0);
 		assertEquals("microsoft", proof.idpId());
 		assertEquals(MSA_TID + ":" + OID, proof.providerSubject());
-		assertEquals(List.of(PeopleTenant.NAMESPACE), proof.tenants());
+		assertEquals(List.of(TestTenants.PEOPLE), proof.tenants());
 		assertEquals(SessionCredential.xidOf(credential), principalMap.getIdentityLinks(
 				IdentityServiceImpl.identityLinkKey("microsoft", MSA_TID + ":" + OID)).getXid());
 
@@ -1051,14 +1082,14 @@ class SessionCredentialTest {
 
 		assertEquals(google.getSubject(), merged.getSubject(), "the older person survives");
 		assertEquals(2, SessionCredential.proofsOf(merged).size());
-		assertEquals(PeopleTenant.NAMESPACE,
-				accessToken(exchange(merged, PeopleTenant.NAMESPACE)).getNamespace());
+		assertEquals(TestTenants.PEOPLE,
+				accessToken(exchange(merged, TestTenants.PEOPLE)).getNamespace());
 		Kernel.Person survivor = person();
 		assertEquals(2, survivor.getLinksCount());
 		assertEquals(survivor.getXid(), principalMap.getPeople(loserXid).getMergedIntoXid(),
 				"the absorbed XID is tombstoned with a redirect");
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
-				() -> exchange(microsoft, PeopleTenant.NAMESPACE)).getCode(),
+				() -> exchange(microsoft, TestTenants.PEOPLE)).getCode(),
 				"the absorbed person's own credential mints nothing");
 
 		TokenWrapper later = credential(microsoftLogin(MSA_TID, MSA_TID, OID, "s"));
@@ -1149,7 +1180,7 @@ class SessionCredentialTest {
 
 		assertEquals(SessionCredential.xidOf(google), resp.getXid());
 		assertEquals(2, resp.getLinksCount());
-		assertEquals(PeopleTenant.NAMESPACE, resp.getMemberships(0).getTenantNamespace());
+		assertEquals(TestTenants.PEOPLE, resp.getMemberships(0).getTenantNamespace());
 	}
 
 	/**
@@ -1183,7 +1214,7 @@ class SessionCredentialTest {
 		ProtoException warned = assertThrows(ProtoException.class, () -> deleteAccount(credential, false));
 		assertEquals(ProtoException.FAILED_PRECONDITION, warned.getCode());
 		assertTrue(warned.getMessage().contains("cannot be undone"), warned.getMessage());
-		assertEquals(PeopleTenant.NAMESPACE, accessToken(exchange(credential, "")).getNamespace(),
+		assertEquals(TestTenants.PEOPLE, accessToken(exchange(credential, "")).getNamespace(),
 				"the warning changes nothing");
 
 		deleteAccount(credential, true);
@@ -1211,7 +1242,7 @@ class SessionCredentialTest {
 		}
 		TokenWrapper fresh = credential(login(GOOGLE_ISSUER, GOOGLE_SUB));
 		assertEquals(one.getSubject(), fresh.getSubject(), "the same person signs back in");
-		assertEquals(PeopleTenant.NAMESPACE, accessToken(exchange(fresh, "")).getNamespace());
+		assertEquals(TestTenants.PEOPLE, accessToken(exchange(fresh, "")).getNamespace());
 	}
 
 	/** Another person's bearer can unlink, delete or sign out nothing of yours. */
@@ -1282,7 +1313,7 @@ class SessionCredentialTest {
 				.setClaims(withSynthesizedClaims(idpClaims(GOOGLE_ISSUER, GOOGLE_SUB, 0, 0)))
 				.build());
 		TokenWrapper credential = credential(resp);
-		TokenWrapper exchanged = accessToken(exchange(credential, PeopleTenant.NAMESPACE));
+		TokenWrapper exchanged = accessToken(exchange(credential, TestTenants.PEOPLE));
 
 		assertEquals(2, opaClaims.size(), "the login and the exchange each asked OPA once");
 		for (Struct claims : opaClaims) {
@@ -1380,7 +1411,7 @@ class SessionCredentialTest {
 		assertEquals("Jody Scott", accessToken(resp).getCustomField("name"));
 		assertEquals("Jody Scott", accessToken(exchange(credential, ACME)).getCustomField("name"));
 		assertEquals("Jody Scott",
-				accessToken(exchange(credential, PeopleTenant.NAMESPACE)).getCustomField("name"));
+				accessToken(exchange(credential, TestTenants.PEOPLE)).getCustomField("name"));
 	}
 
 	// ------------------------------------------------------------------
@@ -1413,7 +1444,7 @@ class SessionCredentialTest {
 			TokenWrapper sameAs, long exp) throws Exception {
 		if (sameAs != null) {
 			String xid = SessionCredential.xidOf(sameAs);
-			String idpId = PeopleTenant.idpId(PeopleTenant.providerForIssuer(issuer));
+			String idpId = PersonalIdentityTenant.idpId(PersonalIdentityTenant.providerForIssuer(issuer));
 			String key = IdentityServiceImpl.identityLinkKey(idpId, sub);
 			principalMap.putIdentityLinks(key, Kernel.IdentityLinkRow.newBuilder()
 					.setLinkKey(key).setXid(xid).build());
@@ -1455,7 +1486,7 @@ class SessionCredentialTest {
 
 	/** The C2S caller: a verified bearer of the person a credential names. */
 	private static Caller callerOf(TokenWrapper credential) {
-		return callerOf(credential, PeopleTenant.NAMESPACE);
+		return callerOf(credential, TestTenants.PEOPLE);
 	}
 
 	/** The C2S caller with a bearer minted in {@code tenant}. */

@@ -232,15 +232,16 @@ class TenantConfigConcurrentWriteTest {
 
 	@Test
 	void seedingThePeopleTenantKeepsAStratumSliceSeededConcurrently() throws Exception {
-		PeopleTenant.seed(configB, List.of());
+		TestTenants.seedPeople(configB, List.of());
 		String seed = "stratum-0.stratum.people.svc.cluster.local:5001";
 
-		configA.afterNextRead(PeopleTenant.NAMESPACE, () -> TenantAdminServiceImpl.seedBootstrapTenants(configB,
-				List.of(Kernel.BootstrapTenant.newBuilder().setName("people").addStratumSeedMembers(seed).build())));
-		PeopleTenant.seed(configA, List.of());
+		configA.afterNextRead(TestTenants.PEOPLE, () -> TenantAdminServiceImpl.seedBootstrapTenants(configB,
+				List.of(Kernel.BootstrapTenant.newBuilder().setName("people").setTid(TestTenants.PEOPLE_TID)
+						.addStratumSeedMembers(seed).build())));
+		TestTenants.seedPeople(configA, List.of());
 		configA.assertInterleaved();
 
-		TenantConfigOuterClass.TenantConfig stored = configB.getTenantConfigs(PeopleTenant.NAMESPACE).getConfig();
+		TenantConfigOuterClass.TenantConfig stored = configB.getTenantConfigs(TestTenants.PEOPLE).getConfig();
 		assertEquals(List.of(seed), stored.getStratum().getSeedMembersList(), "the concurrent slice is kept");
 		assertTrue(stored.hasOauth(), "and the people tenant's own slice is written");
 	}

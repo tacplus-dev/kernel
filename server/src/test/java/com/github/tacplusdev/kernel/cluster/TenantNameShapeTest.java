@@ -121,7 +121,7 @@ class TenantNameShapeTest {
 	 */
 	@Test
 	void bootFindsEveryExistingTenantWithATidShapedName() throws Exception {
-		PeopleTenant.seed(configMap, List.of());
+		TestTenants.seedPeople(configMap, List.of());
 		create("/tenants/acme");
 		putLegacy("/tenants/acmecorp");
 		putLegacy("/tenants/acme/00000001");

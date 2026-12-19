@@ -81,7 +81,7 @@ class TenantUserLinkTest {
 
 	@BeforeEach
 	void setUp() throws Exception {
-		PeopleTenant.seed(configMap, List.of());
+		TestTenants.seedPeople(configMap, List.of());
 		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(
 				Kernel.BootstrapTenant.newBuilder().setName("drpepper-co").setTid("drpep001").build()));
 		keyRotator = new KeyRotator(
@@ -95,7 +95,7 @@ class TenantUserLinkTest {
 		// people side: the fleet's one oauth instance brokers every login.
 		delegates.add(Kernel.Delegate.newBuilder()
 				.setName(BROKER_NAME)
-				.setTenantNamespace(PeopleTenant.NAMESPACE)
+				.setTenantNamespace(TestTenants.PEOPLE)
 				.addAuthBrokerKinds(Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP)
 				.build());
 		delegates.add(Kernel.Delegate.newBuilder()
@@ -125,6 +125,7 @@ class TenantUserLinkTest {
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
 				null);           // webauthnRelyingParty (fail closed)
+		svc.setPersonalNamespace(TestTenants.PEOPLE);
 		// kernel#70: these sign-ins are about something else; every tenant has settings.
 		svc.setTenantSettings(TestTenants.ANY_SIGN_IN);
 	}
@@ -163,13 +164,13 @@ class TenantUserLinkTest {
 	@Test
 	void noMintedTokenCarriesLinkedForAPersonWithDeviceAndTenantLinks() throws Exception {
 		peopleMint();
-		String personKey = PeopleTenant.NAMESPACE + "|" + personSubject();
+		String personKey = TestTenants.PEOPLE + "|" + personSubject();
 		String tenantKey = TENANT_NAMESPACE + "|" + TENANT_SUBJECT;
 		Kernel.KernelDiskState old = Kernel.KernelDiskState.newBuilder()
 				.addPeople(person().toBuilder().addDevices(device("cred-1")))
 				.addAllIdentityLinks(principalMap.proto().getIdentityLinksList())
 				.addTenantUserLinks(linkRow(personKey, TENANT_NAMESPACE, TENANT_SUBJECT))
-				.addTenantUserLinks(linkRow(tenantKey, PeopleTenant.NAMESPACE, personSubject()))
+				.addTenantUserLinks(linkRow(tenantKey, TestTenants.PEOPLE, personSubject()))
 				.build();
 
 		boot(old);
@@ -184,7 +185,7 @@ class TenantUserLinkTest {
 			}
 		}
 		assertEquals(TENANT_NAMESPACE, TokenWrapper.parse(tenant.getRefreshToken().getBase64()).getNamespace());
-		assertEquals(PeopleTenant.NAMESPACE, TokenWrapper.parse(people.getAccessToken().getBase64()).getNamespace());
+		assertEquals(TestTenants.PEOPLE, TokenWrapper.parse(people.getAccessToken().getBase64()).getNamespace());
 	}
 
 	/**
@@ -217,7 +218,7 @@ class TenantUserLinkTest {
 		Kernel.KernelDiskState old = Kernel.KernelDiskState.newBuilder()
 				.addPeople(person().toBuilder().addDevices(device("cred-1")))
 				.addAllIdentityLinks(principalMap.proto().getIdentityLinksList())
-				.addTenantUserLinks(linkRow(PeopleTenant.NAMESPACE + "|" + personSubject(),
+				.addTenantUserLinks(linkRow(TestTenants.PEOPLE + "|" + personSubject(),
 						TENANT_NAMESPACE, TENANT_SUBJECT))
 				.build();
 		boot(old);
@@ -267,7 +268,7 @@ class TenantUserLinkTest {
 	 */
 	private void boot(Kernel.KernelDiskState snapshot) {
 		ClusterServer.restorePeople(snapshot, principalMap);
-		ClusterServer.migratePersonalPrincipals(snapshot, principalMap);
+		ClusterServer.migratePersonalPrincipals(snapshot, principalMap, TestTenants.PEOPLE);
 	}
 
 	/** One direction of a pre-kernel#4 link, as CreateTenantUserLink wrote it. */
@@ -325,7 +326,7 @@ class TenantUserLinkTest {
 	}
 
 	private Kernel.CreateTenantUserLinkResponse link(String nonceA, String nonceB) throws Exception {
-		return linkCall(request(nonceA, nonceB), PeopleTenant.NAMESPACE);
+		return linkCall(request(nonceA, nonceB), TestTenants.PEOPLE);
 	}
 
 	/** Calls the RPC with the named broker's own S2S token in the context. */
@@ -356,7 +357,7 @@ class TenantUserLinkTest {
 				.setSubject("whatever-the-broker-says")
 				.setBrokerKind(Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP)
 				.setClaims(idpClaims(APPLE_ISSUER, APPLE_SUB, null))
-				.build(), PeopleTenant.NAMESPACE);
+				.build(), TestTenants.PEOPLE);
 	}
 
 	private Tokenrequest.TokenMintResponse mint(

@@ -243,26 +243,21 @@ class TenantIdTest {
 		assertEquals(tid, configMap.getTenants(ACME).getTid());
 	}
 
-	// ---- Reserved tenants ---------------------------------------------------
+	// ---- The personal identity tenant (kernel#142) ---------------------------
 
+	/** It is an ordinary bootstrap tenant: the tid is the deployment's, kept on every boot. */
 	@Test
-	void peopleIs00000001() throws Exception {
-		PeopleTenant.seed(configMap, List.of());
+	void thePersonalIdentityTenantKeepsTheTidTheDeploymentGaveIt(@TempDir Path dir) throws Exception {
+		TestTenants.seedPeople(configMap, List.of());
+		TestTenants.seedPeople(configMap, List.of());
 
-		assertEquals("00000001", configMap.getTenants(PeopleTenant.NAMESPACE).getTid());
-		assertEquals(PeopleTenant.NAMESPACE, configMap.getTenantIds("00000001").getTenantNamespace());
-		PeopleTenant.seed(configMap, List.of());
-		assertEquals("00000001", configMap.getTenants(PeopleTenant.NAMESPACE).getTid());
-	}
-
-	@Test
-	void theReservedTidsSurviveARestart(@TempDir Path dir) throws Exception {
-		PeopleTenant.seed(configMap, List.of());
+		assertEquals(TestTenants.PEOPLE_TID, configMap.getTenants(TestTenants.PEOPLE).getTid());
+		assertEquals(TestTenants.PEOPLE, configMap.getTenantIds(TestTenants.PEOPLE_TID).getTenantNamespace());
+		assertTrue(configMap.getTenantIds("00000001").getTenantNamespace().isEmpty(), "no tenant holds a reserved tid");
 
 		ConfigMap after = restart(configMap, dir);
-		PeopleTenant.seed(after, List.of());
-
-		assertEquals("00000001", after.getTenants(PeopleTenant.NAMESPACE).getTid());
+		TestTenants.seedPeople(after, List.of());
+		assertEquals(TestTenants.PEOPLE_TID, after.getTenants(TestTenants.PEOPLE).getTid());
 	}
 
 	// ---- The bootstrap seed -------------------------------------------------
@@ -321,11 +316,11 @@ class TenantIdTest {
 		assertEquals(ACME, configMap.getTenantIds(acmeTid).getTenantNamespace());
 	}
 
+	/** No tenant name is reserved (kernel#142): "people" is seeded like any other. */
 	@Test
-	void aBootstrapEntryCannotNameAReservedTenant() {
-		assertThrows(ProtoException.class, () -> TenantAdminServiceImpl.seedBootstrapTenants(configMap,
-				List.of(bootstrap("people", "q1w2e3r4"))));
-		assertTrue(configMap.getTenants(PeopleTenant.NAMESPACE).getName().isEmpty());
+	void peopleIsAnOrdinaryBootstrapName() throws Exception {
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(bootstrap("people", "q1w2e3r4")));
+		assertEquals("q1w2e3r4", configMap.getTenants(TestTenants.PEOPLE).getTid());
 	}
 
 	/** A record from before tids takes the tid the bootstrap entry carries. */
@@ -348,7 +343,7 @@ class TenantIdTest {
 		assertEquals(ACME, TenantIds.topTenantOf(ACME));
 		assertEquals(ACME, TenantIds.topTenantOf(ACME + "/default"));
 		assertEquals(ACME, TenantIds.topTenantOf(ACME + "/prod/deeper"));
-		assertEquals(PeopleTenant.NAMESPACE, TenantIds.topTenantOf(PeopleTenant.NAMESPACE));
+		assertEquals(TestTenants.PEOPLE, TenantIds.topTenantOf(TestTenants.PEOPLE));
 		assertNull(TenantIds.topTenantOf("/system"));
 		assertNull(TenantIds.topTenantOf("/system/kernel"));
 		assertNull(TenantIds.topTenantOf("/"));

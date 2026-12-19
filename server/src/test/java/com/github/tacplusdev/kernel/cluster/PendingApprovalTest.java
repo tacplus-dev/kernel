@@ -104,7 +104,7 @@ class PendingApprovalTest {
 
 	@BeforeEach
 	void setUp() throws Exception {
-		PeopleTenant.seed(configMap, List.of());
+		TestTenants.seedPeople(configMap, List.of());
 		keyRotator = new KeyRotator(
 				3600, 86_400,
 				verifyingKeys::add,
@@ -112,7 +112,7 @@ class PendingApprovalTest {
 				() -> verifyingKeys,
 				null);
 		keyRotator.start();
-		delegates.add(delegate(PeopleTenant.NAMESPACE,
+		delegates.add(delegate(TestTenants.PEOPLE,
 				Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_DEVICE));
 		principalMap = new PrincipalMap(new InMemoryManager());
 		svc = new IdentityServiceImpl(
@@ -137,7 +137,8 @@ class PendingApprovalTest {
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
 				RELYING_PARTY);
-		personalIdentity = new PersonalIdentityServiceImpl(principalMap);
+		svc.setPersonalNamespace(TestTenants.PEOPLE);
+		personalIdentity = new PersonalIdentityServiceImpl(principalMap, TestTenants.PEOPLE);
 		passkey = Passkey.generate();
 		// The §3 ceremony: this passkey and this Apple login become a person with
 		// this device enrolled on their XID.
@@ -698,7 +699,7 @@ class PendingApprovalTest {
 	}
 
 	private Caller personCaller(String appleSub) {
-		return owner(PeopleTenant.NAMESPACE, personSubject(appleSub));
+		return owner(TestTenants.PEOPLE, personSubject(appleSub));
 	}
 
 	private String personSubject() {
@@ -715,7 +716,7 @@ class PendingApprovalTest {
 	}
 
 	private String personKey() {
-		return PeopleTenant.NAMESPACE + "|" + personSubject();
+		return TestTenants.PEOPLE + "|" + personSubject();
 	}
 
 	/**
@@ -764,7 +765,7 @@ class PendingApprovalTest {
 	private String brokerToken() {
 		ImmutableKey signingKey = keyRotator.getActiveSigningKey(KeyRotator.SigAlg.ED25519);
 		long now = Instant.now().getEpochSecond();
-		String subject = TenantServiceSubjects.of(configMap, TRUST_DOMAIN, PeopleTenant.NAMESPACE, BROKER_NAME);
+		String subject = TenantServiceSubjects.of(configMap, TRUST_DOMAIN, TestTenants.PEOPLE, BROKER_NAME);
 		TokenWrapper t = TokenWrapper.create()
 				.setIssuer(ISSUER)
 				.setSubject(subject)

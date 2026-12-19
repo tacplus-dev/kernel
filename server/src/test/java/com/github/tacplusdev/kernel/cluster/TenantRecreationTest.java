@@ -635,13 +635,16 @@ class TenantRecreationTest {
 
 	@Test
 	void directoryOnlyTracksTopLevelCustomerIds() throws Exception {
-		PeopleTenant.seed(configMap, List.of());
+		TestTenants.seedPeople(configMap, List.of());
 		TestTenants.create(impl, configMap, ACME + "/legacy");
 		var directory = new TenantDirectoryMap(manager);
 		snapshot.startDirectory(directory);
 		assertTrue(directory.getDirectory().getReady());
-		assertEquals(1, directory.getDirectory().getTenantsCount());
-		assertEquals(configMap.getTenants(ACME).getTid(), directory.getDirectory().getTenants(0).getTid());
+		// The personal identity tenant has an ordinary tid and is listed like any tenant (kernel#142).
+		assertEquals(java.util.Set.of(configMap.getTenants(ACME).getTid(), TestTenants.PEOPLE_TID),
+				directory.getDirectory().getTenantsList().stream().map(t -> t.getTid())
+						.collect(java.util.stream.Collectors.toSet()));
+		assertEquals(2, directory.getDirectory().getTenantsCount());
 	}
 
 	@Test

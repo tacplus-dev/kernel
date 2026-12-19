@@ -117,7 +117,8 @@ class DevicePrincipalTest {
 				.build());
 		principalMap = new PrincipalMap(new InMemoryManager());
 		graph = new KernelIdentityGraph(principalMap, () -> { }, () -> false);
-		// The people tenant's record, under its reserved tid: what a device token's
+		graph.setPersonalNamespace(TestTenants.PEOPLE);
+		// The people tenant's record, under the tid the deployment gave it: what a device token's
 		// tid claim is read from (kernel#32).
 		startWith(TestTenants.acmeAndPeople(), null);
 	}
@@ -145,6 +146,7 @@ class DevicePrincipalTest {
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
 				null, converted);
+		svc.setPersonalNamespace(TestTenants.PEOPLE);
 		// kernel#70: these sign-ins are about something else; every tenant has settings.
 		svc.setTenantSettings(TestTenants.ANY_SIGN_IN);
 	}
@@ -160,6 +162,7 @@ class DevicePrincipalTest {
 		people.putEntries("one", row.build());
 		var graph = new PeopleIdentityGraph(people, clock, OfflinePeopleConversionTest.noErasure(
 				() -> { throw new IllegalStateException("uncertain write"); }));
+		graph.setPersonalNamespace(TestTenants.PEOPLE);
 		for (int attempt = 0; attempt < 2; attempt++) {
 			assertEquals(io.grpc.Status.Code.UNAVAILABLE, assertThrows(IdentityServiceImpl.StatusException.class,
 					() -> graph.revokeDevice("one", key.credentialId)).toGrpcStatus().getCode());
@@ -191,7 +194,7 @@ class DevicePrincipalTest {
 			var writer = new IdentitySnapshot(disk.toString(), null, null, null, null, null, null, null,
 					List::of, people::proto);
 			writer.load();
-			var graph = writer.peopleGraph(people, clock);
+			var graph = writer.peopleGraph(people, clock, TestTenants.PEOPLE);
 			var files = OfflinePeopleConversionTest.capture(disk);
 			assertEquals(io.grpc.Status.Code.RESOURCE_EXHAUSTED, assertThrows(IdentityServiceImpl.StatusException.class,
 					() -> graph.mergePeople("one", "two", p -> { }, p -> true)).toGrpcStatus().getCode());
@@ -207,6 +210,7 @@ class DevicePrincipalTest {
 		var clock = new FlockClock("fixture", System::currentTimeMillis);
 		people.putEntries("one", FlockHelpers.flockNewPersonEntry("one", clock.now()));
 		var graph = new PeopleIdentityGraph(people, clock, OfflinePeopleConversionTest.noErasure(() -> { }));
+		graph.setPersonalNamespace(TestTenants.PEOPLE);
 		assertEquals(io.grpc.Status.Code.NOT_FOUND, assertThrows(IdentityServiceImpl.StatusException.class,
 				() -> graph.revokeDevice("one", "unknown")).toGrpcStatus().getCode());
 		for (int i = 0; i < KernelIdentityGraph.MAX_DEVICES_PER_PERSON; i++) {
@@ -264,8 +268,9 @@ class DevicePrincipalTest {
 			people.putEntries(xid, FlockHelpers.flockNewPersonEntry(xid, clock.now()));
 		}
 		var table = new PeopleIdentityGraph(people, clock, OfflinePeopleConversionTest.noErasure(() -> { }));
+		table.setPersonalNamespace(TestTenants.PEOPLE);
 		var config = new ConfigMap(new InMemoryManager());
-		PeopleTenant.seed(config, List.of());
+		TestTenants.seedPeople(config, List.of());
 		startWith(config, table);
 		var key = DeviceKey.generate("fixture-active");
 		var device = credential(key, "test");
@@ -313,8 +318,8 @@ class DevicePrincipalTest {
 		assertEquals("spiffe://" + TRUST_DOMAIN + "/users/" + xid, person);
 		for (TokenWrapper token : List.of(refresh, access)) {
 			assertEquals(person, token.getSubject());
-			assertEquals(PeopleTenant.NAMESPACE, token.getNamespace());
-			assertEquals(TenantIds.PEOPLE, token.getTid(), "a device token carries its tenant's tid");
+			assertEquals(TestTenants.PEOPLE, token.getNamespace());
+			assertEquals(TestTenants.PEOPLE_TID, token.getTid(), "a device token carries its tenant's tid");
 			assertEquals("cred-iphone", token.getCustomField(IdentityServiceImpl.CLAIM_DEVICE));
 			assertFalse(token.getNamespace().startsWith("/people/"));
 		}
@@ -615,6 +620,7 @@ class DevicePrincipalTest {
 	void deletingAMergedAccountErasesItsLinksAndKeysFromEverySnapshot(@TempDir Path dir) throws Exception {
 		IdentitySnapshot snapshot = onDisk(dir);
 		graph = new KernelIdentityGraph(principalMap, snapshot, () -> false);
+		graph.setPersonalNamespace(TestTenants.PEOPLE);
 		DeviceKey phone = DeviceKey.generate("phone-deleted");
 		String survivor = enrol("survivor-subject", phone);
 		String absorbed = graph.resolveOrCreate("google", "absorbed-subject").person().getXid();

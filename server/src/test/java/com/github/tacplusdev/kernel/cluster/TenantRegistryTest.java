@@ -235,7 +235,6 @@ class TenantRegistryTest {
 		for (Kernel.TenantRegistryEntry bad : List.of(
 				entry("", "acme", 1),
 				entry("00000009", "acme", 1),
-				entry(TID, "people", 1),
 				entry(TID, "acme", 1).toBuilder().setKubernetesNamespace("").build(),
 				entry(TID, "acme", 1).toBuilder().setServices(0,
 						Kernel.TenantRegistryService.newBuilder().setName("a/b").setKubernetesServiceAccount("x")).build(),
@@ -374,14 +373,15 @@ class TenantRegistryTest {
 	}
 
 	@Test
-	void bootstrapMustPinButFixedPeopleDoesNotNeedASeedId() {
-		PeopleTenant.seed(configMap, List.of());
-		var people = Kernel.Delegate.newBuilder().setTenantNamespace(PeopleTenant.NAMESPACE).setName("stratum").build();
-		var seed = Kernel.BootstrapTenant.newBuilder().setName("people").build();
+	void thePersonalIdentityTenantGetsNoDelegateException() {
+		TestTenants.seedPeople(configMap, List.of());
+		var people = Kernel.Delegate.newBuilder().setTenantNamespace(TestTenants.PEOPLE).setName("stratum").build();
+		var seed = Kernel.BootstrapTenant.newBuilder().setName("people").setTid(TestTenants.PEOPLE_TID).build();
 		var cfg = Kernel.Config.newBuilder().addTenants(seed).addDelegates(people).build();
 		TenantAdminServiceImpl.seedBootstrapTenants(configMap, cfg.getTenantsList());
 		registry.bindConfiguredDelegates(cfg);
-		assertEquals(List.of(people), registry.trustedDelegates());
+		assertEquals(List.of(), registry.trustedDelegates(),
+				"a name-only delegate is refused for the personal identity tenant as for any (kernel#142)");
 		var duplicate = Kernel.BootstrapTenant.newBuilder().setName("acme").setTid(TID).build();
 		assertThrows(ProtoException.class,
 				() -> TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(duplicate, duplicate)));

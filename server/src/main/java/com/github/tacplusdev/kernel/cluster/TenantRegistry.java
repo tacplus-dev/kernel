@@ -93,11 +93,6 @@ final class TenantRegistry {
 					continue;
 				}
 			} else {
-				if (pinned.isEmpty()) {
-					if (PeopleTenant.NAMESPACE.equals(ns)) {
-						pinned = TenantIds.PEOPLE;
-					}
-				}
 				if (pinned.isEmpty() || !pinned.equals(TenantIds.liveTid(configMap, ns))) {
 					continue;
 				}

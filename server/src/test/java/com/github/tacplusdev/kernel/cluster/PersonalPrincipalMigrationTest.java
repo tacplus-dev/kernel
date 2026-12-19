@@ -46,7 +46,7 @@ class PersonalPrincipalMigrationTest {
 	}
 
 	private static String personKey(String xid) {
-		return PeopleTenant.NAMESPACE + "|" + personSubject(xid);
+		return TestTenants.PEOPLE + "|" + personSubject(xid);
 	}
 
 	private static Kernel.PersonalCredential credential(String id, long revokedAtMs) {
@@ -78,7 +78,7 @@ class PersonalPrincipalMigrationTest {
 				.setXid(xid)
 				.setCreatedAtMs(1_700_000_000_000L)
 				.addMemberships(Kernel.PersonMembership.newBuilder()
-						.setTenantNamespace(PeopleTenant.NAMESPACE)
+						.setTenantNamespace(TestTenants.PEOPLE)
 						.setCreatedAtMs(1_700_000_000_000L))
 				.build();
 	}
@@ -106,7 +106,7 @@ class PersonalPrincipalMigrationTest {
 	private static PrincipalMap boot(Kernel.KernelDiskState snapshot) {
 		PrincipalMap map = new PrincipalMap(new InMemoryManager());
 		ClusterServer.restorePeople(snapshot, map);
-		ClusterServer.migratePersonalPrincipals(snapshot, map);
+		ClusterServer.migratePersonalPrincipals(snapshot, map, TestTenants.PEOPLE);
 		return map;
 	}
 
@@ -130,7 +130,7 @@ class PersonalPrincipalMigrationTest {
 		PrincipalMap map = new PrincipalMap(new InMemoryManager());
 		ClusterServer.restorePeople(snapshot.build(), map);
 		ClusterServer.PersonalPrincipalMigration result =
-				ClusterServer.migratePersonalPrincipals(snapshot.build(), map);
+				ClusterServer.migratePersonalPrincipals(snapshot.build(), map, TestTenants.PEOPLE);
 
 		assertEquals(new ClusterServer.PersonalPrincipalMigration(1, 2, 0, 2), result);
 		Kernel.Person alice = map.getPeople(ALICE);
@@ -164,7 +164,7 @@ class PersonalPrincipalMigrationTest {
 		PrincipalMap map = new PrincipalMap(new InMemoryManager());
 		ClusterServer.restorePeople(snapshot.build(), map);
 		ClusterServer.PersonalPrincipalMigration result =
-				ClusterServer.migratePersonalPrincipals(snapshot.build(), map);
+				ClusterServer.migratePersonalPrincipals(snapshot.build(), map, TestTenants.PEOPLE);
 
 		assertEquals(0, result.migrated());
 		assertEquals(5, result.dropped());
@@ -245,7 +245,7 @@ class PersonalPrincipalMigrationTest {
 		PrincipalMap afterRestart = new PrincipalMap(new InMemoryManager());
 		ClusterServer.restorePeople(written, afterRestart);
 		assertEquals(new ClusterServer.PersonalPrincipalMigration(0, 0, 0, 0),
-				ClusterServer.migratePersonalPrincipals(written, afterRestart));
+				ClusterServer.migratePersonalPrincipals(written, afterRestart, TestTenants.PEOPLE));
 		assertEquals(migrated.getPeople(ALICE), afterRestart.getPeople(ALICE),
 				"the person and their devices come back field-identical after a restart");
 	}
@@ -255,10 +255,10 @@ class PersonalPrincipalMigrationTest {
 	void nothingToMigrateIsANoop() throws Exception {
 		PrincipalMap map = new PrincipalMap(new InMemoryManager());
 		assertEquals(new ClusterServer.PersonalPrincipalMigration(0, 0, 0, 0),
-				ClusterServer.migratePersonalPrincipals(null, map));
+				ClusterServer.migratePersonalPrincipals(null, map, TestTenants.PEOPLE));
 		assertEquals(new ClusterServer.PersonalPrincipalMigration(0, 0, 0, 0),
 				ClusterServer.migratePersonalPrincipals(
-						Kernel.KernelDiskState.newBuilder().addPeople(person(ALICE)).build(), map));
+						Kernel.KernelDiskState.newBuilder().addPeople(person(ALICE)).build(), map, TestTenants.PEOPLE));
 	}
 
 	/**

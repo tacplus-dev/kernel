@@ -1172,8 +1172,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
         List<Kernel.BootstrapTenant> current = new ArrayList<>();
         for (var seed : tenants) {
             String ns = TENANTS_PREFIX + seed.getName();
-            if (!PeopleTenant.NAMESPACE.equals(ns)
-                    && TenantIds.isWellFormed(seed.getTid()) && !TenantIds.isReserved(seed.getTid())) {
+            if (TenantIds.isWellFormed(seed.getTid()) && !TenantIds.isReserved(seed.getTid())) {
                 String held = configMap.getTenants(ns).getTid();
                 if (configMap.getTenantIds(seed.getTid()).getTombstonedAtMs() != 0
                         || (!held.isEmpty() && !held.equals(seed.getTid()))) {
@@ -1199,9 +1198,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
      *
      * <p>Each seeded entry's {@code stratum_seed_members}, its tenant's Stratum
      * seed members, then replace the tenant's {@code TenantConfig.stratum} (kernel#34): derived
-     * state, so the bootstrap value wins on every boot, and none clears it. The
-     * reserved {@code people} tenant may be listed for its slice alone: its record
-     * is {@link PeopleTenant}'s, so the entry only names it, under no tid or its own.
+     * state, so the bootstrap value wins on every boot, and none clears it.
      */
     static void seedBootstrapTenants(ConfigMap configMap, List<Kernel.BootstrapTenant> tenants)
             throws ProtoException {
@@ -1215,15 +1212,11 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
         for (Kernel.BootstrapTenant t : tenants) {
             String ns = TENANTS_PREFIX + t.getName();
             try {
-                if (PeopleTenant.NAMESPACE.equals(ns)) {
-                    requirePeopleSliceOnly(configMap, t);
-                } else {
-                    if (t.getTid().isEmpty()) {
-                        throw new ProtoException(ProtoException.FAILED_PRECONDITION,
-                                "bootstrap tenant requires an immutable tid");
-                    }
-                    seedBootstrapTenant(configMap, ns, t);
+                if (t.getTid().isEmpty()) {
+                    throw new ProtoException(ProtoException.FAILED_PRECONDITION,
+                            "bootstrap tenant requires an immutable tid");
                 }
+                seedBootstrapTenant(configMap, ns, t);
                 seedStratumSlice(configMap, ns, Stratum.StratumTenantConfig.newBuilder()
                         .addAllSeedMembers(t.getStratumSeedMembersList())
                         .build());
@@ -1234,22 +1227,6 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
         if (!refused.isEmpty()) {
             throw new ProtoException(ProtoException.FAILED_PRECONDITION,
                     "bootstrap tenant(s) not seeded: " + String.join("; ", refused));
-        }
-    }
-
-    /**
-     * Refuses a bootstrap entry for the reserved {@code people} tenant that names
-     * any tid but its own, or comes before {@link PeopleTenant#seed} created it.
-     */
-    private static void requirePeopleSliceOnly(ConfigMap configMap, Kernel.BootstrapTenant t)
-            throws ProtoException {
-        if (!t.getTid().isEmpty() && !TenantIds.PEOPLE.equals(t.getTid())) {
-            throw new ProtoException(ProtoException.INVALID_ARGUMENT,
-                    "the reserved people tenant has tid " + TenantIds.PEOPLE + ", not " + t.getTid());
-        }
-        if (configMap.getTenants(PeopleTenant.NAMESPACE).getName().isEmpty()) {
-            throw new ProtoException(ProtoException.FAILED_PRECONDITION,
-                    "the reserved people tenant is not seeded");
         }
     }
 
@@ -1292,7 +1269,6 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
             throw new ProtoException(ProtoException.INVALID_ARGUMENT, "name must be one bare segment");
         }
         TenantIds.rejectTidShapedName(t.getName());
-        rejectReserved(ns);
         String given = t.getTid();
         if (!given.isEmpty() && (!TenantIds.isWellFormed(given) || TenantIds.isReserved(given))) {
             throw new ProtoException(ProtoException.INVALID_ARGUMENT,
@@ -1348,20 +1324,20 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
     }
 
     /**
-     * Refuses any write to a RESERVED tenant namespace.
+     * Refuses any write to the personal identity tenant's namespace
+     * ({@link TenantTypes#personalNamespace}), when the deployment declares one.
      *
-     * <p>{@code /tenants/people} is the reserved name (see {@link PeopleTenant}).
-     * Kernel creates it at boot under its fixed tid, so there is nothing here
-     * for an admin to create, reconfigure or delete — and the tenant
-     * deliberately has no admin, so the refusal is what makes that true rather
-     * than merely intended. A root-entitled caller passes the
+     * <p>The deployment's bootstrap tenants give that tenant, so there is
+     * nothing here for an admin to create, reconfigure or delete — and the
+     * tenant deliberately has no admin, so the refusal is what makes that true
+     * rather than merely intended. A root-entitled caller passes the
      * generated level-or-below check like any other namespace, which is exactly
      * why the check cannot live in the authorizer.
      */
-    private static void rejectReserved(String ns) throws ProtoException {
-        if (PeopleTenant.NAMESPACE.equals(ns)) {
+    private void rejectReserved(String ns) throws ProtoException {
+        if (ns.equals(tenantTypes.personalNamespace())) {
             throw new ProtoException(ProtoException.PERMISSION_DENIED,
-                    ns + " is a reserved tenant and is not administrable");
+                    ns + " is the personal identity tenant and is not administrable");
         }
     }
 

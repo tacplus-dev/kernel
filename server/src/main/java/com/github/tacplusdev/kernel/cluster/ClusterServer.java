@@ -292,14 +292,18 @@ public class ClusterServer {
 			if (!seedNames.add(seed.getName())) {
 				throw new IllegalArgumentException("Duplicate bootstrap tenant name");
 			}
-			if (!PeopleTenant.NAME.equals(seed.getName())
-					&& (!TenantIds.isWellFormed(seed.getTid()) || TenantIds.isReserved(seed.getTid()))) {
+			if (!TenantIds.isWellFormed(seed.getTid()) || TenantIds.isReserved(seed.getTid())) {
 				throw new IllegalArgumentException("A bootstrap tenant requires a permanent tid");
 			}
 		}
 		// Which tenants may exist is the deployment's declaration (tacplus#1273).
 		this.tenantTypes = TenantTypes.of(cfg.getTenantTypesList());
 		tenantTypes.checkBootstrap(cfg.getTenantsList());
+		// The fixed IdP set is the personal identity tenant's (kernel#142).
+		if (tenantTypes.personalNamespace() == null && cfg.getPeopleIdpCredentialsCount() != 0) {
+			throw new IllegalArgumentException(
+					"people_idp_credentials needs a tenant type that carries personal_identity");
+		}
 
 		this.grpcPort = cfg.getListener().getPort();
 		int hzPort = cfg.getHazelcastListener().getPort();
@@ -678,12 +682,6 @@ public class ClusterServer {
 				logger.warn("Failed to seed root cred_pairs: {}", e.getMessage());
 			}
 
-			// Create the RESERVED `people` tenant and write its fixed Apple/Google
-			// provider set into its oauth config slice. The platform knows this
-			// tenant exists ahead of time — that is the one deliberate special case
-			// (see PeopleTenant) — so it is seeded here rather than created through
-			// TenantAdmin, which refuses the name.
-			PeopleTenant.seed(kernelConfigMap, cfg.getPeopleIdpCredentialsList());
 			// The tenants the deployment lists, under the tids it gave them (the
 			// operator names their Kubernetes namespaces by tid before kernel
 			// runs). Then every tenant still without a tid — written by a kernel
@@ -697,6 +695,13 @@ public class ClusterServer {
 			// A declaration that would invalidate a tenant kernel holds (a type
 			// in use removed, a selection no longer allowed) stops kernel here.
 			tenantTypes.checkHeld(kernelConfigMap);
+			// The personal identity tenant, when a declared type carries the role,
+			// is one of those tenants: write its fixed IdP set into its oauth
+			// slice (see PersonalIdentityTenant). Kernel does not start without it.
+			String personalNamespace = tenantTypes.personalNamespace();
+			if (personalNamespace != null) {
+				PersonalIdentityTenant.seed(kernelConfigMap, personalNamespace, cfg.getPeopleIdpCredentialsList());
+			}
 			// The fleet's record of deleted tenants keeps nothing of its own:
 			// every start writes each tombstoned tid into it again (kernel#75).
 			try {
@@ -876,7 +881,7 @@ public class ClusterServer {
 			var proxyPolicyOpa = grpcClients.vservices().proxypolicyOpaEval();
 			KubernetesTokenVerifier kubernetesTokenVerifier = kubernetesTokenVerifier();
 
-			var peopleGraph = identitySnapshot.peopleGraph(people, peopleClock);
+			var peopleGraph = identitySnapshot.peopleGraph(people, peopleClock, tenantTypes.personalNamespace());
 			var identityService = new IdentityServiceImpl(
 					cfg.getDefaultTokenExpirySeconds(),
 					cfg.getAccessTokenLifetimeSeconds(),
@@ -927,6 +932,7 @@ public class ClusterServer {
 					webauthnRelyingParty(),
 					peopleGraph);
 			identityService.setPeopleSignupsPaused(configOverrides::peopleSignupsPaused);
+			identityService.setPersonalNamespace(tenantTypes.personalNamespace());
 			// The tenants' sign-in settings (kernel#70): each tenant's Stratum pushes
 			// its KernelTenantSettings over configpush.ConfigPush, admitted only from
 			// spiffe://<td>/tenants/<tid>/services/stratum for a tid the tenant
@@ -1106,7 +1112,7 @@ public class ClusterServer {
 			// only a root-namespace caller — which would refuse every tenant
 			// caller this service exists for. See the item's decision doc.
 			var personalIdentityImpl = new PersonalIdentityServiceImpl(
-					backendServers.services().getPrincipalMap());
+					backendServers.services().getPrincipalMap(), tenantTypes.personalNamespace());
 			var personalIdentityWrapper = new PersonalIdentity(personalIdentityImpl, kernelAuthorizer);
 			personalIdentityWrapper.setInstanceId(instanceName);
 			personalIdentityWrapper.setTracePublisher(tracePublisher::publish);
@@ -1517,8 +1523,8 @@ public class ClusterServer {
 	 * device principals a pre-#18 snapshot still carries move onto the XIDs their
 	 * device links name.
 	 *
-	 * <p>A principal is migrated when its live link edges into
-	 * {@code /tenants/people} name exactly one person who is still live
+	 * <p>A principal is migrated when its live link edges into the personal
+	 * identity tenant name exactly one person who is still live
 	 * (following a merge's redirect to the survivor): its credentials become that
 	 * person's {@code Person.devices}, keeping their ids, keys and revocation
 	 * marks. Every other principal — no live link, a link to more than one
@@ -1542,8 +1548,9 @@ public class ClusterServer {
 	 */
 	static PersonalPrincipalMigration migratePersonalPrincipals(
 			Kernel.KernelDiskState snapshot,
-			com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap principalState) {
-		String peoplePrefix = "/" + PEOPLE_ROOT_SEGMENT + "/";
+			com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap principalState,
+			@javax.annotation.Nullable String personalNamespace) {
+		String peoplePrefix = RETIRED_DEVICE_ROOT;
 		int migrated = 0;
 		int credentials = 0;
 		int dropped = 0;
@@ -1553,7 +1560,8 @@ public class ClusterServer {
 			for (Kernel.PersonalPrincipal principal
 					: snapshot == null ? List.<Kernel.PersonalPrincipal>of() : snapshot.getPersonalPrincipalsList()) {
 				String xid = principal.getDisabledAtMs() != 0 ? null
-						: linkedPerson(rows, peoplePrefix + principal.getPrincipalId() + "|", principalState);
+						: linkedPerson(rows, peoplePrefix + principal.getPrincipalId() + "|", principalState,
+								personalNamespace);
 				if (xid == null) {
 					dropped++;
 					continue;
@@ -1588,25 +1596,30 @@ public class ClusterServer {
 		return new PersonalPrincipalMigration(migrated, credentials, dropped, rows.size());
 	}
 
-	/** The retired device root's first segment; tacplus#131 removed it from the SPIFFE grammar. */
-	private static final String PEOPLE_ROOT_SEGMENT = "people";
+	/**
+	 * The retired device root, {@code /people/<pid>} (a root, never a tenant);
+	 * tacplus#131 removed it from the SPIFFE grammar.
+	 */
+	private static final String RETIRED_DEVICE_ROOT = "/people/";
 
 	/** {@code Person.devices}'s {@code assert_max_size}. */
 	private static final int MAX_DEVICES_PER_PERSON = 16;
 
 	/**
-	 * The XID a device principal's live edges into {@code /tenants/people} name,
-	 * following merge redirects, when they name exactly one live person; else null.
+	 * The XID a device principal's live edges into the personal identity tenant
+	 * name, following merge redirects, when they name exactly one live person;
+	 * else null, as always when there is no such tenant.
 	 */
 	private static String linkedPerson(List<Kernel.TenantUserLinks> rows, String deviceKeyPrefix,
-			com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap principalState) {
+			com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap principalState,
+			@javax.annotation.Nullable String personalNamespace) {
 		String found = null;
 		for (Kernel.TenantUserLinks row : rows) {
 			if (!row.getUserKey().startsWith(deviceKeyPrefix)) {
 				continue;
 			}
 			for (Kernel.TenantUserLink link : row.getLinksList()) {
-				if (link.getRevokedAtMs() != 0 || !PeopleTenant.NAMESPACE.equals(link.getPeerNamespace())) {
+				if (link.getRevokedAtMs() != 0 || !link.getPeerNamespace().equals(personalNamespace)) {
 					continue;
 				}
 				String xid = SpiffeIds.xidOf(link.getPeerSubject());

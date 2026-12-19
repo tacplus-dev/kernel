@@ -106,7 +106,7 @@ class CompanySignInBindingTest {
 				.build());
 		principalMap = new PrincipalMap(new InMemoryManager());
 		configMap = new ConfigMap(new InMemoryManager());
-		PeopleTenant.seed(configMap, List.of());
+		TestTenants.seedPeople(configMap, List.of());
 		TenantAdminServiceImpl admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { });
 		TestTenants.create(admin, configMap, ACME);
 		TestTenants.create(admin, configMap, GLOBEX);
@@ -136,6 +136,7 @@ class CompanySignInBindingTest {
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
 				null, backend);           // webauthnRelyingParty
+		svc.setPersonalNamespace(TestTenants.PEOPLE);
 		// kernel#70: a sign-in into a tenant needs the settings its Stratum pushed.
 		svc.setTenantSettings(TestTenants.ANY_SIGN_IN);
 	}
@@ -149,6 +150,7 @@ class CompanySignInBindingTest {
 		var people = new PeopleMap(new InMemoryManager());
 		var backend = new PeopleIdentityGraph(people, new FlockClock("fixture", System::currentTimeMillis),
 				OfflinePeopleConversionTest.noErasure(() -> { throw new AssertionError("unexpected save"); }));
+		backend.setPersonalNamespace(TestTenants.PEOPLE);
 		var before = principalMap.proto();
 		startWith(configMap, backend);
 		var refusal = assertThrows(ProtoException.class,
@@ -488,8 +490,8 @@ class CompanySignInBindingTest {
 		TokenWrapper access = TokenWrapper.parse(exchange(credential, ACME).getAccessToken().getBase64());
 		assertEquals(SpiffeIds.userSubject(TRUST_DOMAIN, mapping(ACME, ACME_SUB).getPairwiseId()),
 				access.getSubject(), "an exchanged tenant token carries the pairwise identifier too");
-		assertEquals(PeopleTenant.NAMESPACE, TokenWrapper.parse(
-				exchange(credential, PeopleTenant.NAMESPACE).getAccessToken().getBase64()).getNamespace(),
+		assertEquals(TestTenants.PEOPLE, TokenWrapper.parse(
+				exchange(credential, TestTenants.PEOPLE).getAccessToken().getBase64()).getNamespace(),
 				"the personal proof vouches people");
 
 		Kernel.CompanyMapping mapping = mapping(ACME, ACME_SUB);
@@ -498,8 +500,8 @@ class CompanySignInBindingTest {
 
 		assertEquals(ProtoException.PERMISSION_DENIED,
 				assertThrows(ProtoException.class, () -> exchange(credential, ACME)).getCode());
-		assertEquals(PeopleTenant.NAMESPACE, TokenWrapper.parse(
-				exchange(credential, PeopleTenant.NAMESPACE).getAccessToken().getBase64()).getNamespace(),
+		assertEquals(TestTenants.PEOPLE, TokenWrapper.parse(
+				exchange(credential, TestTenants.PEOPLE).getAccessToken().getBase64()).getNamespace(),
 				"the person's personal side is untouched");
 	}
 
@@ -512,7 +514,7 @@ class CompanySignInBindingTest {
 				complete(txn, true, true, BROKER_NAME).getTokens().getRefreshToken().getBase64());
 
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
-				() -> exchange(credential, PeopleTenant.NAMESPACE)).getCode());
+				() -> exchange(credential, TestTenants.PEOPLE)).getCode());
 	}
 
 	// ------------------------------------------------------------------
@@ -611,7 +613,7 @@ class CompanySignInBindingTest {
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
 				() -> companyLeg("/tenants/nobody", ACME_SUB, transaction(), BROKER_NAME)).getCode());
 		assertEquals(ProtoException.PERMISSION_DENIED, assertThrows(ProtoException.class,
-				() -> companyLeg(PeopleTenant.NAMESPACE, ACME_SUB, transaction(), BROKER_NAME)).getCode());
+				() -> companyLeg(TestTenants.PEOPLE, ACME_SUB, transaction(), BROKER_NAME)).getCode());
 	}
 
 	/** A deleted tenant's mappings and identifiers go with it. */
@@ -959,7 +961,7 @@ class CompanySignInBindingTest {
 			var writer = new IdentitySnapshot(target.toString(), null, null, null, null, null, null,
 					null, List::of, people::proto);
 			writer.loadWithCompanies(people, restored);
-			var graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis));
+			var graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis), TestTenants.PEOPLE);
 			// Equal records in a different registry do not convey volume ownership.
 			principalMap = new PrincipalMap(new InMemoryManager());
 			ClusterServer.restorePeople(conversion.residual(), principalMap);
@@ -991,7 +993,7 @@ class CompanySignInBindingTest {
 		var writer = new IdentitySnapshot(root.toString(), null, null, null, null, null, null,
 				null, List::of, people::proto);
 		var state = writer.loadWithCompanies(people, principalMap);
-		var graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis));
+		var graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis), TestTenants.PEOPLE);
 		if (grants) graph.setFirstLoginFence(OfflinePeopleConversionTest.grantsAfter(state.getFirstLoginFence()));
 		startWith(configMap, graph);
 		svc.setPeopleSignupsPaused(() -> false);
@@ -1061,7 +1063,7 @@ class CompanySignInBindingTest {
 			var result = complete(txn, true, true, BROKER_NAME);
 			var session = TokenWrapper.parse(result.getTokens().getRefreshToken().getBase64());
 			assertEquals(ProtoException.PERMISSION_DENIED,
-					assertThrows(ProtoException.class, () -> exchange(session, PeopleTenant.NAMESPACE)).getCode());
+					assertThrows(ProtoException.class, () -> exchange(session, TestTenants.PEOPLE)).getCode());
 			originalPair = mapping(ACME, ACME_SUB).getPairwiseId();
 			var original = graph.pairwiseId(originalPair).getXid();
 			assertEquals(0, graph.person(original).getLinksCount());
@@ -1122,7 +1124,7 @@ class CompanySignInBindingTest {
 			var writer = new IdentitySnapshot(root.toString(), null, null, null, null, null, null,
 					null, List::of, people::proto);
 			writer.loadWithCompanies(people, registry);
-			var graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis));
+			var graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis), TestTenants.PEOPLE);
 			graph.setSignupsPaused(() -> false);
 			graph.setFirstLoginFence(OfflinePeopleConversionTest.grantsAfter(0));
 			org.junit.jupiter.api.function.Executable insert =
@@ -1251,7 +1253,7 @@ class CompanySignInBindingTest {
 						return List.of();
 					}, people::proto);
 			writer.loadWithCompanies(people, principalMap);
-			var graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis));
+			var graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis), TestTenants.PEOPLE);
 			graph.setFirstLoginFence(OfflinePeopleConversionTest.grantsAfter(0));
 			graph.setSignupsPaused(() -> false);
 			var a = graph.resolveOrCreate("google", "first").person();
@@ -1284,7 +1286,7 @@ class CompanySignInBindingTest {
 					null, List::of, people::proto);
 			writer.loadWithCompanies(people, principalMap);
 			long past = System.currentTimeMillis() - IdentityServiceImpl.MERGE_REDIRECT_MS - 60_000;
-			var graph = writer.peopleGraph(people, new FlockClock("fixture", () -> past));
+			var graph = writer.peopleGraph(people, new FlockClock("fixture", () -> past), TestTenants.PEOPLE);
 			graph.setFirstLoginFence(OfflinePeopleConversionTest.grantsAfter(0));
 			startWith(configMap, graph);
 			svc.setPeopleSignupsPaused(() -> false);
@@ -1320,7 +1322,7 @@ class CompanySignInBindingTest {
 			var writer = new IdentitySnapshot(root.toString(), null, null, null, null, null, null,
 					null, List::of, people::proto);
 			writer.loadWithCompanies(people, principalMap);
-			var graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis));
+			var graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis), TestTenants.PEOPLE);
 			graph.setFirstLoginFence(OfflinePeopleConversionTest.grantsAfter(0));
 			startWith(configMap, graph);
 			svc.setPeopleSignupsPaused(() -> false);
@@ -1384,7 +1386,7 @@ class CompanySignInBindingTest {
 			var writer = new IdentitySnapshot(root.toString(), null, null, null, null, null, null,
 					null, List::of, people::proto);
 			writer.loadWithCompanies(people, principalMap);
-			var graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis));
+			var graph = writer.peopleGraph(people, new FlockClock("fixture", System::currentTimeMillis), TestTenants.PEOPLE);
 			graph.setFirstLoginFence(OfflinePeopleConversionTest.grantsAfter(0));
 			graph.setSignupsPaused(() -> false);
 			var a = graph.resolveOrCreate("google", "first").person();

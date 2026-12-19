@@ -10,7 +10,7 @@ import java.util.function.Function;
 import javax.annotation.Nullable;
 
 /**
- * Who controls an account a people-tenant login came from (kernel#26; roadmap
+ * Who controls an account a personal identity provider login came from (kernel#26; roadmap
  * {@code decisions/login-flow-panel-2026-10-29/SYNTHESIS.md}, point 4 and
  * Jody's answer D): classified by issuer and directory, never by provider and
  * never by email alone. A company account is never a personal link: it signs
@@ -45,7 +45,7 @@ final class AccountClass {
 	}
 
 	/**
-	 * Classifies a login through one of the people tenant's providers.
+	 * Classifies a login through one of the personal identity tenant's providers.
 	 *
 	 * <ul>
 	 *   <li>Google with {@code hd} (a Workspace account): company.</li>
@@ -68,7 +68,7 @@ final class AccountClass {
 				}
 				break;
 			case PEOPLE_IDP_PROVIDER_MICROSOFT: {
-				String directory = PeopleTenant.microsoftDirectory(issuer);
+				String directory = PersonalIdentityTenant.microsoftDirectory(issuer);
 				String tid = claim.apply("tid");
 				if (directory == null || tid == null || !directory.equalsIgnoreCase(tid)) {
 					return Kind.UNKNOWN;

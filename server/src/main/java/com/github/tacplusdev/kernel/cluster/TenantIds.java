@@ -32,9 +32,8 @@ import org.slf4j.LoggerFactory;
  *       {@code tenantdeletion.TenantDeletions} ({@link #recordDeletions}), from
  *       which a product service deletes what it holds for the tenant.</li>
  *   <li><b>Reserved:</b> every all-digit tid is the platform's, so a human
- *       recognises one at a glance. {@code people} is {@value #PEOPLE} in
- *       every deployment. A minted tid
- *       starts with a letter, so it can never fall in that range.</li>
+ *       recognises one at a glance; no tenant holds one (kernel#142). A minted
+ *       tid starts with a letter, so it can never fall in that range.</li>
  * </ul>
  */
 final class TenantIds {
@@ -42,9 +41,6 @@ final class TenantIds {
 	private static final Logger logger = LoggerFactory.getLogger(TenantIds.class);
 
 	static final String STALE_TID = "stale tenant incarnation";
-
-	/** The reserved {@code people} tenant's tid (see {@link PeopleTenant}). */
-	static final String PEOPLE = "00000001";
 
 	/** Every tenant namespace lies under it. */
 	private static final String TENANTS_PREFIX = "/tenants/";
@@ -118,8 +114,8 @@ final class TenantIds {
 	}
 
 	/**
-	 * Claims a GIVEN tid for {@code namespace}: a reserved tenant's fixed one, or
-	 * one the deployment's bootstrap config carries. Claiming the tid a live
+	 * Claims a GIVEN tid for {@code namespace}: one the deployment's bootstrap
+	 * config carries. Claiming the tid a live
 	 * {@code namespace} already holds is a no-op, so a seed can run at every
 	 * boot; a tid held by another tenant, or tombstoned, is refused.
 	 */

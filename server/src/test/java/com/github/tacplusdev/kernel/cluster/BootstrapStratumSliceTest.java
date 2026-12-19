@@ -136,29 +136,29 @@ class BootstrapStratumSliceTest {
 	}
 
 	@Test
-	void thePeopleTenantTakesItsSliceOnly() throws Exception {
-		PeopleTenant.seed(configMap, List.of());
-		Kernel.Tenant record = configMap.getTenants(PeopleTenant.NAMESPACE);
-		TenantConfigOuterClass.TenantConfig before = configMap.getTenantConfigs(PeopleTenant.NAMESPACE).getConfig();
+	void reSeedingThePersonalIdentityTenantKeepsItsIdpSlice() throws Exception {
+		TestTenants.seedPeople(configMap, List.of());
+		Kernel.Tenant record = configMap.getTenants(TestTenants.PEOPLE);
+		TenantConfigOuterClass.TenantConfig before = configMap.getTenantConfigs(TestTenants.PEOPLE).getConfig();
 
 		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(
-				bootstrap("people", "", seeds(member(0, "tac-dev-00000001")))));
+				bootstrap("people", TestTenants.PEOPLE_TID, seeds(member(0, "tac-dev-peop0001")))));
 		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(
-				bootstrap("people", TenantIds.PEOPLE, seeds(member(0, "tac-dev-00000001"), member(1, "tac-dev-00000001")))));
+				bootstrap("people", TestTenants.PEOPLE_TID, seeds(member(0, "tac-dev-peop0001"), member(1, "tac-dev-peop0001")))));
 
-		assertEquals(record, configMap.getTenants(PeopleTenant.NAMESPACE), "its record is PeopleTenant's alone");
-		TenantConfigOuterClass.TenantConfig after = configMap.getTenantConfigs(PeopleTenant.NAMESPACE).getConfig();
-		assertEquals(seeds(member(0, "tac-dev-00000001"), member(1, "tac-dev-00000001")), after.getStratum());
+		assertEquals(record, configMap.getTenants(TestTenants.PEOPLE), "a re-seed keeps the record");
+		TenantConfigOuterClass.TenantConfig after = configMap.getTenantConfigs(TestTenants.PEOPLE).getConfig();
+		assertEquals(seeds(member(0, "tac-dev-peop0001"), member(1, "tac-dev-peop0001")), after.getStratum());
 		assertEquals(before.getOauth(), after.getOauth());
 	}
 
 	@Test
 	void thePeopleTenantRefusesAnyOtherTid() throws Exception {
-		PeopleTenant.seed(configMap, List.of());
+		TestTenants.seedPeople(configMap, List.of());
 
 		assertThrows(ProtoException.class, () -> TenantAdminServiceImpl.seedBootstrapTenants(configMap,
 				List.of(bootstrap("people", "q1w2e3r4", seeds("p:5001")))));
-		assertFalse(configMap.getTenantConfigs(PeopleTenant.NAMESPACE).getConfig().hasStratum());
+		assertFalse(configMap.getTenantConfigs(TestTenants.PEOPLE).getConfig().hasStratum());
 	}
 
 	@Test

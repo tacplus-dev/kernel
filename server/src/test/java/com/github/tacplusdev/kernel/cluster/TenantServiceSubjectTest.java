@@ -33,7 +33,7 @@ class TenantServiceSubjectTest {
 	@BeforeEach
 	void setUp() throws Exception {
 		configMap = new ConfigMap(new InMemoryManager());
-		PeopleTenant.seed(configMap, List.of());
+		TestTenants.seedPeople(configMap, List.of());
 		admin = new TenantAdminServiceImpl(configMap, () -> TD, () -> { });
 		create(ACME);
 	}
@@ -76,13 +76,13 @@ class TenantServiceSubjectTest {
 		assertEquals(4, Spiffe.parseSpiffeId(subject).pathSegments.size(), subject);
 	}
 
-	/** The reserved, all-digit tids are legal in the grammar and resolve too. */
+	/** The personal identity tenant's service subject resolves like any tenant's (kernel#142). */
 	@Test
-	void aReservedTidSubjectResolves() throws Exception {
-		String subject = service(TenantIds.PEOPLE, "scotty");
+	void thePersonalIdentityTenantsSubjectResolves() throws Exception {
+		String subject = service(TestTenants.PEOPLE_TID, "scotty");
 
 		assertEquals(Spiffe.SubjectKind.SERVICE, Spiffe.parseSpiffeId(subject).subjectKind);
-		assertEquals(PeopleTenant.NAMESPACE, TenantIds.namespaceOfSubject(configMap, subject));
+		assertEquals(TestTenants.PEOPLE, TenantIds.namespaceOfSubject(configMap, subject));
 	}
 
 	@Test

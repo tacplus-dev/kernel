@@ -97,7 +97,13 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
     }
 
     // One graph (including the failed-write latch and clock) per live process volume claim.
-    synchronized PeopleIdentityGraph peopleGraph(PeopleMap people, FlockClock clock) {
+    /**
+     * The volume's one people writer, created on first call. {@code personalNamespace}
+     * is the personal identity tenant every new person joins (null: none, kernel#142);
+     * a later call must name the same map, clock and namespace.
+     */
+    synchronized PeopleIdentityGraph peopleGraph(PeopleMap people, FlockClock clock,
+            @javax.annotation.Nullable String personalNamespace) {
         requireClaim();
         synchronized (IdentitySnapshot.class) {
             if (peopleReader == null || claim == null || claim != volumeOwner || !claim.isOpen()) {
@@ -107,13 +113,14 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
                 throw DiskStoreException.invalidData("Company registry belongs to a different people table");
             }
             if (graph != null) {
-                if (!graph.boundTo(people, clock)) {
+                if (!graph.boundTo(people, clock, personalNamespace)) {
                     throw DiskStoreException.invalidData("People writer already bound to a different map or clock");
                 }
                 return graph;
             }
             if (graphBound) throw DiskStoreException.invalidData("Volume already has a people writer");
             graph = new PeopleIdentityGraph(people, clock, this, companies);
+            graph.setPersonalNamespace(personalNamespace);
             graphBound = true;
             return graph;
         }
@@ -691,7 +698,7 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
     }
 
     private static boolean directoryTenant(String ns) {
-        return ns.equals(TenantIds.topTenantOf(ns)) && !PeopleTenant.NAMESPACE.equals(ns);
+        return ns.equals(TenantIds.topTenantOf(ns));
     }
 
     private static Kernel.TenantDirectorySnapshot directoryOf(Kernel.KernelDiskState state) {

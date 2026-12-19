@@ -40,6 +40,7 @@ class XidAgeingTest {
 	void setUp() {
 		principalMap = new PrincipalMap(new InMemoryManager());
 		graph = new KernelIdentityGraph(principalMap, () -> { }, () -> false, now::get);
+		graph.setPersonalNamespace(TestTenants.PEOPLE);
 		ageing = new XidAgeing(graph, 0, now::get);
 	}
 

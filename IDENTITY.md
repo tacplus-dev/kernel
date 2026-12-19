@@ -1322,3 +1322,51 @@ unanimous ruling on tacplus#1273 (2026-12-19) put the declaration in kernel's st
 declarations that invalidate held tenants; bootstrap checks; `restore` as an ordinary name; no kernel source naming
 it) and `TenantTypesBootTest` (a kernel boots with zero types, and refuses to start once a type in use is removed or
 narrowed to a singleton, then boots again once it is declared back).
+
+## 2026-12-19 — People is a declared identity role (kernel#142)
+
+Panel ruling (Astra + Fable, unanimous, 2026-12-19), option (b): a tenant type may carry the personal identity role,
+and every People behaviour keys off that role, never off a tenant's name, path or tid.
+
+### What changed
+
+- **`TenantType.personal_identity`.** At most one declared type carries it, and that type must be a protected
+  singleton; kernel refuses to start otherwise. Its tenant is `/tenants/<type name>`.
+- **The tenant comes from the deployment's bootstrap tenants**, with the tid the deployment gives it. Kernel no
+  longer seeds `/tenants/people`, pins tid `00000001` or reserves the name. CreateTenant of the personal type is
+  refused (FAILED_PRECONDITION), and TenantAdmin refuses to configure or delete the tenant (PERMISSION_DENIED).
+  Kernel refuses to start when the role is declared and its tenant is neither held nor listed, and when
+  `people_idp_credentials` is set without the role. At start kernel replaces only the tenant's IdP oauth slice.
+- **Only a tenant of the personal type is the personal tenant**, and never an administered one: kernel refuses to
+  start when `/tenants/<type name>` is listed or held as another type, or holds cred_pairs. Kernel marks the tenant
+  record (`Tenant.personal_identity`) when it first seeds it and refuses to start once the role moves off a marked
+  tenant or is removed, because persons belong to it. The mark never clears and the tenant cannot be deleted, so once
+  seeded the role cannot be dropped, even with no persons: undoing it is migration work, not configuration. The type's name must be a valid SPIFFE tenant segment (not a
+  reserved tag such as `users`).
+- **Behaviours keyed off the role**: the personal credential namespace, account-link keys
+  (`<personal ns>|<subject>`), the unrouted sign-in default, a new person's personal membership, the
+  personal leg of a binding, device enrolment and device tokens, and the session credential namespace.
+- **No type carries the role** (the default): there is no personal tenant. An unrouted sign-in is refused
+  (FAILED_PRECONDITION) before anything is written; a routed sign-in works and its person has only that tenant's
+  membership; personal links, the binding personal leg and device enrolment are refused; a session exchange must
+  name its tenant; a session credential's namespace is `/users/<xid>`.
+- **The chassis carve-out** (a tacplus change, in its own PR). The carve-out let exactly one reserved tag, `people`,
+  be a tenant name. The tacplus change stops reserving `people` in every language, so the personal tenant, whatever
+  the deployment names it, is an ordinary `/tenants/<name>` to SPIFFE parsing, and kernel refuses a personal type
+  the grammar would reject. Nothing personal-specific is lost: the carve-out granted nothing but that one name. The
+  retired `/people/...` device root stays invalid. Reading "keys off the declared role" as "needs no name" is the
+  implementer's interpretation of the ruling, pending owner confirmation; the alternative, a chassis that reads the
+  role from config to exempt one reserved tag, would exempt a name the grammar no longer reserves.
+
+### Implementation choices within the ruling
+- **Config field names stay** (`people_idp_credentials`, `people_signups_paused`, `PeopleIdpProvider`): renaming
+  them is a wire change the ruling did not ask for.
+
+### Proof
+
+`TenantTypesTest` (role on one protected singleton; no role, no personal tenant; tenant only from bootstrap;
+no admin; held tenant must be named after the type and be of it; the role stays on the tenant it marked; no
+administered tenant becomes it; no reserved-tag type name; seed needs its tenant; no kernel source naming a built-in
+tenant), `TenantTypesBootTest` (role-only config refused, listed tenant boots and gets the oauth slice; credentials
+without the role refused) and `PeopleTenantMintTest` (no role: unrouted refused and nobody created, routed is the
+org's only; a personal type under another name carries every personal behaviour).

@@ -30,9 +30,9 @@ final class TenantServiceSubjects {
 					return row.getTid();
 				}
 			}
-			if (PeopleTenant.NAMESPACE.equals(tenantNamespace)) {
-				TenantIds.claim(configMap, TenantIds.PEOPLE, tenantNamespace);
-				return TenantIds.PEOPLE;
+			if (TestTenants.PEOPLE.equals(tenantNamespace)) {
+				TenantIds.claim(configMap, TestTenants.PEOPLE_TID, tenantNamespace);
+				return TestTenants.PEOPLE_TID;
 			}
 			return TenantIds.mint(configMap, tenantNamespace);
 		} catch (ProtoException e) {

@@ -3,6 +3,7 @@
 
 package com.github.tacplusdev.kernel.cluster;
 
+import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
 import com.github.tacplusdev.kernel.model.types.common.tenanttypes.Tenanttypes;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
@@ -17,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import javax.annotation.Nullable;
 
 /**
  * The tenant types a deployment declares ({@code Config.tenant_types},
@@ -34,10 +36,11 @@ import java.util.regex.Pattern;
  *   <li>Kernel does not start on a declaration that would invalidate a tenant
  *       it holds ({@link #checkHeld}): one of an undeclared type, a second of a
  *       singleton type, or a selection its type no longer allows.</li>
+ *   <li>At most one type carries {@code personal_identity}, and only a
+ *       singleton, protected one. Its tenant, named after it, is the personal
+ *       identity tenant ({@link #personalNamespace}); it comes only from the
+ *       deployment's bootstrap tenants.</li>
  * </ul>
- *
- * <p>The reserved {@code people} tenant has no type: kernel still seeds it
- * itself ({@link PeopleTenant}) until kernel#142 removes it.
  */
 final class TenantTypes {
 
@@ -48,20 +51,28 @@ final class TenantTypes {
 	private static final Pattern NAME = Pattern.compile("^[a-z][a-z0-9-]{0,62}$");
 
 	private final Map<String, Tenanttypes.TenantType> types;
+	/** The type carrying personal_identity, or null. */
+	@Nullable
+	private final Tenanttypes.TenantType personal;
 
 	private TenantTypes(Map<String, Tenanttypes.TenantType> types) {
 		this.types = types;
+		this.personal = types.values().stream().filter(Tenanttypes.TenantType::getPersonalIdentity)
+				.findFirst().orElse(null);
 	}
 
 	/**
 	 * Validates a deployment's declarations.
 	 *
 	 * @throws IllegalArgumentException for a malformed or duplicate name, an
-	 *         unset selection, a malformed or repeated service, or a SUBSET type
-	 *         with no service
+	 *         unset selection, a malformed or repeated service, a SUBSET type
+	 *         with no service, or personal_identity on more than one type, on
+	 *         one that is not a protected singleton, or on one whose tenant
+	 *         namespace the SPIFFE grammar refuses
 	 */
 	static TenantTypes of(List<Tenanttypes.TenantType> declared) {
 		Map<String, Tenanttypes.TenantType> types = new LinkedHashMap<>();
+		String personal = null;
 		for (Tenanttypes.TenantType type : declared) {
 			String name = type.getName();
 			if (!NAME.matcher(name).matches()) {
@@ -93,8 +104,42 @@ final class TenantTypes {
 				default -> throw new IllegalArgumentException("tenant type \"" + name
 						+ "\" must set selection to FIXED or SUBSET");
 			}
+			if (type.getPersonalIdentity()) {
+				if (!type.getSingleton() || !type.getProtected()) {
+					throw new IllegalArgumentException("tenant type \"" + name
+							+ "\" carries personal_identity and so must be singleton and protected");
+				}
+				if (personal != null) {
+					throw new IllegalArgumentException("tenant types \"" + personal + "\" and \"" + name
+							+ "\" both carry personal_identity; at most one type may");
+				}
+				// Its tenant is /tenants/<name>, which every person's token names: the
+				// chassis grammar must accept it (no reserved tag is a tenant name).
+				String ns = TENANTS_PREFIX + name;
+				String refused;
+				try {
+					refused = Spiffe.normalizeNamespace(ns).equals(ns) ? null : "it normalises otherwise";
+				} catch (IllegalArgumentException e) {
+					refused = e.getMessage();
+				}
+				if (refused != null) {
+					throw new IllegalArgumentException("tenant type \"" + name + "\" carries personal_identity, but "
+							+ ns + " is not a valid tenant namespace: " + refused);
+				}
+				personal = name;
+			}
 		}
 		return new TenantTypes(Map.copyOf(types));
+	}
+
+	/**
+	 * The personal identity tenant's namespace, {@code /tenants/<name>} of the
+	 * type carrying {@code personal_identity}, or null when no type does: then
+	 * kernel has no personal identity tenant.
+	 */
+	@Nullable
+	String personalNamespace() {
+		return personal == null ? null : TENANTS_PREFIX + personal.getName();
 	}
 
 	/**
@@ -103,8 +148,10 @@ final class TenantTypes {
 	 *
 	 * @param heldTypes the tenant_type of every live top-level tenant
 	 * @throws ProtoException INVALID_ARGUMENT for no type, or a selection its
-	 *         type does not allow; FAILED_PRECONDITION for an undeclared type;
-	 *         ALREADY_EXISTS for a second tenant of a singleton type
+	 *         type does not allow; FAILED_PRECONDITION for an undeclared type, or
+	 *         the personal identity type, whose tenant only the deployment's
+	 *         bootstrap tenants give; ALREADY_EXISTS for a second tenant of a
+	 *         singleton type
 	 */
 	void admit(String typeName, List<String> services, Collection<String> heldTypes) throws ProtoException {
 		if (typeName.isEmpty()) {
@@ -114,6 +161,10 @@ final class TenantTypes {
 		if (type == null) {
 			throw new ProtoException(ProtoException.FAILED_PRECONDITION,
 					"tenant type \"" + typeName + "\" is not declared by this deployment");
+		}
+		if (type.getPersonalIdentity()) {
+			throw new ProtoException(ProtoException.FAILED_PRECONDITION, "tenant type \"" + typeName
+					+ "\" carries personal_identity: its tenant comes only from the deployment's bootstrap tenants");
 		}
 		String refused = refusedSelection(type, services);
 		if (refused != null) {
@@ -141,11 +192,11 @@ final class TenantTypes {
 	/**
 	 * Checks the deployment's bootstrap tenants against the declarations,
 	 * before kernel seeds any: each that names a type names a declared one and
-	 * a selection it allows, and a singleton type is listed once. An entry
-	 * naming no type only pins the tid and carries the Stratum seeds of a
-	 * tenant kernel already holds; one kernel does not hold is seeded untyped
-	 * and refused by {@link #checkHeld}. The {@code people} entry carries no
-	 * type.
+	 * a selection it allows, a singleton type is listed once, and the personal
+	 * identity type's tenant is named after it. An entry naming no type only
+	 * pins the tid and carries the Stratum seeds of a tenant kernel already
+	 * holds; one kernel does not hold is seeded untyped and refused by
+	 * {@link #checkHeld}.
 	 *
 	 * @throws IllegalArgumentException naming every entry refused
 	 */
@@ -154,16 +205,10 @@ final class TenantTypes {
 		Map<String, List<String>> byType = new HashMap<>();
 		for (Kernel.BootstrapTenant t : tenants) {
 			String ns = TENANTS_PREFIX + t.getName();
-			if (PeopleTenant.NAMESPACE.equals(ns)) {
-				if (!t.getTenantType().isEmpty() || t.getServicesCount() != 0) {
-					problems.add(ns + ": the reserved people tenant has no type");
-				}
-				continue;
-			}
 			if (t.getTenantType().isEmpty() && t.getServicesCount() == 0) {
 				continue;
 			}
-			String problem = problemOf(t.getTenantType(), t.getServicesList());
+			String problem = problemOf(ns, t.getTenantType(), t.getServicesList());
 			if (problem != null) {
 				problems.add(ns + ": " + problem);
 			} else {
@@ -181,8 +226,9 @@ final class TenantTypes {
 	 * Checks every live top-level tenant kernel holds against the
 	 * declarations, so a declaration that would invalidate one (removing a type
 	 * in use, making a type with two tenants a singleton, dropping a service a
-	 * tenant selected, changing a selection mode in use) stops kernel instead of
-	 * taking effect.
+	 * tenant selected, changing a selection mode in use, moving personal_identity
+	 * onto a type whose tenant is named otherwise, or off the tenant it marked)
+	 * stops kernel instead of taking effect.
 	 *
 	 * @throws IllegalStateException naming every tenant the declarations invalidate
 	 */
@@ -192,10 +238,10 @@ final class TenantTypes {
 		for (Map.Entry<String, Kernel.Tenant> held : heldTenants(configMap).entrySet()) {
 			String ns = held.getKey();
 			Kernel.Tenant tenant = held.getValue();
-			if (PeopleTenant.NAMESPACE.equals(ns)) {
-				continue;
-			}
-			String problem = problemOf(tenant.getTenantType(), tenant.getServicesList());
+			String problem = tenant.getPersonalIdentity() && !ns.equals(personalNamespace())
+					? "it is the personal identity tenant persons belong to: no other tenant type, or none, may "
+							+ "take personal_identity from \"" + tenant.getTenantType() + "\" while kernel holds it"
+					: problemOf(ns, tenant.getTenantType(), tenant.getServicesList());
 			if (problem != null) {
 				problems.add(ns + ": " + problem);
 			} else {
@@ -230,13 +276,21 @@ final class TenantTypes {
 		return held;
 	}
 
-	private String problemOf(String typeName, List<String> services) {
+	private String problemOf(String ns, String typeName, List<String> services) {
 		if (typeName.isEmpty()) {
 			return "no tenant_type";
 		}
 		Tenanttypes.TenantType type = types.get(typeName);
 		if (type == null) {
 			return "tenant type \"" + typeName + "\" is not declared";
+		}
+		if (personal != null && ns.equals(personalNamespace()) && !typeName.equals(personal.getName())) {
+			return "the personal identity tenant is of tenant type \"" + personal.getName() + "\", not \""
+					+ typeName + "\"";
+		}
+		if (type.getPersonalIdentity() && !ns.equals(TENANTS_PREFIX + typeName)) {
+			return "tenant type \"" + typeName + "\" carries personal_identity: its tenant is "
+					+ TENANTS_PREFIX + typeName;
 		}
 		return refusedSelection(type, services);
 	}

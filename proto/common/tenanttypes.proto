@@ -28,6 +28,15 @@ message TenantType {
   repeated string services = 4 [(spec.assert_max_size) = 64];
   // selection says how a tenant's services follow from services. Required.
   TenantServiceSelection selection = 5;
+  // personal_identity makes the type's one tenant the deployment's personal
+  // identity tenant (kernel#142): the tenant every person belongs to, where a
+  // sign-in no tenant routes lands, whose namespace a session credential and
+  // a person's link keys name. The tenant is named after the type,
+  // /tenants/<name>, comes from the deployment's bootstrap tenants, and has no
+  // admin. Only a singleton, protected type may carry it, and at most one
+  // type does. With none, kernel has no personal identity tenant: a sign-in
+  // must be routed to a tenant.
+  bool personal_identity = 6;
 }
 
 // TenantServiceSelection says how a tenant of a type selects its services.

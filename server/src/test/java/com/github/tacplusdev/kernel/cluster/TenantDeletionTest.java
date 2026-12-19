@@ -115,7 +115,7 @@ class TenantDeletionTest {
 		configMap = new ConfigMap(new InMemoryManager());
 		principalMap = new PrincipalMap(new InMemoryManager());
 		workloadMap = new WorkloadMap(new InMemoryManager());
-		PeopleTenant.seed(configMap, List.of());
+		TestTenants.seedPeople(configMap, List.of());
 		svc = new IdentityServiceImpl(
 				3600, 900, 86_400, 86_400, 86_400,
 				keyRotator,
@@ -139,6 +139,7 @@ class TenantDeletionTest {
 						ACME_K8S_NS, SERVICE_NAME, List.of(KERNEL_AUDIENCE))),
 				KERNEL_AUDIENCE,
 				null);           // webauthnRelyingParty (fail closed)
+		svc.setPersonalNamespace(TestTenants.PEOPLE);
 		// kernel#70: these sign-ins are about something else; every tenant has settings.
 		svc.setTenantSettings(TestTenants.ANY_SIGN_IN);
 		deletions = new TenantDeletionsMap(new InMemoryManager());
@@ -195,7 +196,7 @@ class TenantDeletionTest {
 				Tokenrequest.X509MintRequest.newBuilder().setAud("kernel").build())));
 
 		// Already-issued tokens are left to expire; the person's other tenants mint on.
-		assertEquals(PeopleTenant.NAMESPACE, accessToken(exchange(credential, "")).getNamespace());
+		assertEquals(TestTenants.PEOPLE, accessToken(exchange(credential, "")).getNamespace());
 		opaNamespace = BETA_NS;
 		assertEquals(BETA_NS, accessToken(tenantIdpLogin()).getNamespace());
 	}
@@ -211,7 +212,7 @@ class TenantDeletionTest {
 		opaNamespace = BETA_NS;
 		personLogin();
 		Kernel.Person before = googlePerson();
-		assertEquals(List.of(PeopleTenant.NAMESPACE, ACME_NS, BETA_NS), membershipsOf(before));
+		assertEquals(List.of(TestTenants.PEOPLE, ACME_NS, BETA_NS), membershipsOf(before));
 
 		deleteAcme();
 
@@ -219,11 +220,11 @@ class TenantDeletionTest {
 		assertEquals(before.getXid(), after.getXid());
 		assertEquals(before.getLinksList(), after.getLinksList());
 		assertEquals(0, after.getDeletedAtMs());
-		assertEquals(List.of(PeopleTenant.NAMESPACE, BETA_NS), membershipsOf(after));
+		assertEquals(List.of(TestTenants.PEOPLE, BETA_NS), membershipsOf(after));
 
 		opaNamespace = ACME_NS;
 		assertDeleted(this::personLogin);
-		assertEquals(List.of(PeopleTenant.NAMESPACE, BETA_NS), membershipsOf(googlePerson()),
+		assertEquals(List.of(TestTenants.PEOPLE, BETA_NS), membershipsOf(googlePerson()),
 				"a login routed into the deleted tenant writes nothing");
 		assertEquals(1, principalMap.proto().getPeopleCount());
 	}

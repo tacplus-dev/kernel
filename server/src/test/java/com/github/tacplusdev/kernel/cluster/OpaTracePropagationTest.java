@@ -103,6 +103,7 @@ class OpaTracePropagationTest {
 				null,            // kubernetesTokenVerifier
 				null,            // kubernetesTokenAudience
 				null);           // webauthnRelyingParty (fail closed)
+		identityService.setPersonalNamespace(TestTenants.PEOPLE);
 		// kernel#70: these sign-ins are about something else; every tenant has settings.
 		identityService.setTenantSettings(TestTenants.ANY_SIGN_IN);
 	}
@@ -429,7 +430,7 @@ class OpaTracePropagationTest {
 	/** Links a second provider identity to the person {@code credential} names, as Link writes it. */
 	private void linkToTheSamePerson(TokenWrapper credential, String issuer, String sub) throws Exception {
 		String xid = SessionCredential.xidOf(credential);
-		String idpId = PeopleTenant.idpId(PeopleTenant.providerForIssuer(issuer));
+		String idpId = PersonalIdentityTenant.idpId(PersonalIdentityTenant.providerForIssuer(issuer));
 		String key = IdentityServiceImpl.identityLinkKey(idpId, sub);
 		principalMap.putIdentityLinks(key, Kernel.IdentityLinkRow.newBuilder()
 				.setLinkKey(key).setXid(xid).build());

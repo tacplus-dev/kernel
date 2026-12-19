@@ -95,7 +95,7 @@ class TenantSignInSettingsTest {
 				.build());
 		principalMap = new PrincipalMap(new InMemoryManager());
 		configMap = new ConfigMap(new InMemoryManager());
-		PeopleTenant.seed(configMap, List.of());
+		TestTenants.seedPeople(configMap, List.of());
 		registry = new TenantRegistry(configMap, () -> { });
 		registry.apply(Kernel.TenantRegistryEntry.newBuilder()
 				.setTid(TID)
@@ -130,6 +130,7 @@ class TenantSignInSettingsTest {
 				null,            // kubernetesTokenVerifier
 				KERNEL_AUDIENCE,
 				null);           // webauthnRelyingParty (fail closed)
+		svc.setPersonalNamespace(TestTenants.PEOPLE);
 		startKernel();
 	}
 
@@ -228,7 +229,7 @@ class TenantSignInSettingsTest {
 
 		Tokenrequest.TokenMintResponse resp = login(GOOGLE_ISSUER, GOOGLE_SUB);
 
-		assertEquals(PeopleTenant.NAMESPACE, TokenWrapper.parse(resp.getAccessToken().getBase64()).getNamespace());
+		assertEquals(TestTenants.PEOPLE, TokenWrapper.parse(resp.getAccessToken().getBase64()).getNamespace());
 	}
 
 	@Test

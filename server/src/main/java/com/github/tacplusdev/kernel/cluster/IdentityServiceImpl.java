@@ -386,6 +386,13 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 */
 	private volatile java.util.function.BooleanSupplier peopleSignupsPaused = () -> false;
 	/**
+	 * The personal identity tenant ({@link TenantTypes#personalNamespace}), or
+	 * null when the deployment declares none (kernel#142): then a sign-in must
+	 * be routed to a tenant, and nothing personal is minted. None until wired.
+	 */
+	@Nullable
+	private volatile String personalNamespace;
+	/**
 	 * A tenant's pushed sign-in settings by namespace, null while kernel holds
 	 * none ({@link #setTenantSettings}): none until wired, so a sign-in into a
 	 * tenant fails closed.
@@ -589,6 +596,30 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	void setPeopleSignupsPaused(java.util.function.BooleanSupplier peopleSignupsPaused) {
 		this.peopleSignupsPaused = peopleSignupsPaused;
 		if (identityGraph instanceof PeopleIdentityGraph converted) converted.setSignupsPaused(peopleSignupsPaused);
+	}
+
+	/**
+	 * Wires the personal identity tenant, {@code null} for none; see
+	 * {@link #personalNamespace}. The identity graph gives every person it
+	 * creates from now on that tenant's membership.
+	 */
+	void setPersonalNamespace(@Nullable String namespace) {
+		this.personalNamespace = namespace;
+		identityGraph.setPersonalNamespace(namespace);
+	}
+
+	/**
+	 * The personal identity tenant.
+	 *
+	 * @throws StatusException FAILED_PRECONDITION when the deployment declares none
+	 */
+	private String requirePersonalNamespace() throws StatusException {
+		String namespace = personalNamespace;
+		if (namespace == null) {
+			throw new StatusException(Status.FAILED_PRECONDITION, "this deployment has no personal identity "
+					+ "tenant (no tenant type carries personal_identity): a sign-in must be routed to a tenant");
+		}
+		return namespace;
 	}
 
 	/**
@@ -994,18 +1025,22 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		Kernel.Delegate broker = requireBrokerDelegate(callerSub, brokerKind);
 		Struct brokerClaims = request.getClaims();
 		boolean companySignIn = claimString(brokerClaims, CLAIM_SIGNIN_TENANT) != null;
-		boolean peopleProvider = PeopleTenant.providerForIssuer(claimString(brokerClaims, "origin_iss")) != null;
+		boolean peopleProvider = PersonalIdentityTenant.providerForIssuer(claimString(brokerClaims, "origin_iss")) != null;
 		if (SIGNIN_LEG_LINK.equals(claimString(brokerClaims, CLAIM_SIGNIN_LEG))
 				&& (brokerKind != Tokenrequest.AuthBrokerKind.AUTH_BROKER_KIND_IDP || companySignIn || !peopleProvider)) {
 			throw linkRefused(Status.PERMISSION_DENIED, PersonalLinkRefusal.PERSONAL_LINK_REFUSAL_COMPANY_LEG,
 					"a personal link requires a sign-in through a people provider");
+		}
+		if (SIGNIN_LEG_LINK.equals(claimString(brokerClaims, CLAIM_SIGNIN_LEG))) {
+			// A personal link vouches the personal identity tenant.
+			requirePersonalNamespace();
 		}
 		switch (brokerKind) {
 			case AUTH_BROKER_KIND_IDP:
 				// The broker validated the IdP assertion itself; kernel trusts the
 				// attestation and carries the broker in azp.
 				//
-				// A login through one of the people providers (PeopleTenant's fixed
+				// A login through one of the people providers (PersonalIdentityTenant's fixed
 				// table, matched on the verified origin_iss) is a PERSON: the subject
 				// is the XID the (idp_id, sub) link resolves to — created on first
 				// sight — never request.subject. The issuer selects the arm, not the
@@ -1050,8 +1085,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	/**
 	 * The {@code AUTH_BROKER_KIND_DEVICE} arm: possession of a device key
 	 * enrolled on a person ({@code Person.devices}), verified by kernel, mints
-	 * that PERSON's token — {@code sub = spiffe://<td>/users/<xid>}, namespace
-	 * {@code /tenants/people}, the people tenant every person belongs to — with
+	 * that PERSON's token — {@code sub = spiffe://<td>/users/<xid>}, in the
+	 * personal identity tenant every person belongs to — with
 	 * the device named by the {@code device} claim. A device is a credential of
 	 * the XID, not a principal of its own (tacplus#131 retired {@code /people}).
 	 *
@@ -1069,6 +1104,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 */
 	private Tokenrequest.TokenMintResponse mintDevicePersonalToken(
 			Tokenrequest.MintUserTokenRequest request, String callerSub) throws StatusException {
+		String personal = requirePersonalNamespace();
 		EnrolledDevice device = verifyDeviceProof(request.getProofToken());
 		String xid = device.person().getXid();
 		// The person's generation rides the token, as it rides a session
@@ -1083,7 +1119,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		return mintUserTokenInternal(
 				SpiffeIds.userSubject(trustDomainReader.get(), xid),
 				claims, request.getExp(), request.getTraceId(), callerSub,
-				request.getOfflineAccess(), PeopleTenant.NAMESPACE);
+				request.getOfflineAccess(), personal);
 	}
 
 	/**
@@ -1091,7 +1127,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 * step 1): a login through one of the fixed people providers resolves to a
 	 * PERSON — {@code spiffe://<td>/users/<xid>} — through the
 	 * {@code (idp_id, provider_subject)} link, created on first sight together
-	 * with the XID and its {@code people} membership. Same human, same XID, from
+	 * with the XID and its personal identity tenant membership, when the
+	 * deployment declares that tenant. Same human, same XID, from
 	 * any device, browser or provider identity linked to it.
 	 *
 	 * <p>Nothing identifying is taken from the request except the claims the
@@ -1103,24 +1140,27 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 *
 	 * <p>OPA is asked ONCE, for the tenant the login routes to (the claim
 	 * matchers) and for entitlements. The tenants this login vouches for are
-	 * that tenant, if any, plus {@code people}, which every login activates. The
-	 * token minted is the org's when one is routed — an org login activates the
-	 * org AND people — and {@code people}'s otherwise: a login no tenant routes
-	 * is a person, not a refusal. The namespace is stamped here from kernel's
-	 * own resolution, never read back out of OPA by mintUserTokenInternal.
+	 * that tenant, if any, plus the personal identity tenant, if the deployment
+	 * declares one (kernel#142), which every login activates. The token minted
+	 * is the org's when one is routed — an org login activates the org AND the
+	 * personal identity tenant — and the personal identity tenant's otherwise: a
+	 * login no tenant routes is a person, not a refusal, unless the deployment
+	 * declares no personal identity tenant, when it is refused before any write.
+	 * The namespace is stamped here from kernel's own resolution, never read
+	 * back out of OPA by mintUserTokenInternal.
 	 */
 	private Tokenrequest.TokenMintResponse mintPersonToken(
 			Tokenrequest.MintUserTokenRequest request, String callerSub) throws StatusException {
 		Struct claims = relayedClaims(request.getClaims());
 		String issuer = claimString(claims, "origin_iss");
-		Kernel.PeopleIdpProvider provider = issuer == null ? null : PeopleTenant.providerForIssuer(issuer);
+		Kernel.PeopleIdpProvider provider = issuer == null ? null : PersonalIdentityTenant.providerForIssuer(issuer);
 		String providerSubject = provider == null ? null
-				: PeopleTenant.providerSubject(provider, issuer, key -> claimString(claims, key));
+				: PersonalIdentityTenant.providerSubject(provider, issuer, key -> claimString(claims, key));
 		if (provider == null || providerSubject == null) {
 			throw new StatusException(Status.UNAUTHENTICATED,
 					"people login carries no verified subject claims for its provider");
 		}
-		String idpId = PeopleTenant.idpId(provider);
+		String idpId = PersonalIdentityTenant.idpId(provider);
 		String leg = claimString(claims, CLAIM_SIGNIN_LEG);
 		if (SIGNIN_LEG_LINK.equals(leg)) {
 			recordPersonalLinkLeg(claims, provider, issuer, idpId, providerSubject, callerSub);
@@ -1128,7 +1168,9 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		}
 		if (SIGNIN_LEG_BINDING.equals(leg)) {
 			// The binding step's personal leg mints nothing: the session comes
-			// from MintBoundSignIn, once the person has confirmed.
+			// from MintBoundSignIn, once the person has confirmed. Its proof
+			// vouches the personal identity tenant.
+			requirePersonalNamespace();
 			recordPersonalBindingLeg(claims, provider, issuer, idpId, providerSubject, callerSub);
 			return Tokenrequest.TokenMintResponse.getDefaultInstance();
 		}
@@ -1136,7 +1178,10 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		Userentitlements.EntitlementEvalResult opaResult =
 				resolveEntitlementsViaOpa(claims, request.getTraceId());
 		String routedTenant = opaResult.getNamespace();
-		String namespace = routedTenant.isEmpty() ? PeopleTenant.NAMESPACE : routedTenant;
+		// A login no tenant routes lands in the personal identity tenant, and
+		// with none is refused before any write (kernel#142).
+		String personal = personalNamespace;
+		String namespace = routedTenant.isEmpty() ? requirePersonalNamespace() : routedTenant;
 		// Before any write: a login routed into a deleted tenant (a claim matcher
 		// left behind in policy) creates no person and no membership, nor does one
 		// into a tenant whose settings kernel does not hold or do not offer this
@@ -1154,8 +1199,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		// The proof records what this login vouched for, now, never re-derived
 		// at the exchange: an org login vouches the org AND people; a personal
 		// login vouches people only.
-		List<String> tenants = routedTenant.isEmpty()
-				? List.of(PeopleTenant.NAMESPACE) : List.of(routedTenant, PeopleTenant.NAMESPACE);
+		List<String> tenants = routedTenant.isEmpty() ? List.of(namespace)
+				: personal == null ? List.of(routedTenant) : List.of(routedTenant, personal);
 		return mintSessionCredential(person, idpId, providerSubject, tenants, namespace, claims,
 				first, request, callerSub, opaResult);
 	}
@@ -1377,7 +1422,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 * resolves to (made with that link when it has none), or with
 	 * {@code skip_personal} to a new person with no personal link, and the
 	 * session is minted: the company proof, vouching the tenant only, and the
-	 * personal one, vouching {@code people}. A re-bind never makes a new person.
+	 * personal one, vouching the personal identity tenant. A re-bind never makes
+	 * a new person.
 	 */
 	private Kernel.MintBoundSignInResponse doMintBoundSignIn(
 			Kernel.MintBoundSignInRequest request) throws StatusException {
@@ -1395,6 +1441,9 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 				throw new StatusException(Status.NOT_FOUND, "no sign-in binding is open for this transaction");
 			}
 			personal = !request.getSkipPersonal() && !binding.getPersonalIdpId().isEmpty();
+			if (personal) {
+				requirePersonalNamespace();
+			}
 			String email = claimString(binding.getCompanyClaims(), "email");
 			view = Kernel.MintBoundSignInResponse.newBuilder()
 					.setTenantNamespace(binding.getTenantNamespace())
@@ -1437,7 +1486,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 				binding.getCompanyClaims(), false));
 		if (personal) {
 			proofs.add(new ProofSpec(binding.getPersonalIdpId(), binding.getPersonalSubject(),
-					List.of(PeopleTenant.NAMESPACE), binding.getPersonalClaims(), bound.created()));
+					List.of(requirePersonalNamespace()), binding.getPersonalClaims(), bound.created()));
 		}
 		Userentitlements.EntitlementEvalResult opaResult =
 				resolveEntitlementsViaOpa(binding.getCompanyClaims(), request.getTraceId());
@@ -1504,11 +1553,11 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 				.build();
 	}
 
-	/** PERMISSION_DENIED unless {@code tenant} is a live company tenant: one kernel holds, not people. */
+	/** PERMISSION_DENIED unless {@code tenant} is a live company tenant: one kernel holds, not the personal one. */
 	private void requireCompanyTenant(@Nullable String tenant) throws StatusException {
 		boolean known;
 		try {
-			known = tenant != null && configMap != null && !PeopleTenant.NAMESPACE.equals(tenant)
+			known = tenant != null && configMap != null && !tenant.equals(personalNamespace)
 					&& !configMap.getTenants(tenant).getName().isEmpty();
 		} catch (ProtoException e) {
 			throw new StatusException(Status.UNAVAILABLE, "tenant records unavailable: " + e.getMessage());
@@ -1552,9 +1601,10 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 * Nothing is written here; the credential IS the session.
 	 *
 	 * <p>{@code tenants} is what this login vouches for, fixed now and carried in
-	 * the proof: an org login the claim matchers routed vouches the org AND
-	 * {@code people}; a personal login vouches {@code people} only. The first AT
-	 * is the org's when there is one, else {@code people}'s.
+	 * the proof: an org login the claim matchers routed vouches the org AND the
+	 * personal identity tenant, when there is one; a personal login vouches the
+	 * personal identity tenant only. The first AT is the org's when there is
+	 * one, else the personal identity tenant's.
 	 */
 	private Tokenrequest.TokenMintResponse mintSessionCredential(Kernel.Person person, String idpId,
 			String providerSubject, List<String> tenants, String firstTenant, Struct claims,
@@ -1704,7 +1754,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	/**
 	 * The sign-in settings of the tenant a login into {@code namespace} signs in
 	 * to (kernel#70), or null when the namespace is in no tenant that has them:
-	 * the root, {@code /system} and the reserved {@code people} tenant, whose
+	 * the root, {@code /system} and the personal identity tenant, whose
 	 * providers are kernel's fixed table. A sign-in into a tenant kernel holds no
 	 * settings for is refused: none arrive until the tenant's Stratum pushes them,
 	 * after every restart of kernel too. So is one through a people provider the
@@ -1717,7 +1767,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	private Credentials.KernelTenantSettings requireSignInSettings(String namespace,
 			@Nullable Kernel.PeopleIdpProvider provider) throws StatusException {
 		String tenant = TenantIds.topTenantOf(namespace);
-		if (tenant == null || tenant.equals(PeopleTenant.NAMESPACE)) {
+		if (tenant == null || tenant.equals(personalNamespace)) {
 			return null;
 		}
 		Credentials.KernelTenantSettings settings = tenantSettings.apply(namespace);
@@ -1764,7 +1814,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	private long tenantLifetime(@Nullable String namespace,
 			java.util.function.ToLongFunction<Credentials.KernelTenantSettings> lifetime, long deployment) {
 		String tenant = TenantIds.topTenantOf(namespace);
-		Credentials.KernelTenantSettings settings = tenant == null || tenant.equals(PeopleTenant.NAMESPACE)
+		Credentials.KernelTenantSettings settings = tenant == null || tenant.equals(personalNamespace)
 				? null : tenantSettings.apply(namespace);
 		long seconds = settings == null ? 0 : lifetime.applyAsLong(settings);
 		return seconds > 0 ? Math.min(seconds, maxTokenLifetimeSeconds) : deployment;
@@ -1809,10 +1859,12 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 				.setJTI(UUID.randomUUID().toString());
 		credential.setAzp(azp);
 		credential.setSubType(SUB_TYPE_USER);
-		// The default tenant, which every person belongs to. A signed user token
-		// must carry a namespace; this one never selects what the credential
-		// mints — the tenant comes from the exchange, against the proofs.
-		credential.setNamespace(PeopleTenant.NAMESPACE);
+		// The personal identity tenant, which every person belongs to, else the
+		// person's own platform root. A signed user token must carry a
+		// namespace; this one never selects what the credential mints — the
+		// tenant comes from the exchange, against the proofs.
+		String personal = personalNamespace;
+		credential.setNamespace(personal != null ? personal : SpiffeIds.namespaceFromSpiffe(subject));
 		if (offline) {
 			credential.setTokenUse(TOKEN_USE_OFFLINE);
 		} else {
@@ -1856,9 +1908,9 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 
 	/**
 	 * The per-tenant exchange: a credential and a tenant in, that tenant's access
-	 * token out — only when a live proof vouches for the tenant (or the tenant is
-	 * {@code people}, which any proof activates); otherwise PERMISSION_DENIED
-	 * with the step-up. No tenant named means {@code people}.
+	 * token out — only when a live proof vouches for the tenant; otherwise
+	 * PERMISSION_DENIED with the step-up. No tenant named means the personal
+	 * identity tenant, and is refused when the deployment declares none.
 	 *
 	 * <p>Checks, not lookups, except the record's two reads: the proof's link
 	 * still maps to this XID (an Unlink reaches the session here), and the
@@ -1878,8 +1930,14 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			throw new StatusException(Status.INVALID_ARGUMENT,
 					"a session credential mints service tokens via service_auds, not aud");
 		}
-		String tenantNamespace = request.getTenantNamespace().isEmpty()
-				? PeopleTenant.NAMESPACE : request.getTenantNamespace();
+		String tenantNamespace = request.getTenantNamespace();
+		if (tenantNamespace.isEmpty()) {
+			if (personalNamespace == null) {
+				throw new StatusException(Status.INVALID_ARGUMENT, "tenant_namespace is required: "
+						+ "this deployment has no personal identity tenant to default to");
+			}
+			tenantNamespace = personalNamespace;
+		}
 		if (SpiffeIds.namespaceRoot().equals(tenantNamespace)) {
 			throw new StatusException(Status.INVALID_ARGUMENT,
 					"tenant_namespace must name a tenant, not the authorization-tree root");
@@ -2261,6 +2319,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	/** Checks the anchor and signs the result before spending the transaction and committing the graph write. */
 	private void confirmPersonalLink(TokenWrapper credential, Kernel.Person person, Kernel.PersonalLinkStep step,
 			Kernel.BrokerPersonalLinkResponse.Builder view) throws StatusException {
+		requirePersonalNamespace();
 		requirePersonalAnchor(credential, person);
 		identityGraph.addPersonalLink(person.getXid(), step.getNewIdpId(), step.getNewSubject(), current -> {
 			// The graph and transaction locks are both held. A concurrent link,
@@ -2270,7 +2329,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 				throw noOpenLink();
 			}
 			SessionCredential.Proof added = new SessionCredential.Proof(step.getNewIdpId(), step.getNewSubject(),
-					legAuthTime(step.getNewClaims()), credential.getExpiration(), List.of(PeopleTenant.NAMESPACE),
+					legAuthTime(step.getNewClaims()), credential.getExpiration(), List.of(requirePersonalNamespace()),
 					step.getNewClaims(), false);
 			view.setCredential(resignCredential(credential, current.getGeneration(),
 					SessionCredential.merge(SessionCredential.proofsOf(credential), List.of(added))).getProto());
@@ -2331,8 +2390,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 *
 	 * <p>The warning path: the absorbed person must be nothing but the identity
 	 * its credential just proved — one link, that link's proof marked
-	 * {@code first} (the XID began at that login), and no membership beyond
-	 * {@code people}. Anything more is somebody's existing account, and moving it
+	 * {@code first} (the XID began at that login), and no membership beyond the
+	 * personal identity tenant's. Anything more is somebody's existing account, and moving it
 	 * takes {@code confirm}.
 	 */
 	private Kernel.MergePeopleResponse doMergePeople(Caller caller, Kernel.MergePeopleRequest request)
@@ -2370,11 +2429,12 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	/**
 	 * Whether {@code person} is nothing but the one identity {@code credential}
 	 * just proved: a single link, whose proof in the credential is marked
-	 * {@code first}, and no membership beyond {@code people}.
+	 * {@code first}, and no membership beyond the personal identity tenant's.
 	 */
-	private static boolean isFreshFromCredential(Kernel.Person person, TokenWrapper credential) {
-		if (person.getLinksCount() != 1 || person.getMembershipsCount() != 1
-				|| !PeopleTenant.NAMESPACE.equals(person.getMemberships(0).getTenantNamespace())) {
+	private boolean isFreshFromCredential(Kernel.Person person, TokenWrapper credential) {
+		String personal = personalNamespace;
+		if (person.getLinksCount() != 1 || person.getMembershipsCount() != (personal == null ? 0 : 1)
+				|| (personal != null && !personal.equals(person.getMemberships(0).getTenantNamespace()))) {
 			return false;
 		}
 		Kernel.IdentityLink only = person.getLinks(0);
@@ -2508,7 +2568,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 * Unmerge, and sign out of one provider: drop the provider's proofs (or the
 	 * one sign-in, when the subject is named), re-sign, and mint an access token
 	 * from what remains — in the bearer's tenant if a remaining proof still
-	 * activates it, else {@code people}. Dropping the last proof is a sign-out
+	 * activates it, else the personal identity tenant (none, and no access token,
+	 * when the deployment declares none). Dropping the last proof is a sign-out
 	 * and returns nothing. Stateless: the link the proof names stays on the
 	 * person; only what this credential can mint changes.
 	 */
@@ -2540,7 +2601,14 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		String bearerTenant = caller.getNamespace();
 		String tenant = hasLiveMembership(person, bearerTenant)
 				&& liveProofFor(remaining, person, bearerTenant, Instant.now().getEpochSecond()) != null
-				? bearerTenant : PeopleTenant.NAMESPACE;
+				? bearerTenant : personalNamespace;
+		if (tenant == null) {
+			// No personal identity tenant to fall back to: the caller exchanges
+			// the credential for the tenant it wants.
+			logger.info("RevokeCredentialProof: xid={} signed out of {}, {} proof(s) left, no AT",
+					person.getXid(), request.getIdpId(), remaining.size());
+			return Kernel.RevokeCredentialProofResponse.newBuilder().setCredential(resigned.getProto()).build();
+		}
 		Tokenrequest.TokenMintResponse minted = mintFromSessionCredential(
 				Tokenrequest.TokenMintRequest.newBuilder()
 						.setTenantNamespace(tenant)
@@ -2668,12 +2736,14 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 							+ "origin_iss/origin_sub/origin_nonce claims");
 		}
 		// §3 is "linking device → person": the other half is a person, proved by
-		// one of the people tenant's two fixed providers. A device linked to an
-		// ordinary tenant user would be a credential for an account kernel did not
-		// create and cannot re-derive.
-		if (PeopleTenant.providerForIssuer(issuer) == null) {
+		// one of the personal identity tenant's fixed providers. A device linked
+		// to an ordinary tenant user would be a credential for an account kernel
+		// did not create and cannot re-derive. A device token is the personal
+		// identity tenant's, so with none there is nothing to enrol into.
+		requirePersonalNamespace();
+		if (PersonalIdentityTenant.providerForIssuer(issuer) == null) {
 			throw new StatusException(Status.PERMISSION_DENIED,
-					"a device links to a person; the other side is not a people-tenant login");
+					"a device links to a person; the other side is not a login through a personal identity provider");
 		}
 
 		DeviceCredential credential = deviceCredential(device);
@@ -2760,13 +2830,13 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			Kernel.TenantUserLinkSide login) throws StatusException {
 		Struct claims = login.getClaims();
 		String issuer = claimString(claims, "origin_iss");
-		Kernel.PeopleIdpProvider provider = PeopleTenant.providerForIssuer(issuer);
-		String providerSubject = PeopleTenant.providerSubject(provider, issuer, key -> claimString(claims, key));
+		Kernel.PeopleIdpProvider provider = PersonalIdentityTenant.providerForIssuer(issuer);
+		String providerSubject = PersonalIdentityTenant.providerSubject(provider, issuer, key -> claimString(claims, key));
 		if (providerSubject == null) {
 			throw new StatusException(Status.UNAUTHENTICATED,
 					"the login side of a device link carries no verified subject claims for its provider");
 		}
-		String idpId = PeopleTenant.idpId(provider);
+		String idpId = PersonalIdentityTenant.idpId(provider);
 		DeviceCredential credential = deviceCredential(device);
 		if (credential.owner() != null
 				&& !credential.owner().getXid().equals(identityGraph.xidForLink(idpId, providerSubject))) {
@@ -2788,7 +2858,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 				enrolledAt = held.getCreatedAtMs();
 			}
 		}
-		String personKey = linkKey(PeopleTenant.NAMESPACE,
+		String personKey = linkKey(requirePersonalNamespace(),
 				SpiffeIds.userSubject(trustDomainReader.get(), person.getXid()));
 		logger.info("Device enrolled: xid={} platform_synced={}", person.getXid(), device.getDevicePlatformSynced());
 		return Kernel.CreateTenantUserLinkResponse.newBuilder()
@@ -2814,21 +2884,23 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 
 	/**
 	 * The person a caller is — the key {@code PendingApproval.person_user_key}
-	 * holds: {@code "/tenants/people|<sub>"} for a caller whose {@code sub} is a
-	 * person, {@code spiffe://<td>/users/<xid>}, in whichever tenant the token is
-	 * for (a person's subject is the same XID in every tenant). Null for any other
-	 * caller: a tenant user who is not an XID has no devices to approve with.
+	 * holds: {@code "<personal identity tenant>|<sub>"} for a caller whose
+	 * {@code sub} is a person, {@code spiffe://<td>/users/<xid>}, in whichever
+	 * tenant the token is for (a person's subject is the same XID in every
+	 * tenant). Null for any other caller: a tenant user who is not an XID has no
+	 * devices to approve with; and null for everyone when the deployment has no
+	 * personal identity tenant, as nobody has an enrolled device then.
 	 *
 	 * <p>No link registry is read. Which person a device belongs to is the
 	 * person's own record ({@code Person.devices}), so the approving device is
 	 * checked against the XID directly (kernel#18).
 	 */
 	@Nullable
-	static String personUserKey(String subject) {
-		if (SpiffeIds.xidOf(subject) == null) {
+	static String personUserKey(@Nullable String personalNamespace, String subject) {
+		if (personalNamespace == null || SpiffeIds.xidOf(subject) == null) {
 			return null;
 		}
-		return linkKey(PeopleTenant.NAMESPACE, subject);
+		return linkKey(personalNamespace, subject);
 	}
 
 	/**
@@ -2898,7 +2970,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 			// approval was created for. Without it a service could spend an
 			// approval one of its users proposed on a call it is serving for
 			// another.
-			String callerPerson = personUserKey(request.getCallerSubject());
+			String callerPerson = personUserKey(personalNamespace, request.getCallerSubject());
 			if (callerPerson == null || !callerPerson.equals(approval.getPersonUserKey())) {
 				throw new StatusException(Status.PERMISSION_DENIED,
 						"that approval belongs to a different person");
@@ -2976,7 +3048,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		}
 
 		if (!approval.getPersonUserKey().equals(
-				personUserKey(SpiffeIds.userSubject(trustDomainReader.get(), owner.getXid())))) {
+				personUserKey(personalNamespace, SpiffeIds.userSubject(trustDomainReader.get(), owner.getXid())))) {
 			throw new StatusException(Status.PERMISSION_DENIED,
 					"that device is not one of the devices of the person the approval names");
 		}
@@ -3194,7 +3266,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		//
 		// A stampedNamespace short-circuits that entirely, and must: it is set only
 		// where kernel authorized the identity itself (the device arm's person, in
-		// /tenants/people), and there OPA sees no IdP claims at all, so asking it for
+		// the personal identity tenant), and there OPA sees no IdP claims at all, so asking it for
 		// a namespace would be asking it to guess. OPA still supplies the
 		// entitlements below — it remains the sole entitlement authority — it just
 		// does not get to name the subtree kernel already resolved.

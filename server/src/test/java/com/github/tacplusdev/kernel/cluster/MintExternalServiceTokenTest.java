@@ -81,6 +81,7 @@ class MintExternalServiceTokenTest {
 				null,            // kubernetesTokenVerifier
 				null,            // kubernetesTokenAudience
 				null);           // webauthnRelyingParty
+		identityService.setPersonalNamespace(TestTenants.PEOPLE);
 	}
 
 	@AfterEach

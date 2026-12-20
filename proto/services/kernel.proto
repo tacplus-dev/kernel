@@ -1899,7 +1899,7 @@ message IdentityLinkRow {
   // link_key is "<idp_id>|<provider_subject>" (IdentityServiceImpl.identityLinkKey).
   string link_key = 1 [
     (spec.indexed) = true, (spec.assert_required) = true,
-    (spec.assert_min_size) = 1, (spec.assert_max_size) = 260];
+    (spec.assert_min_size) = 1, (spec.assert_max_size) = 260, (spec.not_sensitive) = true];
   string xid = 2 [(spec.assert_required) = true, (spec.assert_max_size) = 128];
 }
 
@@ -2073,7 +2073,7 @@ message SignInBinding {
 message PersonalCredential {
   // credential_id is the kid the proof JWT carries, and the WebAuthn credential
   // id; kernel resolves the key by it. It is the device token's `device` claim.
-  string credential_id = 1 [(spec.assert_required) = true, (spec.assert_max_size) = 128];
+  string credential_id = 1 [(spec.assert_required) = true, (spec.assert_max_size) = 128, (spec.not_sensitive) = true];
   // public_key is the public half. The private half never enters the cluster —
   // the same rule credentials.CredPair states for cred pairs.
   jwk.Jwk public_key = 2 [(spec.assert_required) = true];
@@ -2126,7 +2126,7 @@ message TenantUserLink {
 // TenantUserLinks is ONE tenant user's retired links, keyed as
 // "<namespace>|<sub>" — the namespace and sub claims kernel minted for them.
 message TenantUserLinks {
-  string user_key = 1 [(spec.assert_required) = true, (spec.assert_max_size) = 1024];
+  string user_key = 1 [(spec.assert_required) = true, (spec.assert_max_size) = 1024, (spec.not_sensitive) = true];
   repeated TenantUserLink links = 2 [(spec.assert_max_size) = 64];
 }
 
@@ -2229,9 +2229,10 @@ message XidMembership {
 // fleet-scoped form of PersonalCredential. A set element holds scalars only,
 // so the public key is the jwk.Jwk's encoding.
 message XidDevice {
-  string credential_id = 1 [(spec.identity) = true, (spec.assert_required) = true, (spec.assert_max_size) = 128];
+  // The same public lookup id as PersonalCredential.credential_id.
+  string credential_id = 1 [(spec.identity) = true, (spec.assert_required) = true, (spec.assert_max_size) = 128, (spec.not_sensitive) = true];
   // public_key is the encoded jwk.Jwk of PersonalCredential.public_key.
-  bytes public_key = 2 [(spec.merge) = MERGE_RULE_LAST_WRITE, (spec.assert_required) = true];
+  bytes public_key = 2 [(spec.merge) = MERGE_RULE_LAST_WRITE, (spec.assert_required) = true, (spec.not_sensitive) = true];
   string label = 3 [(spec.merge) = MERGE_RULE_LAST_WRITE, (spec.assert_max_size) = 128];
   bool platform_synced = 4 [(spec.merge) = MERGE_RULE_LAST_WRITE];
   int64 created_at_ms = 5 [(spec.merge) = MERGE_RULE_MIN, (spec.assert_ge) = 0];
@@ -3063,7 +3064,7 @@ message TenantNamespaceRequest {
   // the kernel.tacplus.dev/request-token annotation. Only an object carrying
   // it is this request's, so a create whose reply was lost is still recognised
   // and another object of the same name is never adopted.
-  string request_token = 2 [(spec.assert_required) = true, (spec.assert_max_size) = 36];
+  string request_token = 2 [(spec.assert_required) = true, (spec.assert_max_size) = 36, (spec.sensitive) = {}];
   TenantNamespacePhase phase = 3;
   // The TenantNamespace's metadata.uid, from REQUESTED on.
   string request_uid = 4 [(spec.assert_max_size) = 64];

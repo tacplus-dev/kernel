@@ -12,6 +12,7 @@ import com.github.tacplusdev.kernel.model.chassis.diskstore.DiskStoreException;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.Snapshot;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.stores.DiskStores;
 import com.github.tacplusdev.kernel.model.chassis.httpclient.TypedClient;
+import com.github.tacplusdev.kernel.model.types.services.kernel.Helpers;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel.TenantNamespacePhase;
 import com.google.gson.JsonArray;
@@ -115,6 +116,19 @@ class TenantNamespaceRequesterTest {
         assertEquals(CHILD, pinned.getChildNamespace());
         assertEquals("child-uid-1", pinned.getChildNamespaceUid());
         assertEquals(1, api.posts.size());
+    }
+
+    @Test
+    void generatedViewRedactsTheOwnershipTokenWithoutChangingTheRequest() {
+        var request = requester(open()).reconcile(TID).request();
+        var token = request.getRequestToken();
+        assertFalse(token.isEmpty());
+        var view = Helpers.redactTenantNamespaceRequest(request);
+        assertEquals("REDACTED", view.getRequestToken());
+        assertTrue(view.getRequestTokenRedacted());
+        assertEquals(TID, view.getTid());
+        assertEquals(token, request.getRequestToken());
+        assertFalse(request.getRequestTokenRedacted());
     }
 
     @Test

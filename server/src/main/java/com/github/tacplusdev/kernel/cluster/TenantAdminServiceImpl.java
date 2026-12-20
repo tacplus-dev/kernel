@@ -1167,8 +1167,12 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
                 .build();
     }
 
-    /** A rendered config can predate a runtime deletion. Never replay that seed or its Stratum slice. */
-    static void restoreBootstrapTenants(ConfigMap configMap, List<Kernel.BootstrapTenant> tenants) {
+    /**
+     * A rendered config can predate a runtime deletion. Never replay that seed or its Stratum slice.
+     * {@code types} marks the personal identity tenant when kernel creates it ({@link TenantTypes#isPersonal}).
+     */
+    static void restoreBootstrapTenants(ConfigMap configMap, List<Kernel.BootstrapTenant> tenants,
+            TenantTypes types) {
         List<Kernel.BootstrapTenant> current = new ArrayList<>();
         for (var seed : tenants) {
             String ns = TENANTS_PREFIX + seed.getName();
@@ -1182,7 +1186,13 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
             }
             current.add(seed);
         }
-        seedBootstrapTenants(configMap, current);
+        seedBootstrapTenants(configMap, current, types);
+    }
+
+    /** {@link #seedBootstrapTenants(ConfigMap, List, TenantTypes)} with no personal identity tenant. */
+    static void seedBootstrapTenants(ConfigMap configMap, List<Kernel.BootstrapTenant> tenants)
+            throws ProtoException {
+        seedBootstrapTenants(configMap, tenants, TenantTypes.NONE);
     }
 
     /**
@@ -1191,7 +1201,8 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
      * rehydrated.
      *
      * <p>A listed tenant that does not exist is created active, unconstrained,
-     * with its empty {@code default} project, under the tid the entry carries. One that exists keeps its record: a tid is
+     * with its empty {@code default} project, under the tid the entry carries; the personal identity tenant is
+     * marked so in that same record ({@link TenantTypes#isPersonal}). One that exists keeps its record: a tid is
      * immutable, so an entry whose tid differs from the record's is refused,
      * and a record from before tids existed takes the listed tid. Each entry is
      * seeded on its own; the ones refused are reported together at the end.
@@ -1200,7 +1211,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
      * seed members, then replace the tenant's {@code TenantConfig.stratum} (kernel#34): derived
      * state, so the bootstrap value wins on every boot, and none clears it.
      */
-    static void seedBootstrapTenants(ConfigMap configMap, List<Kernel.BootstrapTenant> tenants)
+    static void seedBootstrapTenants(ConfigMap configMap, List<Kernel.BootstrapTenant> tenants, TenantTypes types)
             throws ProtoException {
         Set<String> names = new HashSet<>();
         for (var t : tenants) {
@@ -1216,7 +1227,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
                     throw new ProtoException(ProtoException.FAILED_PRECONDITION,
                             "bootstrap tenant requires an immutable tid");
                 }
-                seedBootstrapTenant(configMap, ns, t);
+                seedBootstrapTenant(configMap, ns, t, types);
                 seedStratumSlice(configMap, ns, Stratum.StratumTenantConfig.newBuilder()
                         .addAllSeedMembers(t.getStratumSeedMembersList())
                         .build());
@@ -1261,9 +1272,11 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
     /**
      * Seeds one tenant, {@code ns} = /tenants/&lt;name&gt;, under the tid {@code t}
      * gives (minted when it gives none). The tenant registry applies its entries
-     * through it too ({@link TenantRegistry}).
+     * through it too ({@link TenantRegistry}). A tenant it creates as the personal
+     * identity tenant of {@code types} carries the mark from its first write; one
+     * that exists is never marked here.
      */
-    static void seedBootstrapTenant(ConfigMap configMap, String ns, Kernel.BootstrapTenant t)
+    static void seedBootstrapTenant(ConfigMap configMap, String ns, Kernel.BootstrapTenant t, TenantTypes types)
             throws ProtoException {
         if (t.getName().isEmpty() || t.getName().indexOf('/') >= 0) {
             throw new ProtoException(ProtoException.INVALID_ARGUMENT, "name must be one bare segment");
@@ -1315,6 +1328,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
                 .setUpdatedAt(now)
                 .setTenantType(t.getTenantType())
                 .addAllServices(t.getServicesList())
+                .setPersonalIdentity(types.isPersonal(ns, t.getTenantType()))
                 .build());
         configMap.putIfAbsentProjectConfigs(ns + "/default", Kernel.ProjectConfigEntry.newBuilder()
                 .setProjectNamespace(ns + "/default")

@@ -1339,8 +1339,11 @@ and every People behaviour keys off that role, never off a tenant's name, path o
   `people_idp_credentials` is set without the role. At start kernel replaces only the tenant's IdP oauth slice.
 - **Only a tenant of the personal type is the personal tenant**, and never an administered one: kernel refuses to
   start when `/tenants/<type name>` is listed or held as another type, or holds cred_pairs. Kernel marks the tenant
-  record (`Tenant.personal_identity`) when it first seeds it and refuses to start once the role moves off a marked
-  tenant or is removed, because persons belong to it. The mark never clears and the tenant cannot be deleted, so once
+  record (`Tenant.personal_identity`) in the write that creates it from the bootstrap tenants, and refuses to start
+  when an ordinary tenant it already holds under that name lacks the mark: declaring the role on an existing
+  tenant's type does not convert that tenant (its IdP set and records stay as they were). Kernel also refuses to
+  start once the role moves off a marked tenant or is removed, because persons belong to it.
+  The mark never clears and the tenant cannot be deleted, so once
   seeded the role cannot be dropped, even with no persons: undoing it is migration work, not configuration. The type's name must be a valid SPIFFE tenant segment (not a
   reserved tag such as `users`).
 - **Behaviours keyed off the role**: the personal credential namespace, account-link keys

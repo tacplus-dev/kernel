@@ -416,7 +416,7 @@ class TenantRegistryTest {
 		var admin = new TenantAdminServiceImpl(configMap, () -> TRUST_DOMAIN, () -> { }, TestTenants.TYPES);
 		admin.deleteTenant(CALLER, Kernel.DeleteTenantRequest.newBuilder().setTenantNamespace(NS).build());
 
-		TenantAdminServiceImpl.restoreBootstrapTenants(configMap, List.of(old, other));
+		TenantAdminServiceImpl.restoreBootstrapTenants(configMap, List.of(old, other), TenantTypes.NONE);
 		assertTrue(configMap.getTenants(NS).getTid().isEmpty());
 		assertTrue(configMap.getTenantIds(TID).getTombstonedAtMs() > 0);
 		assertEquals("beta0001", configMap.getTenants("/tenants/beta").getTid());
@@ -426,8 +426,8 @@ class TenantRegistryTest {
 		var settings = configMap.getTenantConfigs(NS);
 		var stale = old.toBuilder().addStratumSeedMembers("old.example:5001").build();
 		var conflict = stale.toBuilder().setTid("unissued").build();
-		TenantAdminServiceImpl.restoreBootstrapTenants(configMap, List.of(conflict, other));
-		TenantAdminServiceImpl.restoreBootstrapTenants(configMap, List.of(stale, other));
+		TenantAdminServiceImpl.restoreBootstrapTenants(configMap, List.of(conflict, other), TenantTypes.NONE);
+		TenantAdminServiceImpl.restoreBootstrapTenants(configMap, List.of(stale, other), TenantTypes.NONE);
 		assertEquals(replacement, configMap.getTenants(NS));
 		assertEquals(settings, configMap.getTenantConfigs(NS));
 	}

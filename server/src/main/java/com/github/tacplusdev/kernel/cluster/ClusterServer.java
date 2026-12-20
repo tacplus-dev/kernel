@@ -686,14 +686,15 @@ public class ClusterServer {
 			// operator names their Kubernetes namespaces by tid before kernel
 			// runs). Then every tenant still without a tid — written by a kernel
 			// from before tids — gets one.
-			TenantAdminServiceImpl.restoreBootstrapTenants(kernelConfigMap, cfg.getTenantsList());
+			TenantAdminServiceImpl.restoreBootstrapTenants(kernelConfigMap, cfg.getTenantsList(), tenantTypes);
 			try {
 				TenantIds.backfill(kernelConfigMap);
 			} catch (Exception e) {
 				logger.warn("Failed to backfill tenant ids: {}", e.getMessage());
 			}
 			// A declaration that would invalidate a tenant kernel holds (a type
-			// in use removed, a selection no longer allowed) stops kernel here.
+			// in use removed, a selection no longer allowed, the personal identity
+			// role on an ordinary tenant's type) stops kernel here.
 			tenantTypes.checkHeld(kernelConfigMap);
 			// The personal identity tenant, when a declared type carries the role,
 			// is one of those tenants: write its fixed IdP set into its oauth

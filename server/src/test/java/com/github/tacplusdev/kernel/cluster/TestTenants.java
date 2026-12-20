@@ -62,7 +62,7 @@ final class TestTenants {
 	static void seedPeople(ConfigMap configMap, List<Kernel.PeopleIdpCredential> credentials) throws ProtoException {
 		if (configMap.getTenants(PEOPLE).getName().isEmpty()) {
 			TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(Kernel.BootstrapTenant.newBuilder()
-					.setName("people").setTid(PEOPLE_TID).setTenantType(PEOPLE_TYPE.getName()).build()));
+					.setName("people").setTid(PEOPLE_TID).setTenantType(PEOPLE_TYPE.getName()).build()), TYPES);
 		}
 		PersonalIdentityTenant.seed(configMap, PEOPLE, credentials);
 	}
@@ -135,7 +135,7 @@ final class TestTenants {
 			throw new ProtoException(ProtoException.ALREADY_EXISTS, "tenant already exists at " + ns);
 		}
 		TenantAdminServiceImpl.seedBootstrapTenant(configMap, ns,
-				Kernel.BootstrapTenant.newBuilder().setName(rest).build());
+				Kernel.BootstrapTenant.newBuilder().setName(rest).build(), TenantTypes.NONE);
 		Kernel.Tenant seeded = configMap.getTenants(ns).toBuilder().setConstraints(constraints).build();
 		configMap.putTenants(ns, seeded);
 		return seeded;

@@ -25,8 +25,9 @@ import org.slf4j.LoggerFactory;
  *
  * <ol>
  *   <li><b>It comes from the deployment.</b> It is one of the bootstrap
- *       tenants ({@code Config.tenants}); {@code TenantAdmin} neither creates,
- *       configures nor deletes it.</li>
+ *       tenants ({@code Config.tenants}), created as it: an ordinary tenant
+ *       kernel already holds under its name does not become it.
+ *       {@code TenantAdmin} neither creates, configures nor deletes it.</li>
  *   <li><b>Its IdP set is fixed.</b> Apple, Google and Microsoft, and only those. A
  *       deployment supplies client credentials; the issuer URL comes from
  *       {@link #issuerUrl} here, so there is no configuration that could point
@@ -172,13 +173,21 @@ final class PersonalIdentityTenant {
 	 * @param credentials the bundle's {@code Config.people_idp_credentials}
 	 * @throws IllegalStateException when kernel holds no live record for {@code namespace}
 	 *         (the deployment declared the role but neither listed nor kept its tenant),
-	 *         or the tenant has cred_pairs (an administered tenant)
+	 *         its record lacks the personal identity mark (an ordinary tenant, which
+	 *         kernel marks only when it creates the tenant as this one), or the tenant
+	 *         has cred_pairs (an administered tenant)
 	 */
 	static void seed(ConfigMap configMap, String namespace, List<Kernel.PeopleIdpCredential> credentials)
 			throws ProtoException {
 		if (TenantIds.liveTid(configMap, namespace) == null) {
 			throw new IllegalStateException("the personal identity tenant " + namespace
 					+ " is neither held nor listed in the bootstrap tenants");
+		}
+		// Kernel marks it in the write that creates it (TenantTypes.isPersonal): an
+		// unmarked tenant was created as an ordinary one and does not become it.
+		if (!configMap.getTenants(namespace).getPersonalIdentity()) {
+			throw new IllegalStateException("the personal identity tenant " + namespace
+					+ " is an ordinary tenant kernel already held: it does not become the personal identity tenant");
 		}
 		Oauth.OAuthTenantConfig.Builder oauth = Oauth.OAuthTenantConfig.newBuilder();
 		for (Kernel.PeopleIdpCredential credential : credentials) {
@@ -213,13 +222,6 @@ final class PersonalIdentityTenant {
 					.setConfig(current.getConfig().toBuilder().setOauth(fixed))
 					.build();
 		});
-		// Persons belong to it from now on: the mark keeps the role on it (TenantTypes.checkHeld).
-		// Kernel's boot is the one writer of a tenant record at this point.
-		Kernel.Tenant record = configMap.getTenants(namespace);
-		if (!record.getPersonalIdentity()) {
-			configMap.putTenants(namespace, record.toBuilder().setPersonalIdentity(true).build());
-		}
-
 		logger.info("Personal identity tenant {}: {} fixed IdP provider(s)",
 				namespace, oauth.getProvidersCount());
 	}

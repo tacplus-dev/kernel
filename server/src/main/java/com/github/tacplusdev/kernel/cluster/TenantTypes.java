@@ -39,7 +39,9 @@ import javax.annotation.Nullable;
  *   <li>At most one type carries {@code personal_identity}, and only a
  *       singleton, protected one. Its tenant, named after it, is the personal
  *       identity tenant ({@link #personalNamespace}); it comes only from the
- *       deployment's bootstrap tenants.</li>
+ *       deployment's bootstrap tenants, marked when kernel creates it
+ *       ({@link #isPersonal}). An ordinary tenant kernel already holds under
+ *       that name does not become it.</li>
  * </ul>
  */
 final class TenantTypes {
@@ -143,6 +145,15 @@ final class TenantTypes {
 	}
 
 	/**
+	 * Whether a tenant {@code ns} of {@code typeName} is the personal identity
+	 * tenant: kernel marks the record ({@code Tenant.personal_identity}) when it
+	 * creates that tenant from the bootstrap tenants, in the same write.
+	 */
+	boolean isPersonal(String ns, String typeName) {
+		return personal != null && typeName.equals(personal.getName()) && ns.equals(personalNamespace());
+	}
+
+	/**
 	 * Admits a new tenant of {@code typeName} selecting {@code services}, given
 	 * the types of the top-level tenants already held.
 	 *
@@ -227,8 +238,9 @@ final class TenantTypes {
 	 * declarations, so a declaration that would invalidate one (removing a type
 	 * in use, making a type with two tenants a singleton, dropping a service a
 	 * tenant selected, changing a selection mode in use, moving personal_identity
-	 * onto a type whose tenant is named otherwise, or off the tenant it marked)
-	 * stops kernel instead of taking effect.
+	 * onto a type whose tenant is named otherwise, or off the tenant it marked,
+	 * or onto the type of an ordinary tenant kernel holds unmarked) stops kernel
+	 * instead of taking effect.
 	 *
 	 * @throws IllegalStateException naming every tenant the declarations invalidate
 	 */
@@ -238,10 +250,18 @@ final class TenantTypes {
 		for (Map.Entry<String, Kernel.Tenant> held : heldTenants(configMap).entrySet()) {
 			String ns = held.getKey();
 			Kernel.Tenant tenant = held.getValue();
-			String problem = tenant.getPersonalIdentity() && !ns.equals(personalNamespace())
-					? "it is the personal identity tenant persons belong to: no other tenant type, or none, may "
-							+ "take personal_identity from \"" + tenant.getTenantType() + "\" while kernel holds it"
-					: problemOf(ns, tenant.getTenantType(), tenant.getServicesList());
+			String problem;
+			if (tenant.getPersonalIdentity() && !ns.equals(personalNamespace())) {
+				problem = "it is the personal identity tenant persons belong to: no other tenant type, or none, may "
+						+ "take personal_identity from \"" + tenant.getTenantType() + "\" while kernel holds it";
+			} else if (!tenant.getPersonalIdentity() && ns.equals(personalNamespace())) {
+				// Unmarked, it was created as an ordinary tenant: making it the personal
+				// identity tenant would replace its IdP set and pin the role to it.
+				problem = "it is an ordinary tenant (created without the personal identity mark): kernel does not "
+						+ "convert it into the personal identity tenant";
+			} else {
+				problem = problemOf(ns, tenant.getTenantType(), tenant.getServicesList());
+			}
 			if (problem != null) {
 				problems.add(ns + ": " + problem);
 			} else {

@@ -5,6 +5,7 @@ package com.github.tacplusdev.kernel.cluster;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.DiskStoreException;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.FsUtil;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.Snapshot;
+import com.github.tacplusdev.kernel.model.chassis.diskstore.StorePath;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.stores.DiskStores;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Helpers;
 import com.github.tacplusdev.kernel.model.types.services.kernel.FlockHelpers.FlockClock;
@@ -19,6 +20,7 @@ import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.TenantDirecto
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
@@ -82,6 +84,7 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
     private volatile PeopleIdentityGraph graph;
     private long firstLoginFence;
     private String clusterId = "";
+    private InstallationMarker installation;
 
     @Override
     public synchronized boolean acceptFirstLogin(long token) {
@@ -271,16 +274,31 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
     }
 
     synchronized Kernel.KernelDiskState loadWithCompanies(PeopleMap people, PrincipalMap registry, String expectedClusterId) {
+        return restoreCompanies(people, registry, expectedClusterId, null);
+    }
+
+    // The installer must verify both IDs independently before handing us the marker.
+    synchronized Kernel.KernelDiskState loadWithCompanies(PeopleMap people, PrincipalMap registry,
+                                                         String expectedClusterId, InstallationMarker marker) {
+        if (expectedClusterId.isBlank()) {
+            throw DiskStoreException.invalidData("A bound kernel snapshot requires a cluster ID");
+        }
+        return restoreCompanies(people, registry, expectedClusterId, java.util.Objects.requireNonNull(marker));
+    }
+
+    private Kernel.KernelDiskState restoreCompanies(PeopleMap people, PrincipalMap registry,
+                                                     String expectedClusterId, InstallationMarker marker) {
         requireClaim();
         if (peopleReader == null || principalStateReader != null || companies != null || graph != null
                 || people.proto().getEntriesCount() != 0 || !registry.proto().equals(Kernel.PrincipalState.getDefaultInstance())) {
             throw DiskStoreException.invalidData("Expected an empty principal registry for converted restore");
         }
         clusterId = expectedClusterId;
+        installation = marker;
         companies = registry;
         companyPeople = people;
         try {
-            var state = load();
+            var state = load(marker != null && marker.initializing);
             PeopleIdentityGraph.validateTable(state.getPeopleState());
             for (var row : state.getPeopleState().getEntriesList()) {
                 if (!people.putIfAbsentEntries(row.getXid(), row).equals(row)) {
@@ -307,21 +325,58 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
         } catch (IOException e) {
             throw DiskStoreException.io(e.getMessage(), e);
         }
-        var initial = Kernel.KernelDiskState.newBuilder().setClusterId(clusterId)
+        var initial = newSnapshot().setClusterId(clusterId)
                 .setPeopleState(Kernel.PeopleState.getDefaultInstance()).build();
         try {
             Helpers.validateKernelDiskStateAtRest(initial);
         } catch (ProtoException e) {
             throw DiskStoreException.validationFailed(e.getMessage(), e);
         }
-        DiskStores.saveKernelDiskState(base, NS, initial, Snapshot.Opts.defaults());
+        if (installation != null) {
+            try {
+                Files.createDirectory(activeSnapshot().getParent());
+                FsUtil.syncDirStrict(base);
+            } catch (IOException e) {
+                throw DiskStoreException.io(e.getMessage(), e);
+            }
+        }
+        DiskStores.saveKernelDiskState(base, NS, initial, snapshotOptions());
         return initial;
     }
 
+    private Kernel.KernelDiskState.Builder newSnapshot() {
+        var builder = Kernel.KernelDiskState.newBuilder();
+        if (installation != null) {
+            builder.setInstallationId(installation.installationId).setVolumeId(installation.volumeId);
+        }
+        return builder;
+    }
+
+    private Snapshot.Opts snapshotOptions() {
+        return installation == null ? Snapshot.Opts.defaults() : Snapshot.Opts.strict();
+    }
+
+    private Path activeSnapshot() {
+        return StorePath.storePath(base, NS, "kernel_disk_state", ".snapshot");
+    }
+
+    // The generated reader falls back to an archive when the active file is
+    // absent. That archive can predate a revocation or a first-login fence.
+    private Kernel.KernelDiskState readSnapshot() {
+        if (installation != null && !Files.isRegularFile(activeSnapshot(), LinkOption.NOFOLLOW_LINKS)) {
+            throw DiskStoreException.invalidData("Missing established kernel snapshot");
+        }
+        var state = DiskStores.loadKernelDiskState(base, NS);
+        if (installation != null && (state == null || !Files.isRegularFile(activeSnapshot(), LinkOption.NOFOLLOW_LINKS))) {
+            throw DiskStoreException.invalidData("Lost active kernel snapshot during read");
+        }
+        return state;
+    }
+
     private void requireFormat(Kernel.KernelDiskState state) {
-        // An unbound writer cannot verify this installation or silently drop its binding.
-        if (state != null && (!state.getInstallationId().isEmpty() || !state.getVolumeId().isEmpty())) {
-            throw DiskStoreException.invalidData("Kernel snapshot requires a verified installation and volume");
+        if (state != null && (!state.getInstallationId().equals(installation == null ? "" : installation.installationId)
+                || !state.getVolumeId().equals(installation == null ? "" : installation.volumeId))) {
+            throw DiskStoreException.invalidData("Kernel snapshot installation or volume mismatch");
         }
         if (state != null && !clusterId.isEmpty() && !state.hasPeopleState()) {
             throw DiskStoreException.invalidData("Legacy kernel snapshot is incompatible with PeopleState; a fresh volume is required");
@@ -359,6 +414,9 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
      * propagates, so the kernel refuses to boot rather than rehydrating nothing
      * and un-revoking every workload revocation and standing grant it held.
      *
+     * <p>A bound installation requires the active file. Only its first
+     * initializing load may create a snapshot on an empty volume.
+     *
      * <p>Boot recovery can rewrite the active snapshot and retire archives
      * to finish erasure or scrub legacy redirects. Offline inspection must
      * use the generated DiskStores reader on a stopped copy instead.
@@ -366,11 +424,17 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
      * @throws DiskStoreException if a snapshot exists but cannot be read
      */
     public synchronized Kernel.KernelDiskState load() {
+        return load(false);
+    }
+
+    private Kernel.KernelDiskState load(boolean allowInitialization) {
         requireClaim();
         durableTenantIds = null;
         Kernel.KernelDiskState state;
         try {
-            state = DiskStores.loadKernelDiskState(base, NS);
+            state = allowInitialization
+                    && Files.notExists(activeSnapshot(), LinkOption.NOFOLLOW_LINKS)
+                    ? null : readSnapshot();
         } catch (RuntimeException e) {
             logger.error("Kernel disk snapshot at {} exists but could not be read — refusing to "
                     + "start as a cold start: {}", base, e.getMessage(), e);
@@ -485,7 +549,10 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
     // The requests as committed: read back from disk unless memory is known to match it.
     private Map<String, Kernel.TenantNamespaceRequest> currentNamespaceRequests() {
         if (!namespaceRequestsCurrent) {
-            var prior = DiskStores.loadKernelDiskState(base, NS);
+            var prior = readSnapshot();
+            if (installation != null) {
+                requireFormat(prior);
+            }
             namespaceRequests.clear();
             if (prior != null) {
                 namespaceRequests.putAll(indexNamespaceRequests(prior));
@@ -568,7 +635,7 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
         } catch (IOException e) {
             throw DiskStoreException.io(e.getMessage(), e);
         }
-        DiskStores.saveKernelDiskState(base, NS, state, Snapshot.Opts.defaults());
+        DiskStores.saveKernelDiskState(base, NS, state, snapshotOptions());
         committedWrites++;
         return state;
     }
@@ -591,8 +658,9 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
         }
         try {
             if (state != null && containsFingerprint(Files.readAllBytes(pendingErasure), fingerprint(state))) {
-                for (int i = 0; i < Snapshot.Opts.defaults().archiveCount; i++) {
-                    DiskStores.saveKernelDiskState(base, NS, state, Snapshot.Opts.defaults());
+                var options = snapshotOptions();
+                for (int i = 0; i < options.archiveCount; i++) {
+                    DiskStores.saveKernelDiskState(base, NS, state, options);
                 }
             } else if (justWritten) {
                 throw DiskStoreException.invalidData("Pending erasure does not match the replacement snapshot");
@@ -631,8 +699,10 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
     // live read must not displace the last durable reservation. Registry
     // entries, unlike these rows, can legitimately be removed.
     private void requirePermanentTenantIds(Kernel.KernelDiskStateOrBuilder next) {
-        if (durableTenantIds == null) {
-            var prior = DiskStores.loadKernelDiskState(base, NS);
+        // A bound writer must not recreate a missing snapshot or overwrite
+        // another installation after a volume replacement.
+        if (durableTenantIds == null || installation != null) {
+            var prior = readSnapshot();
             requireFormat(prior);
             if (prior != null && prior.getFirstLoginFence() > next.getFirstLoginFence()) {
                 throw DiskStoreException.invalidData("Snapshot would regress first sign-in fence");
@@ -640,7 +710,9 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
             if (prior != null) {
                 indexTenantIds(prior);
             }
-            rememberReservations(prior);
+            if (durableTenantIds == null) {
+                rememberReservations(prior);
+            }
         }
         var rows = indexTenantIds(next);
         for (var old : durableTenantIds) {
@@ -752,7 +824,7 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
         // reconciles the marker with an older or restored active snapshot.
         erasureOwed |= erasure || !Files.notExists(pendingErasure);
         try {
-            Kernel.KernelDiskState.Builder b = Kernel.KernelDiskState.newBuilder();
+            Kernel.KernelDiskState.Builder b = newSnapshot();
 
             if (keyRotator != null) {
                 b.addAllSigningKeys(keyRotator.getSigningKeyRecords());
@@ -811,7 +883,7 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
                     throw DiskStoreException.validationFailed(e.getMessage(), e);
                 }
                 durableTenantIds = null;
-                DiskStores.saveKernelDiskState(base, NS, state, Snapshot.Opts.defaults());
+                DiskStores.saveKernelDiskState(base, NS, state, snapshotOptions());
                 committedWrites++;
             }
             rememberReservations(state);

@@ -136,7 +136,7 @@ final class TenantRegistry {
 		TenantAdminServiceImpl.seedBootstrapTenant(configMap, ns, Kernel.BootstrapTenant.newBuilder()
 				.setName(entry.getName())
 				.setTid(entry.getTid())
-				.build());
+				.build(), TenantTypes.NONE);
 		Kernel.TenantStatus status = statusOf(entry);
 		Kernel.Tenant tenant = configMap.getTenants(ns);
 		if (tenant.getStatus() != status) {

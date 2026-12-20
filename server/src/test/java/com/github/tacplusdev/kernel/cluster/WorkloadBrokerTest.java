@@ -91,7 +91,7 @@ class WorkloadBrokerTest {
 		workloadMap = new WorkloadMap(new InMemoryManager());
 		ConfigMap configMap = new ConfigMap(new InMemoryManager());
 		TenantAdminServiceImpl.seedBootstrapTenant(configMap, ACME_NS,
-				Kernel.BootstrapTenant.newBuilder().setName("acme").setTid(ACME_TID).build());
+				Kernel.BootstrapTenant.newBuilder().setName("acme").setTid(ACME_TID).build(), TenantTypes.NONE);
 		parentSpiffe = Spiffe.serviceSpiffeId(TRUST_DOMAIN, "", PARENT_SERVICE);
 
 		// refresh -> access resolves entitlements through uncleopa. Stand up a real

@@ -306,8 +306,9 @@ class TenantTypesTest {
 	/** Persons belong to the tenant the role marked, so the role cannot leave it while kernel holds it. */
 	@Test
 	void thePersonalIdentityRoleStaysOnTheTenantItMarked() throws Exception {
-		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(bootstrap("individuals", "individuals")));
-		assertFalse(configMap.getTenants("/tenants/individuals").getPersonalIdentity());
+		var types = TenantTypes.of(List.of(TEAM, INDIVIDUALS));
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(bootstrap("individuals", "individuals")), types);
+		assertTrue(configMap.getTenants("/tenants/individuals").getPersonalIdentity(), "marked as kernel creates it");
 		PersonalIdentityTenant.seed(configMap, "/tenants/individuals", List.of());
 		assertTrue(configMap.getTenants("/tenants/individuals").getPersonalIdentity());
 		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(bootstrap("individuals", "individuals")));
@@ -322,10 +323,39 @@ class TenantTypesTest {
 		}
 	}
 
+	/**
+	 * Only the tenant kernel creates as the personal identity tenant is it: an
+	 * ordinary tenant it already holds under that name, of that type, is not
+	 * converted when the type takes the role (kernel#142).
+	 */
+	@Test
+	void anOrdinaryTenantHeldDoesNotBecomeThePersonalIdentityTenant() throws Exception {
+		var ordinary = type("individuals", true, true, FIXED);
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(bootstrap("individuals", "individuals")),
+				TenantTypes.of(List.of(TEAM, ordinary)));
+		assertFalse(configMap.getTenants("/tenants/individuals").getPersonalIdentity());
+		assertDoesNotThrow(() -> TenantTypes.of(List.of(TEAM, ordinary)).checkHeld(configMap));
+
+		var types = TenantTypes.of(List.of(TEAM, INDIVIDUALS));
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(bootstrap("individuals", "individuals")), types);
+		assertFalse(configMap.getTenants("/tenants/individuals").getPersonalIdentity(), "a held tenant is not marked");
+		var e = assertThrows(IllegalStateException.class, () -> types.checkHeld(configMap));
+		assertTrue(e.getMessage().contains("/tenants/individuals") && e.getMessage().contains("ordinary tenant"),
+				e.getMessage());
+		var seeded = assertThrows(IllegalStateException.class,
+				() -> PersonalIdentityTenant.seed(configMap, "/tenants/individuals", List.of(Kernel.PeopleIdpCredential
+						.newBuilder().setProvider(Kernel.PeopleIdpProvider.PEOPLE_IDP_PROVIDER_GOOGLE)
+						.setClientId("c").setClientSecret("s").build())));
+		assertTrue(seeded.getMessage().contains("ordinary tenant"), seeded.getMessage());
+		assertFalse(configMap.getTenantConfigs("/tenants/individuals").getConfig().hasOauth(), "no fixed IdP set");
+		assertFalse(configMap.getTenants("/tenants/individuals").getPersonalIdentity());
+	}
+
 	/** It has no admin: a tenant someone administers does not become it. */
 	@Test
 	void anAdministeredTenantDoesNotBecomeThePersonalIdentityTenant() throws Exception {
-		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(bootstrap("individuals", "individuals")));
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(bootstrap("individuals", "individuals")),
+				TenantTypes.of(List.of(INDIVIDUALS)));
 		configMap.putTenantConfigs("/tenants/individuals", Kernel.TenantConfigEntry.newBuilder()
 				.setTenantName("/tenants/individuals")
 				.setConfig(com.github.tacplusdev.kernel.model.types.generated.tenant_config.TenantConfigOuterClass.TenantConfig
@@ -336,7 +366,7 @@ class TenantTypesTest {
 		var e = assertThrows(IllegalStateException.class,
 				() -> PersonalIdentityTenant.seed(configMap, "/tenants/individuals", List.of()));
 		assertTrue(e.getMessage().contains("cred_pairs"), e.getMessage());
-		assertFalse(configMap.getTenants("/tenants/individuals").getPersonalIdentity());
+		assertFalse(configMap.getTenantConfigs("/tenants/individuals").getConfig().hasOauth(), "no fixed IdP set");
 	}
 
 	@Test
@@ -344,7 +374,8 @@ class TenantTypesTest {
 		var e = assertThrows(IllegalStateException.class,
 				() -> PersonalIdentityTenant.seed(configMap, "/tenants/individuals", List.of()));
 		assertTrue(e.getMessage().contains("/tenants/individuals"), e.getMessage());
-		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(bootstrap("individuals", "individuals")));
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(bootstrap("individuals", "individuals")),
+				TenantTypes.of(List.of(INDIVIDUALS)));
 		PersonalIdentityTenant.seed(configMap, "/tenants/individuals", List.of(Kernel.PeopleIdpCredential.newBuilder()
 				.setProvider(Kernel.PeopleIdpProvider.PEOPLE_IDP_PROVIDER_GOOGLE).setClientId("c").setClientSecret("s")
 				.build()));

@@ -558,7 +558,8 @@ class PeopleTenantMintTest {
 	void aPersonalIdentityTenantUnderAnotherNameCarriesEveryPersonalBehaviour() throws Exception {
 		String individuals = "/tenants/individuals";
 		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(Kernel.BootstrapTenant.newBuilder()
-				.setName("individuals").setTid("indi0001").setTenantType("individuals").build()));
+				.setName("individuals").setTid("indi0001").setTenantType("individuals").build()),
+				TenantTypes.of(List.of(TenantTypesTest.INDIVIDUALS)));
 		PersonalIdentityTenant.seed(configMap, individuals, List.of());
 		svc.setPersonalNamespace(individuals);
 

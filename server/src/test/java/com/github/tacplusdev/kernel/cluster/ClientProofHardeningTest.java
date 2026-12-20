@@ -206,7 +206,7 @@ class ClientProofHardeningTest {
 			throws Exception {
 		ConfigMap shared = tenantConfigs(TENANT_NS);
 		TenantAdminServiceImpl.seedBootstrapTenant(shared, OTHER_TENANT_NS,
-				Kernel.BootstrapTenant.newBuilder().setName("globex").setTid("globex01").build());
+				Kernel.BootstrapTenant.newBuilder().setName("globex").setTid("globex01").build(), TenantTypes.NONE);
 		shared.putTenantConfigs(OTHER_TENANT_NS, tenantEntry(OTHER_TENANT_NS));
 		IdentityServiceImpl service = identityServiceOver(shared);
 

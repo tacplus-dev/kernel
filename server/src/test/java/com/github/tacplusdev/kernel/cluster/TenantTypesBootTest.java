@@ -4,6 +4,7 @@ package com.github.tacplusdev.kernel.cluster;
 
 import com.github.tacplusdev.kernel.model.chassis.diskstore.stores.DiskStores;
 import com.github.tacplusdev.kernel.model.types.common.tenanttypes.Tenanttypes;
+import com.github.tacplusdev.kernel.model.types.generated.tenant_config.TenantConfigOuterClass;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Helpers;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.host.HostOuterClass;
@@ -17,6 +18,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -95,6 +97,50 @@ class TenantTypesBootTest {
 				oauth.getProvidersList().stream().map(p -> p.getIssuerUrl()).toList());
 		// Kept, it is held: the bootstrap entry is no longer needed.
 		run("role-only", "boots");
+	}
+
+	/**
+	 * Kernel makes only the tenant it creates from the bootstrap tenants the
+	 * personal identity tenant (kernel#142): declaring the role on the type of
+	 * an ordinary tenant it already holds does not turn that tenant into it.
+	 */
+	@Test
+	void anOrdinaryTenantHeldDoesNotBecomeThePersonalIdentityTenant() throws Exception {
+		Kernel.Config base = config(root);
+		var club = TenantTypesTest.type("club", true, true, Tenanttypes.TenantServiceSelection.TENANT_SERVICE_SELECTION_FIXED);
+		Kernel.Config ordinary = base.toBuilder().addTenantTypes(club)
+				.addTenants(TenantTypesTest.bootstrap("club", "club")).build();
+		Files.write(root.resolve("ordinary.bin"), Helpers.configToBinary(ordinary));
+		Files.write(root.resolve("role.bin"), Helpers.configToBinary(base.toBuilder()
+				.addTenantTypes(TenantTypesTest.personal(club))
+				.addTenants(TenantTypesTest.bootstrap("club", "club"))
+				.addPeopleIdpCredentials(Kernel.PeopleIdpCredential.newBuilder()
+						.setProvider(Kernel.PeopleIdpProvider.PEOPLE_IDP_PROVIDER_GOOGLE)
+						.setClientId("client").setClientSecret("secret"))
+				.build()));
+
+		run("ordinary", "boots");
+		var before = DiskStores.loadKernelDiskState(Path.of(base.getDiskDir()), "/");
+		run("role", "refused", "/tenants/club");
+		var after = DiskStores.loadKernelDiskState(Path.of(base.getDiskDir()), "/");
+		assertEquals(club(before), club(after), "the tenant's record is unchanged");
+		assertEquals(clubConfig(before), clubConfig(after), "the tenant's config, its oauth slice included, is unchanged");
+		assertEquals(0, clubConfig(after).getOauth().getProvidersCount(), "no fixed IdP set");
+		assertFalse(club(after).getPersonalIdentity(), "no mark: the role is not pinned to it");
+		// Unmarked, it is still the ordinary tenant it was.
+		run("ordinary", "boots");
+	}
+
+	/** {@code /tenants/club}'s record as {@code state} holds it (the snapshot names it by namespace). */
+	private static Kernel.Tenant club(Kernel.KernelDiskState state) {
+		return state.getTenantsList().stream().filter(t -> t.getName().equals("/tenants/club")).findFirst().orElseThrow();
+	}
+
+	/** {@code /tenants/club}'s config as {@code state} holds it (none: the default). */
+	private static TenantConfigOuterClass.TenantConfig clubConfig(Kernel.KernelDiskState state) {
+		return state.getTenantConfigsList().stream().filter(c -> c.getTenantName().equals("/tenants/club"))
+				.findFirst().map(Kernel.TenantConfigEntry::getConfig)
+				.orElse(TenantConfigOuterClass.TenantConfig.getDefaultInstance());
 	}
 
 	@Test

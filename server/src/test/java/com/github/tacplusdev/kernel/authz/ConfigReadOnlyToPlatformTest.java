@@ -38,7 +38,6 @@ import io.grpc.stub.ClientCalls;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
-import java.lang.reflect.Modifier;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
@@ -63,16 +62,6 @@ class ConfigReadOnlyToPlatformTest {
 			paths.add("/tenants/acme0001/services/" + owner);
 		}
 		return paths;
-	}
-
-	@Test
-	void effectiveConfigHasNoSetter() throws Exception {
-		var type = Class.forName("com.github.tacplusdev.kernel.cluster.ConfigOverrides");
-		var methods = Arrays.stream(type.getDeclaredMethods())
-				.filter(m -> !Modifier.isPrivate(m.getModifiers()) && !Modifier.isStatic(m.getModifiers()))
-				.map(m -> m.getName() + "/" + m.getParameterCount()).sorted().toList();
-		assertEquals(List.of("bootConfigs/0", "effective/0", "peopleSignupsPaused/0", "poll/0", "start/0", "stop/0"),
-				methods);
 	}
 
 	private static void walk(FileDescriptor file, Set<FileDescriptor> files) {

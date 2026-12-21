@@ -240,8 +240,6 @@ public class ClusterServer {
 	private final IdentitySnapshot identitySnapshot;
 	private final ImmutableCertChain signingCa;
 	private final RatisFencedLock fencedLock;
-	/** The runtime write path for a service's Config; see {@link ConfigOverrides}. */
-	private final ConfigOverrides configOverrides;
 	/** The XID ageing sweep (kernel#20); see {@link XidAgeing}. */
 	private final XidAgeing xidAgeing;
 	/**
@@ -408,11 +406,6 @@ public class ClusterServer {
 		// Install trusted CAs from Config into TrustedCaState
 		installTrustedCas(cfg.getTrustedCasList());
 
-		// Install Config.configs into ConfigHolder boundary maps, with the runtime
-		// override (if one is in place) already merged in.
-		this.configOverrides = new ConfigOverrides(cfg, java.nio.file.Path.of(cfg.getConfigOverridePath()),
-				services -> logger.info("config override: installed {} service config(s)",
-						backendServers.services().installServices(services)));
 		installConfigHolder(cfg);
 
 		// ClusterState SetLogLevel handler
@@ -949,7 +942,7 @@ public class ClusterServer {
 					kubernetesTokenAudience(cfg),
 					webauthnRelyingParty(),
 					peopleGraph);
-			identityService.setPeopleSignupsPaused(configOverrides::peopleSignupsPaused);
+			identityService.setPeopleSignupsPaused(cfg::getPeopleSignupsPaused);
 			identityService.setPersonalNamespace(tenantTypes.personalNamespace());
 			// The tenants' sign-in settings (kernel#70): each tenant's Stratum pushes
 			// its KernelTenantSettings over configpush.ConfigPush, admitted only from
@@ -1088,7 +1081,7 @@ public class ClusterServer {
 			logger.info("CliTokenBrokerService registered on gRPC server");
 
 			var deploymentConfigRead = new DeploymentConfigRead(
-					new SanitizedConfigRead(configOverrides::effective), kernelAuthorizer);
+					new SanitizedConfigRead(() -> cfg), kernelAuthorizer);
 			deploymentConfigRead.setInstanceId(instanceName);
 			deploymentConfigRead.setTracePublisher(tracePublisher::publish);
 			serverBuilder.addService(deploymentConfigRead);
@@ -1435,19 +1428,15 @@ public class ClusterServer {
 	 * a changed bundle value always becomes live on the next restart or roll, and
 	 * the bundle is the only writer: a config change is a bundle change plus a
 	 * deploy, for every service alike.
-	 *
-	 * <p>The one exception is the runtime {@code ConfigOverride} the kill switches
-	 * write ({@link ConfigOverrides}): its named fields are merged over the bundle
-	 * here, and again whenever its file changes.
 	 */
 	private void installConfigHolder(Kernel.Config config) {
 		if (!config.hasConfigs()) {
 			logger.info("No configs in Config — config state maps unchanged");
 			return;
 		}
-		int installed = backendServers.services().installServices(configOverrides.bootConfigs());
+		int installed = backendServers.services().installServices(config.getConfigs());
 		logger.info("Installed {} config(s) into per-service config state maps "
-				+ "(bundle wins, under any runtime ConfigOverride; every seeded root overwritten)", installed);
+				+ "(bundle wins, every seeded root overwritten)", installed);
 	}
 
 	/**
@@ -1891,7 +1880,6 @@ public class ClusterServer {
 		if (keyRotator != null) {
 			keyRotator.start();
 		}
-		configOverrides.start();
 		xidAgeing.start();
 		// SERVING only now that :5000 accepts. The kubelet probes the separate
 		// 8444 listener, so reporting SERVING during construction left a pod Ready
@@ -1923,7 +1911,6 @@ public class ClusterServer {
 			stopLogged("the kernel Authorizer", kernelAuthorizer::close);
 		} finally {
 			clusterPublisher.stop();
-			configOverrides.stop();
 			xidAgeing.stop();
 			healthManager.enterTerminalState();
 			if (healthProbeServer != null) {

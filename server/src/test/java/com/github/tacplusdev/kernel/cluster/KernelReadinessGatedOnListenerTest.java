@@ -5,7 +5,11 @@ package com.github.tacplusdev.kernel.cluster;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.stores.DiskStores;
 import com.github.tacplusdev.kernel.model.chassis.key.ImmutableKey;
 import com.github.tacplusdev.kernel.model.chassis.x509.ImmutableCertChain;
+import com.github.tacplusdev.kernel.model.types.generated.services_config.ServicesConfig;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
+import com.github.tacplusdev.kernel.model.types.services.oauth.Oauth;
+import com.github.tacplusdev.kernel.tacplusbackend.BackendServers;
+import com.google.protobuf.util.JsonFormat;
 import com.github.tacplusdev.kernel.model.types.sys.host.HostOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.key.KeyOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.x509.X509;
@@ -23,6 +27,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.net.ConnectException;
 import java.net.Socket;
 import java.nio.channels.FileChannel;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -95,6 +100,30 @@ class KernelReadinessGatedOnListenerTest {
 		owner = IdentitySnapshot.claimVolume(invalid.getDiskDir());
 		var failure = assertThrows(IllegalArgumentException.class, () -> server = new ClusterServer(invalid));
 		assertTrue(failure.getMessage().contains("tid"));
+	}
+
+	@Test
+	void legacyFileCannotChangeTheStartupBundle() throws Exception {
+		var base = config(HazelcastTestMembers.freePort(), HazelcastTestMembers.freePort());
+		var oauth = com.github.tacplusdev.kernel.model.types.services.oauth.Helpers.configDefaults(
+				Oauth.Config.newBuilder().setEnable(true).setSessionTimeoutSeconds(120).build()).build();
+		var bundle = base.toBuilder().addClusterCa(base.getSigningCa().getChain(0))
+				.setConfigs(ServicesConfig.Services.newBuilder().setOauthConfig(oauth)).build();
+		var override = Kernel.ConfigOverride.newBuilder().setFlippedBy("operator")
+				.addPaths("configs.oauth_config.session_timeout_seconds")
+				.setConfigs(ServicesConfig.Services.newBuilder()
+						.setOauthConfig(Oauth.Config.newBuilder().setSessionTimeoutSeconds(600))).build();
+		Files.writeString(Path.of(bundle.getConfigOverridePath()), JsonFormat.printer().print(override));
+		owner = IdentitySnapshot.claimVolume(bundle.getDiskDir());
+		server = new ClusterServer(bundle);
+		server.start();
+		// As in PeopleTenantMintTest, inspect the actual generated state map behind the server.
+		var field = ClusterServer.class.getDeclaredField("backendServers");
+		field.setAccessible(true);
+		var services = ((BackendServers) field.get(server)).services();
+		assertEquals(oauth, services.getOauthConfigStateMap().getConfig());
+		assertFalse(Thread.getAllStackTraces().keySet().stream()
+				.anyMatch(t -> t.getName().equals("config-override-poller")));
 	}
 
 	@Test

@@ -379,11 +379,7 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 */
 	private final IdentityGraph identityGraph;
 
-	/**
-	 * The effective {@code Config.people_signups_paused}, read on every first
-	 * login; see {@link IdentityGraph#resolveOrCreate}. Off until kernel wires in the
-	 * runtime override ({@code ConfigOverrides}).
-	 */
+	/** Startup setting {@code Config.people_signups_paused}, checked by {@link IdentityGraph#resolveOrCreate}. */
 	private volatile java.util.function.BooleanSupplier peopleSignupsPaused = () -> false;
 	/**
 	 * The personal identity tenant ({@link TenantTypes#personalNamespace}), or

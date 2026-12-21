@@ -20,7 +20,7 @@ depends:
 # states: all widens only a fleet build; a standalone build generates from
 # depends and test-depends alone. The ConfigHolder install tests assert on
 # gateway's and llmproxy's configs (ConfigStateSeedBundleWinsTest,
-# ConfigOverridesTest).
+# ConfigReadOnlyToPlatformTest).
 test-depends:
   - gateway
   - llmproxy

@@ -288,14 +288,10 @@ message Config {
   // people_signups_paused refuses the CREATE half of a person's
   // find-or-create on first IdP login: a (provider, subject) pair kernel has
   // no Person row for mints nothing, while everyone who already has a row
-  // signs in as before. It is the data gate's sign-ups kill switch. This is
-  // the boot value; a ConfigOverride (below) flips it without a kernel roll.
+  // signs in as before. Changes take effect on the next fleet rollout.
   bool people_signups_paused = 39;
 
-  // config_override_path is the file every kernel polls for a ConfigOverride,
-  // the runtime write path for a service's Config. The operator mounts the
-  // optional ConfigMap kernel-config-override there; kernel only reads it. An
-  // absent file is no override.
+  // Retained for wire compatibility. Kernel never reads or watches this path.
   string config_override_path = 40 [(spec.assert_max_size) = 1024, (spec.default_string) = "/config-override/override.json"];
 
   // tenants are the tenants the deployment lists before kernel starts (the
@@ -431,22 +427,10 @@ message BootstrapTenant {
   repeated string services = 5 [(spec.assert_max_size) = 64];
 }
 
-// ConfigOverride is the runtime write path for a service's Config, and for
-// Config.people_signups_paused: the data gate's kill switches
-// (platform/ops/datagate/killswitch.sh) write it as ConfigMap
-// kernel-config-override, and every kernel polls it at
-// Config.config_override_path. On a change kernel takes the bundle's value,
-// replaces each field named in paths with this message's value for it, and
-// installs the result into the services named, through the same generated
-// installServices the bundle uses. No service and no kernel restarts.
-//
-// The bundle stays the base: a service no path names keeps its bundle Config,
-// and dropping a path (or the whole file) puts the bundle's value back. The
-// same merge runs at boot, so a kernel that restarts while an override is in
-// place never installs the bare bundle value in between.
+// Legacy wire format. Kernel no longer consumes overrides. Deploy fleet
+// changes through the immutable startup bundle.
 message ConfigOverride {
-  // flipped_by names who wrote this override: "jody", or "claude" for a Claude
-  // session acting as Jody. Kernel refuses an override that does not say.
+  // flipped_by identifies the writer of a legacy override.
   string flipped_by = 1 [(spec.assert_required) = true, (spec.assert_max_size) = 64];
 
   // reason is the operator's note for the flip log.

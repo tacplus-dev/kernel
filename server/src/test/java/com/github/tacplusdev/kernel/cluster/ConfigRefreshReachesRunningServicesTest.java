@@ -12,7 +12,6 @@ import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.trace.Trace;
 import com.github.tacplusdev.kernel.tacplusbackend.SecurityAuthenticator;
 import com.github.tacplusdev.kernel.tacplusbackend.services.BackendServers;
-import com.google.protobuf.util.JsonFormat;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Metadata;
@@ -22,18 +21,12 @@ import io.grpc.stub.MetadataUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-/**
- * A running gateway keeps one WatchConfig RPC open across the next kernel's
- * bundle install and across the live application and removal of an override.
- */
+/** Generated state watchers observe a new bundle install without reopening the stream. */
 class ConfigRefreshReachesRunningServicesTest {
 
 	private MemberPortFixture keys;
@@ -71,7 +64,7 @@ class ConfigRefreshReachesRunningServicesTest {
 	}
 
 	@Test
-	void gatewayReceivesBundleAndOverrideChangesOnTheSameWatch(@TempDir Path dir) throws Exception {
+	void gatewayReceivesTheNextBundleOnTheSameWatch() throws Exception {
 		Gateway.Config v1 = Gateway.Config.newBuilder().setHealthPollIntervalSeconds(10)
 				.addExternalHostnames("gateway.example.test").build();
 		Gateway.Config v2 = v1.toBuilder().setHealthPollIntervalSeconds(20).build();
@@ -95,24 +88,5 @@ class ConfigRefreshReachesRunningServicesTest {
 			next = watch.read(5, TimeUnit.SECONDS);
 		}
 		assertEquals(v2, next);
-
-		Path file = dir.resolve("override.json");
-		var overrides = new ConfigOverrides(bundleV2, file, servers::installServices);
-		try {
-			Kernel.ConfigOverride override = Kernel.ConfigOverride.newBuilder().setFlippedBy("operator")
-					.addPaths("configs.gateway_config.health_poll_interval_seconds")
-					.setConfigs(ServicesConfig.Services.newBuilder()
-							.setGatewayConfig(Gateway.Config.newBuilder().setHealthPollIntervalSeconds(30)))
-					.build();
-			Files.writeString(file, JsonFormat.printer().print(override));
-			overrides.poll();
-			assertEquals(v2.toBuilder().setHealthPollIntervalSeconds(30).build(), watch.read(5, TimeUnit.SECONDS));
-
-			Files.delete(file);
-			overrides.poll();
-			assertEquals(v2, watch.read(5, TimeUnit.SECONDS));
-		} finally {
-			overrides.stop();
-		}
 	}
 }

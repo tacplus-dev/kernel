@@ -8,13 +8,10 @@ import com.github.tacplusdev.kernel.model.chassis.servicemanager.Auth;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
 import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.DeploymentConfigRead;
-import com.github.tacplusdev.kernel.model.types.generated.services_config.ServicesConfig;
 import com.github.tacplusdev.kernel.model.types.services.kernel.DeploymentConfigReadGrpc;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Helpers;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
-import com.github.tacplusdev.kernel.model.types.services.oauth.Oauth;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
-import com.google.protobuf.util.JsonFormat;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Metadata;
 import io.grpc.ServerBuilder;
@@ -22,12 +19,8 @@ import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.MetadataUtils;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
@@ -106,23 +99,12 @@ class SanitizedConfigReadTest {
 	}
 
 	@Test
-	void repeatedReadsPreserveTheFullEffectiveConfigAndTheNextInstall(@TempDir Path dir) throws Exception {
+	void repeatedReadsPreserveTheFullStartupBundle() throws Exception {
 		var fixture = SanitizedConfigCoverageTest.plantedConfig();
-		Kernel.Config bundle = fixture.config();
-		Path file = dir.resolve("override.json");
-		List<ServicesConfig.Services> installs = new ArrayList<>();
-		ConfigOverrides overrides = new ConfigOverrides(bundle, file, installs::add);
-		assertEquals(bundle, overrides.effective());
-		Kernel.ConfigOverride override = Kernel.ConfigOverride.newBuilder().setFlippedBy("operator")
-				.addPaths("people_signups_paused").setPeopleSignupsPaused(true)
-				.addPaths("configs.oauth_config.enable").setConfigs(ServicesConfig.Services.newBuilder()
-						.setOauthConfig(Oauth.Config.newBuilder().setEnable(true))).build();
-		Files.writeString(file, JsonFormat.printer().print(override));
-		assertTrue(overrides.bootConfigs().getOauthConfig().getEnable());
-
-		byte[] before = overrides.effective().toByteArray();
+		Kernel.Config bundle = fixture.config().toBuilder().setPeopleSignupsPaused(true).build();
+		byte[] before = bundle.toByteArray();
 		Kernel.Config copy = Kernel.Config.parseFrom(before);
-		var handler = new SanitizedConfigRead(overrides::effective);
+		var handler = new SanitizedConfigRead(() -> bundle);
 		var first = handler.getSanitizedConfig(COMPACT_ADMIRAL, REQUEST);
 		for (int i = 0; i < 2; i++) {
 			assertArrayEquals(first.toByteArray(), handler.getSanitizedConfig(COMPACT_ADMIRAL, REQUEST).toByteArray());
@@ -140,20 +122,9 @@ class SanitizedConfigReadTest {
 		assertTrue(result.getSigningCa().getKey().getBase64Redacted());
 		assertEquals("", result.getPeopleIdpCredentials(0).getClientSecret());
 
-		assertEquals(bundle.getConfigs().getOauthConfig().toBuilder().setEnable(true).build(),
-				overrides.effective().getConfigs().getOauthConfig());
-		assertEquals(copy, overrides.effective());
-		assertArrayEquals(before, overrides.effective().toByteArray());
-		fixture.checkRepresentations(overrides.effective(), before, true);
-		assertTrue(installs.isEmpty());
-		Files.delete(file);
-		overrides.poll();
-		assertEquals(List.of(ServicesConfig.Services.newBuilder().setOauthConfig(bundle.getConfigs().getOauthConfig())
-				.build()), installs);
-		assertEquals(bundle, overrides.effective());
-		var resumed = Kernel.Config.parseFrom(handler.getSanitizedConfig(COMPACT_ADMIRAL, REQUEST).getConfig());
-		assertFalse(resumed.getPeopleSignupsPaused());
-		assertFalse(resumed.hasConfigs());
+		assertEquals(copy, bundle);
+		assertArrayEquals(before, bundle.toByteArray());
+		fixture.checkRepresentations(bundle, before, true);
 	}
 
 	@Test

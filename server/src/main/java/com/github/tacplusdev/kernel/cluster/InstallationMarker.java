@@ -104,8 +104,14 @@ final class InstallationMarker {
         }
     }
 
+    private static final ByteString ZERO_DIGEST = ByteString.copyFrom(new byte[32]);
+
+    static boolean validDigest(ByteString value) {
+        return value != null && value.size() == 32 && !value.equals(ZERO_DIGEST);
+    }
+
     private static String digestHex(ByteString value) throws IOException {
-        if (value == null || value.size() != 32 || value.equals(ByteString.copyFrom(new byte[32]))) {
+        if (!validDigest(value)) {
             throw new IOException("Missing or invalid restore digest");
         }
         return HexFormat.of().formatHex(value.toByteArray());

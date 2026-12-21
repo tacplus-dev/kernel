@@ -35,6 +35,10 @@ class RestoreInputsTest {
     @BeforeEach void setup() throws Exception {
         cut.root = Files.createDirectory(root.resolve("source"));
         cut.cut();
+        writeMarker();
+    }
+
+    private void writeMarker() throws Exception {
         manifest = BackupManifestTest.digest(Snapshot.readStrict(
                 cut.path("kernel_backup_manifest"), BackupManifestTest.LIMIT));
         json = MARKER.formatted(target.getInstallationId(), VOLUME, HexFormat.of().formatHex(manifest.toByteArray()), TARGETS);
@@ -106,6 +110,23 @@ class RestoreInputsTest {
                     .replace(target.getInstallationId(), wrong.getInstallationId()));
             assertThrows(DiskStoreException.class, () -> verify(wrong, cut.pin));
         }
+    }
+
+    @Test void refusesUnmeasuredLogEvenIfCopiesAgree() throws Exception {
+        cut.pin = cut.pin.toBuilder().setFencedLogSha256(ByteString.copyFrom(new byte[32])).build();
+        cut.stage(cut.pin);
+        cut.refuse(cut.pin);
+        writeMarker();
+        assertThrows(DiskStoreException.class, () -> verify(target, cut.pin));
+    }
+
+    @Test void refusesUnmeasuredMemberEvenIfCopiesAgree() throws Exception {
+        var member = cut.pin.getMembers(0).toBuilder().setSnapshotSha256(ByteString.copyFrom(new byte[32]));
+        cut.pin = cut.pin.toBuilder().setMembers(0, member).build();
+        cut.stage(cut.pin);
+        cut.refuse(cut.pin);
+        writeMarker();
+        assertThrows(DiskStoreException.class, () -> verify(target, cut.pin));
     }
 
     @Test void rejectsMixedSourcesAndUnmeasuredClaims() throws Exception {

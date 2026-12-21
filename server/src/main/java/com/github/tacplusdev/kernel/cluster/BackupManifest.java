@@ -35,8 +35,7 @@ final class BackupManifest {
         }
 
         // DiskStores normally permits archive fallback. Only the named primaries count here.
-        primary(root, "kernel_backup_manifest", maxBytes);
-        if (!pinned.equals(DiskStores.loadKernelBackupManifest(root, "/"))
+        if (!pinned.equals(readPinned(root, maxBytes))
                 || !pinned.toBuilder().clearMembers().build().equals(measured.toBuilder().clearMembers().build())) {
             throw DiskStoreException.invalidData("Manifest does not match pinned cut");
         }
@@ -57,6 +56,11 @@ final class BackupManifest {
         if (clock.millis() >= pinned.getExpiresAtMs()) {
             throw DiskStoreException.invalidData("Expired backup attempt");
         }
+    }
+
+    static KernelBackupManifest readPinned(Path root, int maxBytes) {
+        primary(root, "kernel_backup_manifest", maxBytes);
+        return DiskStores.loadKernelBackupManifest(root, "/");
     }
 
     private static byte[] primary(Path root, String store, int maxBytes) {

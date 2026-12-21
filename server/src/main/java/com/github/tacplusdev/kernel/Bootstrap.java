@@ -59,6 +59,10 @@ public class Bootstrap {
 		// Keep ownership through process exit. gRPC termination does not
 		// guarantee that every snapshot writer has stopped.
 		IdentitySnapshot.claimVolume(config.getDiskDir());
+		if (IdentitySnapshot.initializeInstallation(config)) {
+			logger.info("Kernel volume initialized. Exiting for offline establishment.");
+			return;
+		}
 
 		// Kernel does no durability for service state: Hazelcast is in-memory
 		// coordination, every boundary is config-seeded, rebuildable from peers,
@@ -76,7 +80,7 @@ public class Bootstrap {
 
 		try {
 			server.start();
-		} catch (IOException e) {
+		} catch (IOException | IllegalStateException e) {
 			logger.error("Failed to start gRPC server — shutting down", e);
 			server.shutdown();
 			System.exit(1);
@@ -107,8 +111,14 @@ public class Bootstrap {
 		Kernel.Config fileConfig = loadConfigFile(configPath);
 		var envConfig = Helpers.configFromEnvVar(System.getenv()).build();
 
+		if (envConfig.hasInstallation()) {
+			throw new IllegalArgumentException("Kernel installation receipt must come from startup configuration");
+		}
 		Kernel.Config config;
-		if (fileConfig != null && hasAnyField(envConfig)) {
+		if (fileConfig != null && fileConfig.hasInstallation()) {
+			// Keep the bound installation's cluster and disk settings together with its receipt.
+			config = fileConfig;
+		} else if (fileConfig != null && hasAnyField(envConfig)) {
 			config = Helpers.mergeConfig(envConfig, fileConfig).build();
 		} else if (fileConfig != null) {
 			config = fileConfig;

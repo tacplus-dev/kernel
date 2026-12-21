@@ -210,7 +210,7 @@ class TenantTypesBootTest {
 		}
 	}
 
-	private static Kernel.Config config(Path root) throws Exception {
+	static Kernel.Config config(Path root) throws Exception {
 		X509.X509CertChain chain = KernelReadinessGatedOnListenerTest.selfSignedChain("tenant-types-boot-test");
 		return Kernel.Config.newBuilder()
 				.setClusterName("tenant-types-boot-test-" + java.util.UUID.randomUUID())

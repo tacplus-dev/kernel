@@ -315,6 +315,46 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
         }
     }
 
+    /** An initializing installer runs without listeners and exits for offline establishment. */
+    public static boolean initializeInstallation(Kernel.Config config) {
+        return initializeInstallation(config, InstallationMarker.PATH);
+    }
+
+    static boolean initializeInstallation(Kernel.Config config, Path path) {
+        var marker = InstallationMarker.forStartup(path, config.hasInstallation() ? config.getInstallation() : null);
+        if (marker == null || !marker.initializing) {
+            return false;
+        }
+        ClusterServer.requireSingleNode(config);
+        var disk = new IdentitySnapshot(config.getDiskDir(), null, null, null, null, null, null, null,
+                List::of, Kernel.PeopleState::getDefaultInstance);
+        disk.requireClaim();
+        disk.clusterId = config.getClusterId();
+        disk.installation = marker;
+        if (Files.notExists(disk.activeSnapshot(), LinkOption.NOFOLLOW_LINKS)) {
+            disk.initializePeople();
+        } else {
+            // Only a pristine installation can be retried. In particular, do not
+            // admit an old fencedlock tree beside a first-generation snapshot.
+            Path active = disk.activeSnapshot();
+            try (var entries = Files.list(disk.base); var snapshots = Files.list(active.getParent())) {
+                if (entries.anyMatch(p -> !p.equals(disk.base.resolve("identity.lock")) && !p.equals(active.getParent()))
+                        || snapshots.anyMatch(p -> !p.equals(active))
+                        || !disk.initialState().equals(disk.readSnapshot())) {
+                    throw new IllegalStateException("Kernel initialization found unexpected volume contents");
+                }
+            } catch (IOException e) {
+                throw DiskStoreException.io(e.getMessage(), e);
+            }
+        }
+        return true;
+    }
+
+    private Kernel.KernelDiskState initialState() {
+        return newSnapshot().setClusterId(clusterId)
+                .setPeopleState(Kernel.PeopleState.getDefaultInstance()).build();
+    }
+
     // The volume claim is already held. Absence of the active snapshot alone
     // does not distinguish a new installation from an incomplete restore.
     private Kernel.KernelDiskState initializePeople() {
@@ -325,8 +365,7 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
         } catch (IOException e) {
             throw DiskStoreException.io(e.getMessage(), e);
         }
-        var initial = newSnapshot().setClusterId(clusterId)
-                .setPeopleState(Kernel.PeopleState.getDefaultInstance()).build();
+        var initial = initialState();
         try {
             Helpers.validateKernelDiskStateAtRest(initial);
         } catch (ProtoException e) {

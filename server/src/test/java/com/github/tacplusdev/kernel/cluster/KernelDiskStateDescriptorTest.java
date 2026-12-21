@@ -12,6 +12,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class KernelDiskStateDescriptorTest {
 	@Test
+	void startupBindingHasIndependentInstallationAndVolumeIds() {
+		var field = Kernel.Config.getDescriptor().findFieldByNumber(50);
+		assertEquals("installation", field.getName());
+		assertTrue(field.hasPresence());
+		var binding = field.getMessageType();
+		assertEquals("KernelInstallation", binding.getName());
+		assertEquals("installation_id", binding.findFieldByNumber(1).getName());
+		assertEquals("volume_id", binding.findFieldByNumber(2).getName());
+	}
+
+	@Test
 	void reportedPrototypeNumbersStayReserved() {
 		var disk = Kernel.KernelDiskState.getDescriptor();
 		assertTrue(disk.isReservedNumber(18));

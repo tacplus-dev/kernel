@@ -63,6 +63,7 @@ import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.ke
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.TenantAdmin;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.TenantProvisioning;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -272,12 +273,17 @@ public class ClusterServer {
 	private final com.github.tacplusdev.kernel.model.chassis.grpcserver.Authorizer kernelAuthorizer;
 
 	private final TenantTypes tenantTypes;
+	private final Path installationPath;
+	private final Kernel.KernelInstallation installationReceipt;
 
 	/**
 	 * @param config the kernel configuration
 	 */
 	public ClusterServer(Kernel.Config config) {
-		Kernel.Config cfg = Helpers.configDefaults(config).build();
+		this(config, InstallationMarker.PATH);
+	}
+
+	static void requireSingleNode(Kernel.Config cfg) {
 		if (cfg.getNodeCount() != 1 || cfg.getMembersCount() != 1) {
 			throw new IllegalArgumentException("PeopleState requires a single node");
 		}
@@ -285,6 +291,15 @@ public class ClusterServer {
 		if (clusterId.isBlank() || !clusterId.equals(clusterId.strip()) || cfg.getClusterIdBytes().size() > 128) {
 			throw new IllegalArgumentException("A permanent fleet-provided cluster_id is required");
 		}
+	}
+
+	ClusterServer(Kernel.Config config, Path installationPath) {
+		Kernel.Config cfg = Helpers.configDefaults(config).build();
+		requireSingleNode(cfg);
+		String clusterId = cfg.getClusterId();
+		this.installationPath = installationPath;
+		this.installationReceipt = cfg.hasInstallation() ? cfg.getInstallation() : null;
+		var installation = InstallationMarker.requireEstablished(installationPath, installationReceipt);
 
 		// Reject ambiguous deployment identities before opening any listeners.
 		var seedNames = new java.util.HashSet<String>();
@@ -477,7 +492,9 @@ public class ClusterServer {
 		if (hazelcast.getCluster().getMembers().size() != 1) {
 			throw new IllegalStateException("PeopleState requires a single-node backend");
 		}
-		Kernel.KernelDiskState snapshot = identitySnapshot.loadWithCompanies(people, principalState, clusterId);
+		Kernel.KernelDiskState snapshot = installation == null
+				? identitySnapshot.loadWithCompanies(people, principalState, clusterId)
+				: identitySnapshot.loadWithCompanies(people, principalState, clusterId, installation);
 		var peopleClock = restorePeopleClock(clusterId, snapshot.getPeopleState(), System::currentTimeMillis);
 		var ratisStorage = new java.io.File(cfg.getDiskDir(), "fencedlock");
 		if (snapshot.getFirstLoginFence() != 0
@@ -1868,6 +1885,7 @@ public class ClusterServer {
 	}
 
 	public void start() throws IOException {
+		InstallationMarker.requireEstablished(installationPath, installationReceipt);
 		grpcServer.start();
 		clusterPublisher.start();
 		if (keyRotator != null) {

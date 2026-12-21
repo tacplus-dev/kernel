@@ -1,5 +1,6 @@
 package com.github.tacplusdev.kernel.cluster;
 
+import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.google.gson.Strictness;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
@@ -12,6 +13,30 @@ import java.util.UUID;
 
 /** The installer owns marker.json. Expected identities must come from independent evidence. */
 final class InstallationMarker {
+    static final Path PATH = Path.of("/etc/tacplus/installation/marker.json");
+
+    static InstallationMarker forStartup(Path path, Kernel.KernelInstallation receipt) {
+        if (receipt == null) {
+            if (Files.notExists(path.getParent(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                return null;
+            }
+            throw new IllegalStateException("Installation mount requires a configured receipt");
+        }
+        try {
+            return read(path, receipt.getInstallationId(), receipt.getVolumeId());
+        } catch (IOException e) {
+            throw new IllegalStateException("Missing or invalid kernel installation marker", e);
+        }
+    }
+
+    static InstallationMarker requireEstablished(Path path, Kernel.KernelInstallation receipt) {
+        var marker = forStartup(path, receipt);
+        if (marker != null && marker.initializing) {
+            throw new IllegalStateException("Kernel installation is not established");
+        }
+        return marker;
+    }
+
     final String installationId;
     final String volumeId;
     final boolean initializing;

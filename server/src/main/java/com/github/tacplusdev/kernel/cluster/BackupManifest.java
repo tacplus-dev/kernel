@@ -8,8 +8,10 @@ import com.github.tacplusdev.kernel.model.chassis.diskstore.StorePath;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.stores.DiskStores;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel.BackupMemberPoint;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel.KernelBackupManifest;
+import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel.KernelInstallation;
 import com.google.protobuf.ByteString;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.util.HashMap;
@@ -25,9 +27,43 @@ final class BackupManifest {
     // fence. The owners of the stopped journals and Ratis log must measure the copies anew.
     static void requireComplete(Path root, KernelBackupManifest pinned, KernelBackupManifest measured,
             String activeAttempt, Clock clock, int maxBytes) {
+        if (pinned == null || !pinned.getAttemptId().equals(activeAttempt)) {
+            throw DiskStoreException.invalidData("Missing or invalid backup attempt");
+        }
+        requireContents(root, pinned, measured, maxBytes);
+        if (clock.millis() >= pinned.getExpiresAtMs()) {
+            throw DiskStoreException.invalidData("Expired backup attempt");
+        }
+    }
+
+    /**
+     * Check a stopped immutable source against an independently verified publication and
+     * remeasured source stores. The backup lease bounds publication, not the published copy.
+     * The installer must independently verify the replacement receipt against the complete
+     * authorized target mapping before supplying its digest. This does not rebind any store,
+     * confirm current revocations or deletions, or authorize startup.
+     */
+    static void requireRestoreInputs(Path root, Path marker, KernelBackupManifest published,
+            KernelBackupManifest measured, KernelInstallation replacement, ByteString manifestSha256,
+            ByteString targetsSha256, int maxBytes) throws IOException {
+        InstallationMarker.requireRestoring(marker, replacement, manifestSha256, targetsSha256);
+        var payload = primary(root, "kernel_backup_manifest", maxBytes);
+        if (!manifestSha256.equals(ByteString.copyFrom(IdentitySnapshot.sha256(payload)))) {
+            throw DiskStoreException.invalidData("Published manifest digest mismatch");
+        }
+        requireContents(root, published, measured, maxBytes);
+        String volume = replacement.getVolumeId();
+        if (!published.getInstallationId().equals(replacement.getInstallationId())
+                || published.getVolumeId().equals(volume)
+                || published.getMembersList().stream().anyMatch(member -> member.getVolumeId().equals(volume))) {
+            throw DiskStoreException.invalidData("Invalid replacement Kernel volume binding");
+        }
+    }
+
+    private static void requireContents(Path root, KernelBackupManifest pinned,
+            KernelBackupManifest measured, int maxBytes) {
         if (pinned == null || measured == null || pinned.getFormatVersion() != 1
                 || !InstallationMarker.canonicalId(pinned.getAttemptId())
-                || !pinned.getAttemptId().equals(activeAttempt)
                 || !InstallationMarker.canonicalId(pinned.getInstallationId())
                 || !InstallationMarker.canonicalId(pinned.getVolumeId())
                 || pinned.getKernelVersion().isBlank() || pinned.getClusterId().isBlank()) {
@@ -52,9 +88,6 @@ final class BackupManifest {
         var tenants = IdentitySnapshot.recoveryTenantIds(state);
         if (!inventory(pinned, tenants).equals(inventory(measured, tenants))) {
             throw DiskStoreException.invalidData("Member recovery point mismatch");
-        }
-        if (clock.millis() >= pinned.getExpiresAtMs()) {
-            throw DiskStoreException.invalidData("Expired backup attempt");
         }
     }
 

@@ -4,11 +4,15 @@ import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.google.gson.Strictness;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
+import com.google.protobuf.ByteString;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.UUID;
 
 /** The installer owns marker.json. Expected identities must come from independent evidence. */
@@ -80,6 +84,31 @@ final class InstallationMarker {
             default -> throw new IOException("Unsupported installation phase");
         };
         return new InstallationMarker(installationId, volumeId, initializing);
+    }
+
+    // Offline only. Compare the exact v1 document with independent evidence. Never return a
+    // startup marker here: neither initialization nor serving is permitted during restore.
+    static void requireRestoring(Path path, Kernel.KernelInstallation target, ByteString manifestSha256,
+            ByteString targetsSha256) throws IOException {
+        if (target == null || !canonicalId(target.getInstallationId()) || !canonicalId(target.getVolumeId())) {
+            throw new IOException("Missing or invalid restore receipt");
+        }
+        byte[] expected = """
+                {"version":1,"phase":"restoring","installation_id":"%s","volume_id":"%s","manifest_sha256":"%s","targets_sha256":"%s"}\
+                """.formatted(target.getInstallationId(), target.getVolumeId(), digestHex(manifestSha256),
+                        digestHex(targetsSha256)).getBytes(StandardCharsets.UTF_8);
+        try (var input = Files.newInputStream(path)) {
+            if (!Arrays.equals(expected, input.readNBytes(expected.length + 1))) {
+                throw new IOException("Restore marker does not match authorized inputs");
+            }
+        }
+    }
+
+    private static String digestHex(ByteString value) throws IOException {
+        if (value == null || value.size() != 32 || value.equals(ByteString.copyFrom(new byte[32]))) {
+            throw new IOException("Missing or invalid restore digest");
+        }
+        return HexFormat.of().formatHex(value.toByteArray());
     }
 
     private static boolean matches(String value, String expected) {

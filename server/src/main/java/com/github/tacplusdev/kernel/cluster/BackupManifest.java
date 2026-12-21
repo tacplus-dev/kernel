@@ -1,0 +1,94 @@
+// Copyright (c) 2026 Jody Scott
+// SPDX-License-Identifier: Apache-2.0
+package com.github.tacplusdev.kernel.cluster;
+
+import com.github.tacplusdev.kernel.model.chassis.diskstore.DiskStoreException;
+import com.github.tacplusdev.kernel.model.chassis.diskstore.Snapshot;
+import com.github.tacplusdev.kernel.model.chassis.diskstore.StorePath;
+import com.github.tacplusdev.kernel.model.chassis.diskstore.stores.DiskStores;
+import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel.BackupMemberPoint;
+import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel.KernelBackupManifest;
+import com.google.protobuf.ByteString;
+
+import java.nio.file.Path;
+import java.time.Clock;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+
+/** Consistency of one stopped, immutable candidate. Never authorizes restore or publication. */
+final class BackupManifest {
+    private BackupManifest() {}
+
+    // The coordinator supplies its independent pin and current attempt under its publication
+    // fence. The owners of the stopped journals and Ratis log must measure the copies anew.
+    static void requireComplete(Path root, KernelBackupManifest pinned, KernelBackupManifest measured,
+            String activeAttempt, Clock clock, int maxBytes) {
+        if (pinned == null || measured == null || pinned.getFormatVersion() != 1
+                || !InstallationMarker.canonicalId(pinned.getAttemptId())
+                || !pinned.getAttemptId().equals(activeAttempt)
+                || !InstallationMarker.canonicalId(pinned.getInstallationId())
+                || !InstallationMarker.canonicalId(pinned.getVolumeId())
+                || pinned.getKernelVersion().isBlank() || pinned.getClusterId().isBlank()) {
+            throw DiskStoreException.invalidData("Missing or invalid backup attempt");
+        }
+
+        // DiskStores normally permits archive fallback. Only the named primaries count here.
+        primary(root, "kernel_backup_manifest", maxBytes);
+        if (!pinned.equals(DiskStores.loadKernelBackupManifest(root, "/"))
+                || !pinned.toBuilder().clearMembers().build().equals(measured.toBuilder().clearMembers().build())) {
+            throw DiskStoreException.invalidData("Manifest does not match pinned cut");
+        }
+        var bytes = primary(root, "kernel_disk_state", maxBytes);
+        var state = DiskStores.loadKernelDiskState(root, "/");
+        if (state == null || !pinned.getKernelSha256().equals(ByteString.copyFrom(IdentitySnapshot.sha256(bytes)))
+                || !state.getInstallationId().equals(pinned.getInstallationId())
+                || !state.getClusterId().equals(pinned.getClusterId())
+                || !state.getVolumeId().equals(pinned.getVolumeId())
+                || state.getFirstLoginFence() != pinned.getFirstLoginFence()) {
+            throw DiskStoreException.invalidData("Kernel recovery point mismatch");
+        }
+
+        var tenants = IdentitySnapshot.recoveryTenantIds(state);
+        if (!inventory(pinned, tenants).equals(inventory(measured, tenants))) {
+            throw DiskStoreException.invalidData("Member recovery point mismatch");
+        }
+        if (clock.millis() >= pinned.getExpiresAtMs()) {
+            throw DiskStoreException.invalidData("Expired backup attempt");
+        }
+    }
+
+    private static byte[] primary(Path root, String store, int maxBytes) {
+        var bytes = Snapshot.readStrict(StorePath.storePath(root, "/", store, ".snapshot"), maxBytes);
+        if (bytes.length == 0 || bytes[0] != '{') {
+            throw DiskStoreException.invalidData("Expected uncompressed backup snapshot");
+        }
+        return bytes;
+    }
+
+    private record Claim(String tid, String name) {}
+
+    private static final Set<String> CLAIMS = Set.of("data-stratum-0", "data-stratum-1", "data-stratum-2");
+
+    private static Map<Claim, BackupMemberPoint> inventory(KernelBackupManifest manifest, Set<String> tenants) {
+        var points = new HashMap<Claim, BackupMemberPoint>();
+        var sequences = new HashMap<String, Long>();
+        var volumes = new HashSet<String>();
+        volumes.add(manifest.getVolumeId());
+        for (var point : manifest.getMembersList()) {
+            String tid = point.getTid();
+            if (!tenants.contains(tid) || !CLAIMS.contains(point.getClaimName())
+                    || !point.getAttemptId().equals(manifest.getAttemptId())
+                    || !InstallationMarker.canonicalId(point.getVolumeId()) || !volumes.add(point.getVolumeId())
+                    || points.put(new Claim(tid, point.getClaimName()), point) != null
+                    || sequences.computeIfAbsent(tid, ignored -> point.getSequence()) != point.getSequence()) {
+                throw DiskStoreException.invalidData("Invalid or inconsistent member recovery point");
+            }
+        }
+        if (points.size() != tenants.size() * CLAIMS.size()) {
+            throw DiskStoreException.invalidData("Incomplete backup member set");
+        }
+        return points;
+    }
+}

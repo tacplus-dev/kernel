@@ -638,7 +638,7 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
         return sha256(state.toByteArray());
     }
 
-    private static byte[] sha256(byte[] bytes) {
+    static byte[] sha256(byte[] bytes) {
         try {
             return MessageDigest.getInstance("SHA-256").digest(bytes);
         } catch (NoSuchAlgorithmException e) {
@@ -727,6 +727,27 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
             }
         }
         return rows;
+    }
+
+    // Include suspended tenants too. A backup cannot use the active-only routing directory.
+    static java.util.Set<String> recoveryTenantIds(Kernel.KernelDiskState state) {
+        var ids = indexTenantIds(state);
+        ids.values().removeIf(row -> row.getTombstonedAtMs() > 0);
+        var names = new java.util.HashSet<String>();
+        var live = new java.util.HashSet<String>();
+        for (var tenant : state.getTenantsList()) {
+            String ns = tenant.getName();
+            String tid = tenant.getTid();
+            var row = ids.get(tid);
+            if (!directoryTenant(ns) || !TenantIds.isWellFormed(tid) || TenantIds.isReserved(tid)
+                    || row == null || !ns.equals(row.getTenantNamespace()) || !live.add(tid) || !names.add(ns)) {
+                throw DiskStoreException.invalidData("Inconsistent backup tenant registry");
+            }
+        }
+        if (live.size() != ids.size()) {
+            throw DiskStoreException.invalidData("Missing tenant for live backup ID");
+        }
+        return live;
     }
 
     private void rememberReservations(Kernel.KernelDiskState state) {

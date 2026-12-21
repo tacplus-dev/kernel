@@ -3356,3 +3356,32 @@ message KernelInstallation {
   string installation_id = 1 [(spec.assert_required) = true, (spec.assert_min_size) = 36, (spec.assert_max_size) = 36];
   string volume_id = 2 [(spec.assert_required) = true, (spec.assert_min_size) = 36, (spec.assert_max_size) = 36];
 }
+
+// A stopped cut, stored separately from the working volume. This identifies the
+// source only. It is neither evidence of freshness nor permission to restore.
+message KernelBackupManifest {
+  option (spec.service_store) = {label: ["kernel"]};
+  int32 format_version = 1 [(spec.assert_gt) = 0];
+  string installation_id = 2 [(spec.assert_required) = true, (spec.assert_max_size) = 36];
+  string attempt_id = 3 [(spec.assert_required) = true, (spec.assert_max_size) = 36];
+  int64 kernel_generation = 4 [(spec.assert_gt) = 0];
+  string kernel_version = 5 [(spec.assert_required) = true, (spec.assert_max_size) = 128];
+  bytes kernel_sha256 = 6 [(spec.assert_min_size) = 32, (spec.assert_max_size) = 32];
+  repeated BackupMemberPoint members = 7 [(spec.assert_max_size) = 12288];
+  string cluster_id = 8 [(spec.assert_required) = true, (spec.assert_max_size) = 128];
+  string volume_id = 9 [(spec.assert_required) = true, (spec.assert_max_size) = 36];
+  int64 first_login_fence = 10 [(spec.assert_ge) = 0];
+  bytes fenced_log_sha256 = 11 [(spec.assert_min_size) = 32, (spec.assert_max_size) = 32];
+  int64 expires_at_ms = 12 [(spec.assert_gt) = 0];
+}
+
+// One member of the tenant's three-claim journal. Sequence zero is valid
+// before the first write. A digest covers the complete baseline and tail.
+message BackupMemberPoint {
+  string tid = 1 [(spec.assert_required) = true, (spec.assert_min_size) = 8, (spec.assert_max_size) = 8];
+  string claim_name = 2 [(spec.assert_required) = true, (spec.assert_max_size) = 63];
+  string volume_id = 3 [(spec.assert_required) = true, (spec.assert_max_size) = 36];
+  string attempt_id = 4 [(spec.assert_required) = true, (spec.assert_max_size) = 36];
+  int64 sequence = 5 [(spec.assert_ge) = 0];
+  bytes snapshot_sha256 = 6 [(spec.assert_min_size) = 32, (spec.assert_max_size) = 32];
+}

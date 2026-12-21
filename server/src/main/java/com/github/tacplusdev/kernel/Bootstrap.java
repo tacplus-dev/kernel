@@ -168,7 +168,7 @@ public class Bootstrap {
 		return null;
 	}
 
-	private static Kernel.Config parseConfig(Path path) throws IOException {
+	public static Kernel.Config parseConfig(Path path) throws IOException {
 		String content = Files.readString(path);
 		String name = path.getFileName().toString();
 		if (name.endsWith(".yaml") || name.endsWith(".yml")) {

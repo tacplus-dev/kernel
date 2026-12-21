@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.github.tacplusdev.kernel.cluster;
 
+import com.github.tacplusdev.kernel.fencedlock.RatisFencedLock;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.DiskStoreException;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.FsUtil;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.Snapshot;
@@ -325,29 +326,70 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
         if (marker == null || !marker.initializing) {
             return false;
         }
-        ClusterServer.requireSingleNode(config);
-        var disk = new IdentitySnapshot(config.getDiskDir(), null, null, null, null, null, null, null,
-                List::of, Kernel.PeopleState::getDefaultInstance);
+        var disk = installationDisk(config, marker);
         disk.requireClaim();
-        disk.clusterId = config.getClusterId();
-        disk.installation = marker;
         if (Files.notExists(disk.activeSnapshot(), LinkOption.NOFOLLOW_LINKS)) {
             disk.initializePeople();
         } else {
-            // Only a pristine installation can be retried. In particular, do not
-            // admit an old fencedlock tree beside a first-generation snapshot.
-            Path active = disk.activeSnapshot();
-            try (var entries = Files.list(disk.base); var snapshots = Files.list(active.getParent())) {
-                if (entries.anyMatch(p -> !p.equals(disk.base.resolve("identity.lock")) && !p.equals(active.getParent()))
-                        || snapshots.anyMatch(p -> !p.equals(active))
-                        || !disk.initialState().equals(disk.readSnapshot())) {
-                    throw new IllegalStateException("Kernel initialization found unexpected volume contents");
-                }
-            } catch (IOException e) {
-                throw DiskStoreException.io(e.getMessage(), e);
-            }
+            disk.requirePristine(disk.readSnapshot());
         }
         return true;
+    }
+
+    private static IdentitySnapshot installationDisk(Kernel.Config config, InstallationMarker marker) {
+        ClusterServer.requireSingleNode(config);
+        var disk = new IdentitySnapshot(config.getDiskDir(), null, null, null, null, null, null, null,
+                List::of, Kernel.PeopleState::getDefaultInstance);
+        disk.clusterId = config.getClusterId();
+        disk.installation = marker;
+        return disk;
+    }
+
+    // Only a pristine installation can be retried or promoted. In particular,
+    // do not admit an old fencedlock tree beside a first-generation snapshot.
+    private void requirePristine(Kernel.KernelDiskState state) {
+        Path active = activeSnapshot();
+        try (var entries = Files.list(base); var snapshots = Files.list(active.getParent())) {
+            if (entries.anyMatch(p -> !p.equals(base.resolve("identity.lock")) && !p.equals(active.getParent()))
+                    || snapshots.anyMatch(p -> !p.equals(active))
+                    || !initialState().equals(state)) {
+                throw new IllegalStateException("Kernel initialization found unexpected volume contents");
+            }
+        } catch (IOException e) {
+            throw DiskStoreException.io(e.getMessage(), e);
+        }
+    }
+
+    /** Installer holds the stopped volume read-only. Never claim, initialize, migrate or finish erasure. */
+    static Kernel.KernelInstallation verifyStoppedInstallation(Kernel.Config config, Path path) {
+        if (!config.hasInstallation()) {
+            throw new IllegalStateException("Missing installation receipt");
+        }
+        var marker = InstallationMarker.forStartup(path, config.getInstallation());
+        var disk = installationDisk(config, marker);
+        if (!Files.isDirectory(disk.base, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isDirectory(disk.activeSnapshot().getParent(), LinkOption.NOFOLLOW_LINKS)
+                || !Files.notExists(disk.pendingErasure, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalStateException("Kernel volume unavailable or erasure pending");
+        }
+        var state = disk.readSnapshot();
+        if (marker.initializing) {
+            disk.requirePristine(state);
+        } else {
+            // Bound ClusterServer always restores with the company registry.
+            disk.requireFormat(state, true);
+            PeopleIdentityGraph.validateTable(state.getPeopleState());
+            indexTenantIds(state);
+            indexNamespaceRequests(state);
+            if (state.getFirstLoginFence() != 0
+                    && !RatisFencedLock.hasExistingLog(
+                            disk.base.resolve("fencedlock").toFile(),
+                            RatisFencedLock.GROUP_ID)) {
+                throw new IllegalStateException("Missing first sign-in log");
+            }
+        }
+        return Kernel.KernelInstallation.newBuilder().setInstallationId(state.getInstallationId())
+                .setVolumeId(state.getVolumeId()).build();
     }
 
     private Kernel.KernelDiskState initialState() {
@@ -413,6 +455,10 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
     }
 
     private void requireFormat(Kernel.KernelDiskState state) {
+        requireFormat(state, companies != null);
+    }
+
+    private void requireFormat(Kernel.KernelDiskState state, boolean withCompanies) {
         if (state != null && (!state.getInstallationId().equals(installation == null ? "" : installation.installationId)
                 || !state.getVolumeId().equals(installation == null ? "" : installation.volumeId))) {
             throw DiskStoreException.invalidData("Kernel snapshot installation or volume mismatch");
@@ -430,9 +476,9 @@ public final class IdentitySnapshot implements PeopleIdentityGraph.Store {
         } else if (state == null || !state.hasPeopleState() || state.getPeopleCount() != 0
                 || state.getIdentityLinksCount() != 0 || state.getPersonalPrincipalsCount() != 0
                 || state.getTenantUserLinksCount() != 0
-                || (companies == null && (state.getCompanyMappingsCount() != 0 || state.getPairwiseIdsCount() != 0))) {
+                || (!withCompanies && (state.getCompanyMappingsCount() != 0 || state.getPairwiseIdsCount() != 0))) {
             throw DiskStoreException.invalidData("Expected exclusively converted store");
-        } else if (companies != null) {
+        } else if (withCompanies) {
             try {
                 PeopleIdentityGraph.validateCompanies(state, state.getPeopleState());
             } catch (IllegalArgumentException failure) {

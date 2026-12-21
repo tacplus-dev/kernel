@@ -1010,6 +1010,11 @@ class OfflinePeopleConversionTest {
         return disk.setPeople(0,person).build();
     }
 
+    static KernelDiskState convertedCompanies() {
+        var converted = convert(companies());
+        return converted.residual().toBuilder().setPeopleState(converted.people()).build();
+    }
+
     @Test void stoppedConversionRetainsCompanyRows(@TempDir Path root) throws Exception {
         var source = companies();
         Path one = root.resolve("one"), two = root.resolve("two");

@@ -66,6 +66,7 @@ final class BackupManifest {
                 || !InstallationMarker.canonicalId(pinned.getAttemptId())
                 || !InstallationMarker.canonicalId(pinned.getInstallationId())
                 || !InstallationMarker.canonicalId(pinned.getVolumeId())
+                || !InstallationMarker.validDigest(pinned.getFencedLogSha256())
                 || pinned.getKernelVersion().isBlank() || pinned.getClusterId().isBlank()) {
             throw DiskStoreException.invalidData("Missing or invalid backup attempt");
         }
@@ -116,6 +117,7 @@ final class BackupManifest {
         for (var point : manifest.getMembersList()) {
             String tid = point.getTid();
             if (!tenants.contains(tid) || !CLAIMS.contains(point.getClaimName())
+                    || !InstallationMarker.validDigest(point.getSnapshotSha256())
                     || !point.getAttemptId().equals(manifest.getAttemptId())
                     || !InstallationMarker.canonicalId(point.getVolumeId()) || !volumes.add(point.getVolumeId())
                     || points.put(new Claim(tid, point.getClaimName()), point) != null

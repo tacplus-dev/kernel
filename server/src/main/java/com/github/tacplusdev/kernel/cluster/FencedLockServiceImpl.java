@@ -8,6 +8,10 @@ import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.FencedLock;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
+import com.github.tacplusdev.kernel.model.types.sys.token.Helpers;
+import com.github.tacplusdev.kernel.model.types.sys.token.TokenOuterClass.JwtPayloadType;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 
 import java.io.IOException;
 
@@ -61,10 +65,8 @@ public class FencedLockServiceImpl implements FencedLock.FencedLockHandler {
 	}
 
 	/**
-	 * The holder identity, out of the token's {@code sub}. A lock whose holder
-	 * cannot be established is a lock nobody can be held to, so a call with no
-	 * verified caller is refused rather than recorded under an empty holder that
-	 * a second caller would match.
+	 * A fresh service bootstrap gets a new instance_id even on a reused pod.
+	 * Refresh preserves it. Prefix the subject length to keep the pair unambiguous.
 	 */
 	private static String verifiedHolderId(Caller caller, String key) throws ProtoException {
 		if (caller == null) {
@@ -77,6 +79,16 @@ public class FencedLockServiceImpl implements FencedLock.FencedLockHandler {
 		if (key.startsWith(RatisFirstLoginFence.PREFIX)) {
 			throw new ProtoException(ProtoException.INVALID_ARGUMENT, "reserved first-login lock namespace");
 		}
-		return subject;
+		try {
+			var instance = JsonParser.parseString(caller.getTokenPayload()).getAsJsonObject()
+					.get(Helpers.jwtPayloadTypeToString(JwtPayloadType.JWT_PAYLOAD_TYPE_INSTANCE_ID));
+			if (instance != null && instance.isJsonPrimitive() && instance.getAsJsonPrimitive().isString()
+					&& !instance.getAsString().isBlank()) {
+				return subject.length() + ":" + subject + instance.getAsString();
+			}
+		} catch (JsonParseException | IllegalStateException ignored) {
+			// Refuse without exposing the payload in a parser error.
+		}
+		throw ProtoException.newErrUnauthorized(null, "verified caller carries no instance identity");
 	}
 }

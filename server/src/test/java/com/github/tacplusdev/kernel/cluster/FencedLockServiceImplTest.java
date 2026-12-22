@@ -42,7 +42,13 @@ class FencedLockServiceImplTest {
 
 	/** A Caller built the way the generated wrapper builds one: from a verified token payload. */
 	private static Caller caller(String subject) {
-		return new Caller("{\"sub\":\"" + subject + "\"}", "test-req");
+		return instance(subject, "11111111-1111-4111-8111-111111111111", "pod-a", "token-a");
+	}
+
+	private static Caller instance(String subject, String id, String pod, String jti) {
+		return new Caller("""
+				{"sub":"%s","instance_id":"%s","pod_name":"%s","jti":"%s"}
+				""".formatted(subject, id, pod, jti), "request-" + jti);
 	}
 
 	@TempDir
@@ -149,6 +155,40 @@ class FencedLockServiceImplTest {
 		Kernel.FencedLockAcquireResponse again = acquire(ALICE, "retry/key", "label-b");
 		assertTrue(again.getGranted());
 		assertEquals(first.getFencingToken(), again.getFencingToken());
+	}
+
+	@Test
+	void onlyTheSameServiceInstanceCanRecoverAndReleaseItsGrant() throws Exception {
+		String subject = ALICE.getSubject();
+		Caller refreshed = instance(subject, "11111111-1111-4111-8111-111111111111", "pod-a", "token-new");
+		Caller replica = instance(subject, "22222222-2222-4222-8222-222222222222", "pod-b", "token-b");
+		Caller restarted = instance(subject, "33333333-3333-4333-8333-333333333333", "pod-a", "token-c");
+		String key = "tenant/job";
+		var first = acquire(ALICE, key, "claimed");
+		assertTrue(first.getGranted());
+		long token = first.getFencingToken();
+		assertEquals(first, acquire(ALICE, key, "claimed"));
+		assertEquals(first, acquire(refreshed, key, "different"));
+		for (Caller contender : new Caller[] {replica, restarted}) {
+			var refused = acquire(contender, key, "claimed");
+			assertFalse(refused.getGranted());
+			assertEquals(0, refused.getFencingToken());
+			assertFalse(release(contender, key, token).getOk());
+		}
+		assertTrue(release(refreshed, key, token).getOk());
+		var next = acquire(replica, key, "claimed");
+		assertTrue(next.getGranted());
+		assertTrue(next.getFencingToken() > token);
+	}
+
+	@Test
+	void instanceIdentityCannotFallBackToSubjectOrRequest() {
+		for (String field : new String[] {"", ",\"instance_id\":null", ",\"instance_id\":42",
+				",\"instance_id\":\"\"", ",\"instance_id\":\" \""}) {
+			Caller missing = new Caller("{\"sub\":\"" + ALICE.getSubject() + "\"" + field + "}", "request");
+			assertThrows(ProtoException.class, () -> acquire(missing, "k", "claimed"));
+			assertThrows(ProtoException.class, () -> release(missing, "k", 1));
+		}
 	}
 
 	/** A call with nothing verified has no holder to record, so it is refused outright. */

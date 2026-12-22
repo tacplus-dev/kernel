@@ -1292,12 +1292,11 @@ service FencedLock {
   // constructs the generated MemberPort itself.
   option (spec.member_port) = {};
 
-  // Acquire attempts to take the lock named by key on behalf of holder_id.
-  // Non-blocking: a key already held by a DIFFERENT holder returns
-  // granted = false rather than parking the call. Re-acquiring a key the same
-  // holder_id already holds is idempotent and returns the token it already
-  // has, so a retried Acquire after a lost response does not deadlock the
-  // holder against itself.
+  // Acquire identifies the holder by the verified service subject and instance_id.
+  // Both are required. While held, retrying from that same instance returns its
+  // existing token, including after token refresh with continuity. A different
+  // replica or fresh bootstrap, even under the same pod name, gets granted = false.
+  // After release, the next successful Acquire receives a strictly higher token.
   // auth_services: ["*"] — any service identity may take a lock; the key
   // namespace is the caller's to partition (callers key by their own identity
   // plus a discriminator), exactly as any service may mint its own token.
@@ -1305,30 +1304,27 @@ service FencedLock {
     option (spec.rpc) = {principal: RPC_PRINCIPAL_SERVICE, auth_services: ["*"]};
   }
 
-  // Release drops the lock named by key. The caller must present the
-  // fencing_token it was granted; a token that is not the current one releases
-  // nothing and returns ok = false. That is the stale-holder case — a holder
-  // that lost the lock (or never had it) must not be able to release the
-  // holder that has it now.
+  // Release requires the same verified subject and instance_id as Acquire
+  // and the current fencing_token. A different holder or a stale token
+  // releases nothing and returns ok = false.
   rpc Release(FencedLockReleaseRequest) returns (FencedLockReleaseResponse) {
     option (spec.rpc) = {principal: RPC_PRINCIPAL_SERVICE, auth_services: ["*"]};
   }
 }
 
-// FencedLockAcquireRequest names the lock and who is taking it.
+// FencedLockAcquireRequest names the lock.
 message FencedLockAcquireRequest {
   // The kernel/first-login/ prefix is reserved for internal XID creation.
   // Callers partition all other keys (e.g. "<caller spiffe>/<app>/<user>").
   string key = 1 [(spec.assert_required) = true, (spec.assert_max_size) = 512];
-  // holder_id identifies the acquiring party well enough to distinguish it
-  // from any other contender and to make a retried Acquire idempotent. Caller
-  // supplied; kernel compares it for equality and nothing else.
+  // Required for wire compatibility. This caller-supplied label is ignored
+  // when establishing the holder and matching retries.
   string holder_id = 2 [(spec.assert_required) = true, (spec.assert_max_size) = 512];
 }
 
 // FencedLockAcquireResponse reports whether the lock was taken.
 message FencedLockAcquireResponse {
-  // granted is false when the key is currently held by a different holder_id.
+  // granted is false when the key is currently held by a different verified instance.
   bool granted = 1;
   // fencing_token is the Raft log index of the granting Acquire, and is 0 when
   // granted is false. Strictly increasing across every grant of every key.
@@ -1345,7 +1341,7 @@ message FencedLockReleaseRequest {
 
 // FencedLockReleaseResponse reports whether the release took effect.
 message FencedLockReleaseResponse {
-  // ok is false when the key is unheld or held under a different token — the
+  // ok is false when the key is unheld or the holder or token differs — the
   // stale-holder case. It is not an error: a stale holder learning it no
   // longer holds the lock is the expected outcome, not a failure to serve.
   bool ok = 1;

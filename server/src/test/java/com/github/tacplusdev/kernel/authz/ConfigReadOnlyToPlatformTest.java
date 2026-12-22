@@ -9,7 +9,6 @@ import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
 import com.github.tacplusdev.kernel.model.types.generated.services_config.ServicesConfig.Services;
 import com.github.tacplusdev.kernel.model.types.services.eventbus.Eventbus;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
-import com.github.tacplusdev.kernel.model.types.sys.configpush.ConfigPushGrpc;
 import com.github.tacplusdev.kernel.model.types.sys.grpcconfig.ClusterServiceGrpc;
 import com.github.tacplusdev.kernel.model.types.sys.grpcconfig.Grpcconfig;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
@@ -80,7 +79,7 @@ class ConfigReadOnlyToPlatformTest {
 
 		// ClusterServer also registers these imported services explicitly.
 		var registrations = new ArrayList<>(List.of(MinterGrpc.getServiceDescriptor(), TlsCertServiceGrpc.getServiceDescriptor(),
-				ConfigPushGrpc.getServiceDescriptor(), ClusterServiceGrpc.getServiceDescriptor(),
+				ClusterServiceGrpc.getServiceDescriptor(),
 				JwkVerifyingKeysViewServiceGrpc.getServiceDescriptor(),
 				new HealthStatusManager().getHealthService().bindService().getServiceDescriptor()));
 		backends.forEach(def -> registrations.add(def.getServiceDescriptor()));

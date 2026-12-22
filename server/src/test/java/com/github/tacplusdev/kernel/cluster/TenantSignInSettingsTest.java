@@ -3,7 +3,6 @@
 package com.github.tacplusdev.kernel.cluster;
 
 import com.github.tacplusdev.kernel.authz.InMemoryManager;
-import com.github.tacplusdev.kernel.model.chassis.configpush.ConfigPushReceiver;
 import com.github.tacplusdev.kernel.model.chassis.key.ImmutableKey;
 import com.github.tacplusdev.kernel.model.chassis.servicemanager.Caller;
 import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
@@ -11,31 +10,30 @@ import com.github.tacplusdev.kernel.model.chassis.token.TokenWrapper;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.clients.vservices.userentitlements.OpaEvalGrpcClient;
 import com.github.tacplusdev.kernel.model.types.common.credentials.Credentials;
 import com.github.tacplusdev.kernel.model.types.generated.entitlements.Entitlements;
-import com.github.tacplusdev.kernel.model.types.generated.services.Services;
+import com.github.tacplusdev.kernel.model.types.generated.tenant_config.TenantConfigOuterClass.TenantConfig;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
-import com.github.tacplusdev.kernel.model.types.sys.configpush.Configpush.ConfigPushAck;
-import com.github.tacplusdev.kernel.model.types.sys.configpush.Configpush.ConfigPushFrame;
-import com.github.tacplusdev.kernel.model.types.sys.configpush.Configpush.ConfigPushSlice;
-import com.github.tacplusdev.kernel.model.types.sys.configpush.Configpush.ConfigPushSnapshot;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
 import com.github.tacplusdev.kernel.model.types.sys.jwk.JwkOuterClass;
 import com.github.tacplusdev.kernel.model.types.sys.signin.Signin;
 import com.github.tacplusdev.kernel.model.types.sys.tokenrequest.Tokenrequest;
 import com.github.tacplusdev.kernel.model.types.vservices.userentitlements.Userentitlements;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.CaMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.IdentityMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.PrincipalMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
-import com.google.protobuf.ByteString;
 import com.google.protobuf.Struct;
 import com.google.protobuf.Value;
 import io.grpc.CallOptions;
 import io.grpc.Channel;
 import io.grpc.ClientCall;
 import io.grpc.MethodDescriptor;
-import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -48,12 +46,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A sign-in into a tenant fails closed on the tenant's pushed settings
- * (kernel#70): until the tenant's Stratum pushes its {@code KernelTenantSettings}
- * kernel holds none, after every restart too, and refuses every sign-in into
- * it, writing nothing; a people provider the settings do not offer is refused
- * too; and the tenant's token lifetimes apply to what its sign-in mints. A
- * personal login, into {@code people}, needs none.
+ * A sign-in into a tenant fails closed on the tenant's sign-in settings
+ * (kernel#70), which kernel keeps in the tenant's own config (kernel#134): a
+ * tenant without them has every sign-in refused, writing nothing; a people
+ * provider they do not offer is refused too; and their token lifetimes apply
+ * to what a sign-in mints, a restored kernel's included. A personal login, into
+ * {@code people}, needs none.
  */
 class TenantSignInSettingsTest {
 
@@ -61,7 +59,7 @@ class TenantSignInSettingsTest {
 	private static final String KERNEL_AUDIENCE = "schematic-kernel";
 	private static final String ISSUER = "https://kernel.test/oidc";
 	private static final String BROKER_NAME = "oauth";
-	private static final String TID = "acmetid1";
+	private static final String TID = "acme0001";
 	private static final String ORG_NAMESPACE = "/tenants/acme";
 	private static final String GOOGLE_ISSUER = "https://accounts.google.com";
 	private static final String GOOGLE_SUB = "110169484474386276334";
@@ -76,9 +74,7 @@ class TenantSignInSettingsTest {
 	private KeyRotator keyRotator;
 	private PrincipalMap principalMap;
 	private ConfigMap configMap;
-	private TenantRegistry registry;
 	private IdentityServiceImpl svc;
-	private TenantSettings settings;
 
 	@BeforeEach
 	void setUp() throws Exception {
@@ -96,18 +92,8 @@ class TenantSignInSettingsTest {
 		principalMap = new PrincipalMap(new InMemoryManager());
 		configMap = new ConfigMap(new InMemoryManager());
 		TestTenants.seedPeople(configMap, List.of());
-		registry = new TenantRegistry(configMap, () -> { });
-		registry.apply(Kernel.TenantRegistryEntry.newBuilder()
-				.setTid(TID)
-				.setName("acme")
-				.setKubernetesNamespace("tac-dev-" + TID)
-				.addServices(Kernel.TenantRegistryService.newBuilder()
-						.setName("stratum")
-						.setKubernetesServiceAccount("stratum")
-						.addAuthorizedServices(Services.ServiceName.SERVICE_NAME_OPA))
-				.setVersion(1)
-				.setStatus(Kernel.TenantStatus.TENANT_STATUS_ACTIVE)
-				.build());
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(
+				Kernel.BootstrapTenant.newBuilder().setName("acme").setTid(TID).build()));
 		svc = new IdentityServiceImpl(
 				3600, 900, 86_400, 2_592_000, 7_776_000,
 				keyRotator,
@@ -131,48 +117,19 @@ class TenantSignInSettingsTest {
 				KERNEL_AUDIENCE,
 				null);           // webauthnRelyingParty (fail closed)
 		svc.setPersonalNamespace(TestTenants.PEOPLE);
-		startKernel();
+		svc.setTenantSettings(new TenantSettings(configMap)::byNamespace);
 	}
 
-	/** Kernel's settings as ClusterServer wires them; called again, it is a kernel restarted. */
-	private void startKernel() {
-		startKernel(TID, registry.pushers(true, List.of()));
-	}
-
-	private void startKernel(String tid, ConfigPushReceiver.TenantRegistry pushers) {
-		settings = new TenantSettings(configMap, pushers, TRUST_DOMAIN,
-				() -> "spiffe://" + TRUST_DOMAIN + "/tenants/" + tid + "/services/stratum");
-		svc.setTenantSettings(settings::byNamespace);
-	}
-
-	/** The tenant's Stratum pushes its settings at {@code version}. */
-	private void push(long version, Credentials.KernelTenantSettings value) {
-		List<Throwable> errors = new ArrayList<>();
-		StreamObserver<ConfigPushFrame> in = settings.receiver().push(new StreamObserver<ConfigPushAck>() {
-			@Override
-			public void onNext(ConfigPushAck ack) {
-			}
-
-			@Override
-			public void onError(Throwable t) {
-				errors.add(t);
-			}
-
-			@Override
-			public void onCompleted() {
-			}
-		});
-		in.onNext(ConfigPushFrame.newBuilder().setSnapshot(ConfigPushSnapshot.newBuilder()
-				.addSlices(ConfigPushSlice.newBuilder()
-						.setSliceField(TenantSettings.SLICE_FIELD)
-						.setVersion(version)
-						.setValue(ByteString.copyFrom(value.toByteArray()))))
+	/** The tenant's stored config carries {@code value}, as UpdateTenantConfig leaves it. */
+	private void store(Credentials.KernelTenantSettings value) throws Exception {
+		configMap.putTenantConfigs(ORG_NAMESPACE, Kernel.TenantConfigEntry.newBuilder().setTenantName(ORG_NAMESPACE)
+				.setConfig(TenantConfig.newBuilder().setKernel(
+						Credentials.KernelTenantConfig.newBuilder().setSettings(value)))
 				.build());
-		assertEquals(List.of(), errors, "the push is admitted");
 	}
 
 	@Test
-	void anOrgSignInBeforeTheTenantsSettingsArriveIsRefusedAndWritesNothing() throws Exception {
+	void anOrgSignInWithoutSettingsIsRefusedAndWritesNothing() throws Exception {
 		ProtoException ex = assertThrows(ProtoException.class, () -> login(GOOGLE_ISSUER, GOOGLE_SUB));
 
 		assertEquals(ProtoException.PERMISSION_DENIED, ex.getCode());
@@ -181,30 +138,43 @@ class TenantSignInSettingsTest {
 	}
 
 	@Test
-	void anOrgSignInThroughAnOfferedProviderMintsOnceTheSettingsArrive() throws Exception {
-		push(1, TestTenants.signInSettings(Signin.Provider.PROVIDER_GOOGLE));
+	void anOrgSignInThroughAnOfferedProviderMints() throws Exception {
+		store(TestTenants.signInSettings(Signin.Provider.PROVIDER_GOOGLE));
 
 		Tokenrequest.TokenMintResponse resp = login(GOOGLE_ISSUER, GOOGLE_SUB);
 
 		assertEquals(ORG_NAMESPACE, TokenWrapper.parse(resp.getAccessToken().getBase64()).getNamespace());
 	}
 
+	/** A sub-tenant signs in under its top tenant's settings. */
 	@Test
-	void aConfiguredTenantCanSignInAfterItsStratumPushesWithoutARegistry() throws Exception {
-		var gamma = Kernel.BootstrapTenant.newBuilder().setName("gamma").setTid("gammatd1").build();
-		var configured = List.of(gamma);
-		TenantAdminServiceImpl.seedBootstrapTenants(configMap, configured);
-		startKernel(gamma.getTid(), registry.pushers(false, configured));
-		opaNamespace = "/tenants/gamma";
-		push(1, TestTenants.signInSettings(Signin.Provider.PROVIDER_GOOGLE));
+	void aSubTenantUsesItsTopTenantsSettings() throws Exception {
+		opaNamespace = ORG_NAMESPACE + "/research";
+		assertEquals(ProtoException.PERMISSION_DENIED,
+				assertThrows(ProtoException.class, () -> tenantIdpLogin()).getCode());
+		store(TestTenants.signInSettings(Signin.Provider.PROVIDER_GOOGLE));
 
-		var token = login(GOOGLE_ISSUER, GOOGLE_SUB).getAccessToken();
-		assertEquals(opaNamespace, TokenWrapper.parse(token.getBase64()).getNamespace());
+		assertEquals(opaNamespace, TokenWrapper.parse(tenantIdpLogin().getAccessToken().getBase64()).getNamespace());
+	}
+
+	@Test
+	void aConfigWithoutSettingsIsNone() throws Exception {
+		configMap.putTenantConfigs(ORG_NAMESPACE, Kernel.TenantConfigEntry.newBuilder().setTenantName(ORG_NAMESPACE)
+				.setConfig(TenantConfig.newBuilder().setKernel(Credentials.KernelTenantConfig.getDefaultInstance()))
+				.build());
+		var settings = new TenantSettings(configMap);
+
+		assertNull(settings.byNamespace(ORG_NAMESPACE));
+		assertNull(settings.byNamespace("/tenants/other"));
+		assertNull(settings.byNamespace("/system"));
+		assertNull(settings.byNamespace("/"));
+		assertEquals(ProtoException.PERMISSION_DENIED,
+				assertThrows(ProtoException.class, () -> login(GOOGLE_ISSUER, GOOGLE_SUB)).getCode());
 	}
 
 	@Test
 	void anOrgSignInThroughAProviderTheTenantDoesNotOfferIsRefused() throws Exception {
-		push(1, TestTenants.signInSettings(Signin.Provider.PROVIDER_APPLE, Signin.Provider.PROVIDER_MICROSOFT));
+		store(TestTenants.signInSettings(Signin.Provider.PROVIDER_APPLE, Signin.Provider.PROVIDER_MICROSOFT));
 
 		ProtoException ex = assertThrows(ProtoException.class, () -> login(GOOGLE_ISSUER, GOOGLE_SUB));
 
@@ -214,11 +184,11 @@ class TenantSignInSettingsTest {
 	}
 
 	@Test
-	void aTenantIdpSignInFailsClosedUntilTheSettingsArrive() throws Exception {
+	void aTenantIdpSignInFailsClosedWithoutSettings() throws Exception {
 		ProtoException ex = assertThrows(ProtoException.class, () -> tenantIdpLogin());
 		assertEquals(ProtoException.PERMISSION_DENIED, ex.getCode());
 
-		push(1, TestTenants.signInSettings(Signin.Provider.PROVIDER_CUSTOM));
+		store(TestTenants.signInSettings(Signin.Provider.PROVIDER_CUSTOM));
 		TokenWrapper refresh = TokenWrapper.parse(tenantIdpLogin().getRefreshToken().getBase64());
 		assertEquals(ORG_NAMESPACE, refresh.getNamespace());
 	}
@@ -232,23 +202,48 @@ class TenantSignInSettingsTest {
 		assertEquals(TestTenants.PEOPLE, TokenWrapper.parse(resp.getAccessToken().getBase64()).getNamespace());
 	}
 
+	/** A failed read is an error, not "no settings": a refresh would then take the deployment's lifetimes. */
 	@Test
-	void aRestartedKernelRefusesSignInsUntilTheTenantPushesAgain() throws Exception {
-		push(4, TestTenants.signInSettings(Signin.Provider.PROVIDER_GOOGLE));
-		login(GOOGLE_ISSUER, GOOGLE_SUB);
+	void anUnreadableConfigFailsTheMint() throws Exception {
+		store(TestTenants.signInSettings(Signin.Provider.PROVIDER_GOOGLE).toBuilder()
+				.setAccessTokenLifetimeSeconds(300).build());
+		String refresh = tenantIdpLogin().getRefreshToken().getBase64();
+		svc.setTenantSettings(new TenantSettings(new ConfigMap(new InMemoryManager()) {
+			@Override
+			public Kernel.TenantConfigEntry getTenantConfigs(String key) {
+				throw new ProtoException(ProtoException.UNAVAILABLE, "state unavailable");
+			}
+		})::byNamespace);
 
-		startKernel();
-		assertNull(settings.byNamespace(ORG_NAMESPACE));
-		ProtoException ex = assertThrows(ProtoException.class, () -> login(GOOGLE_ISSUER, GOOGLE_SUB));
-		assertEquals(ProtoException.PERMISSION_DENIED, ex.getCode());
+		for (Executable mint : List.<Executable>of(
+				() -> svc.mintToken(CALLER, Tokenrequest.TokenMintRequest.newBuilder().setInputToken(refresh).build()),
+				this::tenantIdpLogin)) {
+			assertTrue(assertThrows(ProtoException.class, mint).getMessage().contains("state unavailable"));
+		}
+	}
 
-		push(4, TestTenants.signInSettings(Signin.Provider.PROVIDER_GOOGLE));
-		login(GOOGLE_ISSUER, GOOGLE_SUB);
+	/** What a restart does: the snapshot is saved, and restored into empty state. */
+	@Test
+	void aRestoredKernelSignsInWithTheTenantsLifetimes(@TempDir Path disk) throws Exception {
+		store(TestTenants.signInSettings(Signin.Provider.PROVIDER_GOOGLE).toBuilder()
+				.setAccessTokenLifetimeSeconds(300)
+				.setRefreshTokenLifetimeSeconds(7_200)
+				.build());
+		var snapshot = new IdentitySnapshot(disk.toString(), null, null, null, ClusterServer.snapshotReader("ConfigState",
+				() -> ClusterServer.snapshotConfigState(configMap)), null, null, null);
+		snapshot.save();
+		var restored = new ConfigMap(new InMemoryManager());
+		ClusterServer.rehydrateFromSnapshot(snapshot.load(), new IdentityMap(new InMemoryManager()),
+				new CaMap(new InMemoryManager()), new WorkloadMap(new InMemoryManager()), restored);
+		svc.setTenantSettings(new TenantSettings(restored)::byNamespace);
+
+		assertLifetimes(login(GOOGLE_ISSUER, GOOGLE_SUB), 300, 7_200);
+		assertLifetimes(tenantIdpLogin(), 300, 7_200);
 	}
 
 	@Test
 	void theTenantsLifetimesApplyToWhatItsSignInMints() throws Exception {
-		push(1, TestTenants.signInSettings(Signin.Provider.PROVIDER_GOOGLE).toBuilder()
+		store(TestTenants.signInSettings(Signin.Provider.PROVIDER_GOOGLE).toBuilder()
 				.setAccessTokenLifetimeSeconds(300)
 				.setRefreshTokenLifetimeSeconds(7_200)
 				.build());
@@ -259,14 +254,14 @@ class TenantSignInSettingsTest {
 
 	@Test
 	void aTenantThatSetsNoLifetimesGetsTheDeployments() throws Exception {
-		push(1, TestTenants.signInSettings(Signin.Provider.PROVIDER_GOOGLE));
+		store(TestTenants.signInSettings(Signin.Provider.PROVIDER_GOOGLE));
 
 		assertLifetimes(login(GOOGLE_ISSUER, GOOGLE_SUB), 900, 86_400);
 	}
 
 	@Test
 	void aTenantsLifetimeIsCappedAtTheDeploymentsCeiling() throws Exception {
-		push(1, TestTenants.signInSettings(Signin.Provider.PROVIDER_CUSTOM).toBuilder()
+		store(TestTenants.signInSettings(Signin.Provider.PROVIDER_CUSTOM).toBuilder()
 				.setRefreshTokenLifetimeSeconds(99_999_999)
 				.build());
 

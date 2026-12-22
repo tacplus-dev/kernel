@@ -109,8 +109,9 @@ message Config {
 
   // disk_dir is kernel's one on-disk directory. It holds exactly two artifacts:
   // the identity snapshot (KernelDiskState) and the FencedLock Raft log under
-  // <disk_dir>/fencedlock. Kernel does no other durability and holds no user
-  // data; durable data is stratum's.
+  // <disk_dir>/fencedlock. Kernel does no other durability. The snapshot holds
+  // kernel's own state, each tenant's kernel config and sign-in settings
+  // included; all other durable data is stratum's.
   // Default: "data/kernel".
   string disk_dir = 8 [(spec.default_string) = "data/kernel"];
 

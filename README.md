@@ -36,21 +36,24 @@ so it is built there, from a manifest, not alone.
 
 ## A tenant's sign-in settings
 
-A tenant's settings live in its own Stratum, and kernel learns the ones it needs by push (#70; tacplus-dev/roadmap
-`decisions/skipper-and-admiral-2026-11-01.md`, addendum 2026-11-19). The slice is `credentials.KernelTenantSettings`:
+Kernel owns the settings it needs to sign people in to a tenant (#70, #134). They are
+`credentials.KernelTenantSettings`, in the tenant's own config at `TenantConfig.kernel.settings`:
 the tenant's `signin.Tenant` (the providers its sign-in page offers, its OIDC IdP, its registered domains, its join
 mode, the flow's durations) and its user token lifetimes (`access_token_lifetime_seconds`,
 `refresh_token_lifetime_seconds`; 0 is the deployment's `Config` value, and both are capped at
 `max_token_lifetime_seconds`).
 
-**The push.** The tenant's Stratum, with tacplus's generated publisher, holds one `configpush.ConfigPush/Push` stream
-to kernel: a snapshot when it opens, then each new version, under kernel's registered `tenant_slice_field` 1.
-Kernel serves tacplus's generated receiver. It admits only `spiffe://<td>/tenants/<tid>/services/stratum` in its own
-trust domain, for a tid its tenant registry holds (#69); anything else is PERMISSION_DENIED. A version that is not
-above the one held is acked `STALE` and changes nothing. Kernel holds the settings in memory only, so after a restart
-it holds none until each tenant's Stratum reconnects and pushes its snapshot again.
+**Writing them.** `kernel.TenantAdmin.UpdateTenantConfig` replaces the whole tenant config: read it with
+`GetTenantConfig`, set `kernel.settings`, write it back. The settings decide who becomes a principal of the tenant, so
+changing them takes the same authority as any other authority-bearing field: `UPDATE_TENANT_CONFIG`,
+`UPDATE_TENANT_GRANTS` and entitlements that cover the tenant's ceiling (#35).
 
-**Fail closed.** A sign-in into a tenant kernel holds no settings for is refused PERMISSION_DENIED before anything is
+**Durable.** The write is answered once kernel's disk snapshot holds it. A restarted kernel restores the settings with
+the rest of the tenant's config before it serves, so signing in never waits for the tenant's Stratum.
+A write answered with an error may already be live, as for any tenant config write: read the config back and write it
+again.
+
+**Fail closed.** A sign-in into a tenant with no settings is refused PERMISSION_DENIED before anything is
 written. This covers a people provider's login that the claim matchers route to the tenant, a login through the
 tenant's own IdP, and the CLI broker's. A people-provider login is also refused when the settings do not offer
 that provider. The reserved `people` tenant, the root and `/system` need no settings. A sub-tenant signs in under

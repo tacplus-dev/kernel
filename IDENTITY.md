@@ -921,7 +921,8 @@ tid misleads people too.
 ## 2026-11-20 — The tenant registry in the system tenant's Stratum (#69)
 
 Tenant existence is system data; a tenant's settings are tenant data (tacplus-dev/roadmap
-`decisions/skipper-and-admiral-2026-11-01.md`, 2026-11-19). The operator writes a tenant into the registry, one
+`decisions/skipper-and-admiral-2026-11-01.md`, 2026-11-19), except its sign-in settings, which are kernel's own
+since #134 (README, "A tenant's sign-in settings"). The operator writes a tenant into the registry, one
 versioned record, when it approves the tenant; kernel reads it at boot and on change. A tenant's workloads get their
 identity from the registry, so kernel serves a tenant before it has any of the tenant's settings. Jody accepted the
 five recommendations on #69 (2026-11-20).

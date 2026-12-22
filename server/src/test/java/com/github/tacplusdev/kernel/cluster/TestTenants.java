@@ -102,7 +102,7 @@ final class TestTenants {
 		return new Caller(payload.toString(), "test");
 	}
 
-	/** A tenant's sign-in settings offering {@code providers}, valid as the receiver validates them. */
+	/** A tenant's sign-in settings offering {@code providers}, valid as kernel validates them. */
 	static Credentials.KernelTenantSettings signInSettings(Signin.Provider... providers) {
 		return Credentials.KernelTenantSettings.newBuilder()
 				.setSignin(Signin.Tenant.newBuilder()

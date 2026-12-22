@@ -3,7 +3,6 @@
 
 package com.github.tacplusdev.kernel.cluster;
 
-import com.github.tacplusdev.kernel.model.chassis.configpush.ConfigPushReceiver;
 import com.github.tacplusdev.kernel.model.chassis.spiffe.Spiffe;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException;
@@ -179,59 +178,6 @@ final class TenantRegistry {
 				remove(tid);
 			}
 		}
-	}
-
-	/**
-	 * Whether the registry holds {@code tid}: the tenants whose Stratum may push
-	 * kernel their settings ({@link TenantSettings}, kernel#70). A suspended
-	 * tenant is held: its settings still reach kernel, and its suspension is
-	 * kernel's to enforce.
-	 */
-	synchronized boolean holdsTenant(String tid) {
-		return entries.containsKey(tid);
-	}
-
-	/**
-	 * The tids whose Stratum may push kernel their settings ({@link TenantSettings},
-	 * kernel#70): with a registry followed, the tids it holds ({@link #holdsTenant}).
-	 * With none ({@code Config.tenant_registry_tid} empty), also the tid of each
-	 * tenant of {@code Config.tenants}, read from its record at each push, the tid
-	 * kernel serves its sign-ins under ({@link TenantIds#tidOfNamespace}): else no
-	 * such fleet's tenant ever has settings, and every sign-in into it is refused.
-	 */
-	ConfigPushReceiver.TenantRegistry pushers(boolean registryFollowed, List<Kernel.BootstrapTenant> configured) {
-		if (registryFollowed) {
-			return this::holdsTenant;
-		}
-		return tid -> {
-			if (tid == null || tid.isEmpty()) {
-				return false;
-			}
-			try {
-				var row = configMap.getTenantIds(tid);
-				String ns = row.getTenantNamespace();
-				if (!row.getTid().isEmpty() && row.getTombstonedAtMs() != 0) {
-					return false;
-				}
-				// A terminal ID always overrides restored trust and bootstrap settings.
-				if (holdsTenant(tid)) {
-					return true;
-				}
-				for (Kernel.BootstrapTenant tenant : configured) {
-					if (tid.equals(configMap.getTenants(TENANTS_PREFIX + tenant.getName()).getTid())) {
-						return true;
-					}
-				}
-				if (TenantIds.isWellFormed(tid) && !TenantIds.isReserved(tid)
-						&& ns.equals(TenantIds.topTenantOf(ns))) {
-					var record = configMap.getTenants(ns);
-					return tid.equals(record.getTid()) && record.getStatus() == Kernel.TenantStatus.TENANT_STATUS_ACTIVE;
-				}
-			} catch (ProtoException e) {
-				return false;
-			}
-			return false;
-		};
 	}
 
 	/** The held entries, by tid, for the disk snapshot. */

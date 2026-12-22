@@ -40,7 +40,12 @@ final class RecordingOpaServer implements AutoCloseable {
 			Proxypolicy.ProxyPolicyEvalResult.newBuilder().setAllow(true).build();
 
 	RecordingOpaServer(String namespace) throws IOException {
-		server = ServerBuilder.forPort(0)
+		this(namespace, ServerBuilder.forPort(0));
+	}
+
+	/** On {@code builder}'s own transport: a kernel that dials it as it dials the real UncleOPA. */
+	RecordingOpaServer(String namespace, ServerBuilder<?> builder) throws IOException {
+		server = builder
 				.addService(new com.github.tacplusdev.kernel.model.types.vservices.userentitlements.OpaEvalGrpc
 						.OpaEvalImplBase() {
 					@Override
@@ -71,6 +76,10 @@ final class RecordingOpaServer implements AutoCloseable {
 		channel = ManagedChannelBuilder.forAddress("localhost", server.getPort())
 				.usePlaintext()
 				.build();
+	}
+
+	int port() {
+		return server.getPort();
 	}
 
 	OpaEvalGrpcClient entitlementClient() {

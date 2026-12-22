@@ -944,25 +944,8 @@ public class ClusterServer {
 					peopleGraph);
 			identityService.setPeopleSignupsPaused(cfg::getPeopleSignupsPaused);
 			identityService.setPersonalNamespace(tenantTypes.personalNamespace());
-			// The tenants' sign-in settings (kernel#70): each tenant's Stratum pushes
-			// its KernelTenantSettings over configpush.ConfigPush, admitted only from
-			// spiffe://<td>/tenants/<tid>/services/stratum for a tid the tenant
-			// registry holds. Kernel keeps the settings in memory only. tacplus generates
-			// the receiver; kernel serves it, as it runs no generated ServiceManager.
-			var tenantSettings = new TenantSettings(kernelConfigMap,
-					tenantRegistry.pushers(false, cfg.getTenantsList()),
-					spiffeTrustDomain, () -> {
-						try {
-							return kernelAuthorizer.authenticateWithToken(
-									com.github.tacplusdev.kernel.model.chassis.grpcserver.Authorizer.AUTH_HEADER_CTX_KEY
-											.get()).getSubject();
-						} catch (com.github.tacplusdev.kernel.model.types.sys.errors.ProtoException e) {
-							throw io.grpc.Status.fromCodeValue(e.getCode()).asException();
-						}
-					});
-			identityService.setTenantSettings(tenantSettings::byNamespace);
-			serverBuilder.addService(tenantSettings.receiver());
-			logger.info("configpush.ConfigPush registered: tenants' sign-in settings, pushed by their Stratum");
+			// The tenants' sign-in settings, from their stored configs (kernel#134).
+			identityService.setTenantSettings(new TenantSettings(kernelConfigMap)::byNamespace);
 			// GCE instance identity tokens (kernel#80): only with an audience
 			// configured does kernel take them, or read Google's JWKS at all.
 			String gceIdentityAudience = cfg.getGceIdentityAudience();

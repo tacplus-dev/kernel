@@ -389,8 +389,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	@Nullable
 	private volatile String personalNamespace;
 	/**
-	 * A tenant's pushed sign-in settings by namespace, null while kernel holds
-	 * none ({@link #setTenantSettings}): none until wired, so a sign-in into a
+	 * A tenant's sign-in settings by namespace, null when it has none
+	 * ({@link #setTenantSettings}): none until wired, so a sign-in into a
 	 * tenant fails closed.
 	 */
 	private volatile Function<String, Credentials.KernelTenantSettings> tenantSettings = namespace -> null;
@@ -619,8 +619,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	}
 
 	/**
-	 * Wires the tenants' pushed sign-in settings ({@link TenantSettings#byNamespace},
-	 * kernel#70). Until it is, kernel holds none, and every sign-in into a tenant
+	 * Wires the tenants' sign-in settings ({@link TenantSettings#byNamespace},
+	 * kernel#70). Until it is, no tenant has any, and every sign-in into a tenant
 	 * is refused.
 	 */
 	void setTenantSettings(Function<String, Credentials.KernelTenantSettings> byNamespace) {
@@ -1751,10 +1751,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 	 * The sign-in settings of the tenant a login into {@code namespace} signs in
 	 * to (kernel#70), or null when the namespace is in no tenant that has them:
 	 * the root, {@code /system} and the personal identity tenant, whose
-	 * providers are kernel's fixed table. A sign-in into a tenant kernel holds no
-	 * settings for is refused: none arrive until the tenant's Stratum pushes them,
-	 * after every restart of kernel too. So is one through a people provider the
-	 * settings do not offer.
+	 * providers are kernel's fixed table. A sign-in into a tenant with no settings
+	 * is refused. So is one through a people provider the settings do not offer.
 	 *
 	 * @param provider the people provider the login came through, or null for any
 	 *                 other login (the tenant's own IdP, the CLI broker)
@@ -1768,9 +1766,9 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 		}
 		Credentials.KernelTenantSettings settings = tenantSettings.apply(namespace);
 		if (settings == null) {
-			logger.info("Refused a sign-in into {}: kernel holds no settings for it yet", tenant);
+			logger.info("Refused a sign-in into {}: it has no sign-in settings", tenant);
 			throw new StatusException(Status.PERMISSION_DENIED, "tenant " + tenant
-					+ " has no sign-in settings yet: kernel holds none until the tenant's Stratum pushes them");
+					+ " has no sign-in settings: set them with kernel.TenantAdmin.UpdateTenantConfig");
 		}
 		if (provider != null && !settings.getSignin().getProvidersList().contains(signinProvider(provider))) {
 			logger.info("Refused a sign-in into {} through {}: the tenant does not offer it", tenant, provider);
@@ -1804,8 +1802,8 @@ public class IdentityServiceImpl implements Mint.MintHandler, UserMint.UserMintH
 
 	/**
 	 * The lifetime the settings of the tenant at the top of {@code namespace}
-	 * set, capped at max_token_lifetime_seconds; {@code deployment} when kernel
-	 * holds none for it or they set none.
+	 * set, capped at max_token_lifetime_seconds; {@code deployment} when the
+	 * tenant has none or they set none.
 	 */
 	private long tenantLifetime(@Nullable String namespace,
 			java.util.function.ToLongFunction<Credentials.KernelTenantSettings> lifetime, long deployment) {

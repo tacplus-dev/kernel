@@ -47,6 +47,7 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -682,6 +683,113 @@ class TenantUniConfigAcceptanceTest {
 		assertEquals(withSecrets(cfg, MARKER), response);
 		assertEquals(response, read());
 		assertSecrets(oauthRead(), one);
+	}
+
+	// ---- sign-in settings (kernel#134) ----
+
+	private static TenantConfig withSettings(TenantConfig before, long accessLifetimeSeconds) {
+		return edit(before, b -> b.getKernelBuilder().setSettings(
+				TestTenants.signInSettings(Signin.Provider.PROVIDER_GOOGLE).toBuilder()
+						.setAccessTokenLifetimeSeconds(accessLifetimeSeconds)));
+	}
+
+	@Test
+	void otherWritesKeepTheSignInSettings() throws Exception {
+		TenantAdminServiceImpl.seedBootstrapTenants(configMap,
+				List.of(Kernel.BootstrapTenant.newBuilder().setName("acme").setTid("acme0001").build()));
+		var configured = withSettings(configured(ACME, one), 300);
+		write(configured);
+		var settings = configured.getKernel().getSettings();
+
+		updateGrants(parentAdmin(), addPair(read(), "cp-added", grants(GET)));
+		assertEquals(settings, read().getKernel().getSettings());
+		var key = parentAdmin().createWorkloadKey(Kernel.CreateWorkloadKeyRequest.newBuilder().setTenantNamespace(ACME)
+				.setPublicKey(rotator.getActiveJwk(KeyRotator.SigAlg.ES256))
+				.setSubject("spiffe://" + DOMAIN + "/tenants/acme0001/services/worker").addAudiences("tenantecho").build());
+		assertEquals(settings, read().getKernel().getSettings());
+		parentAdmin().revokeWorkloadKey(Kernel.RevokeWorkloadKeyRequest.newBuilder()
+				.setTenantNamespace(ACME).setId(key.getId()).build());
+		assertEquals(settings, read().getKernel().getSettings());
+		write(withSecrets(read(), two));
+		reload();
+		assertEquals(settings, read().getKernel().getSettings());
+		assertSecrets(oauthRead(), two);
+	}
+
+	@Test
+	void aSettingsEditKeepsTheOAuthSecrets() throws Exception {
+		write(withSettings(configured(ACME, one), 300));
+		var edited = withSettings(read(), 600);
+		write(edited);
+		reload();
+		assertEquals(edited, read());
+		assertSecrets(oauthRead(), one);
+	}
+
+	/** They decide who becomes a principal of the tenant, so editing them takes the tenant's full authority. */
+	@Test
+	void onlyTheTenantsFullAuthorityWritesSignInSettings() {
+		var before = write(withSettings(read(), 300));
+		var edited = withSettings(before, 600);
+		assertDenied(before, () -> write(as(EDITOR, ACME, UPDATE), ACME, edited));
+		assertDenied(before, () -> write(as(EDITOR, ACME, UPDATE, GET, GRANTS), ACME, edited));
+		assertDenied(before, () -> write(as(ADMIN, BETA, fullGrants()), ACME, edited));
+		assertDenied(before, () -> write(as(EDITOR, ACME, UPDATE), ACME,
+				edit(before, b -> b.getKernelBuilder().clearSettings())));
+		assertEquals(edited, write(parentAdmin(), ACME, edited));
+		assertEquals(before, write(as("cred-pair:root", "/", fullGrants()), ACME, before));
+	}
+
+	/** Snapshots are validated whole: an invalid row let into memory would fail every later save. */
+	@Test
+	void invalidSignInSettingsAreRefusedAndLaterWritesStillSave() throws Exception {
+		var before = write(withSettings(read(), 300));
+		var noSignIn = edit(before, b -> b.getKernelBuilder().getSettingsBuilder().clearSignin());
+		var negative = withSettings(before, -1);
+		var badProofAge = edit(before, b -> b.getKernelBuilder().getSettingsBuilder().getSigninBuilder()
+				.setMaxProofAgeSeconds(-1));
+		for (var invalid : List.of(noSignIn, negative, badProofAge)) {
+			expect(Status.Code.INVALID_ARGUMENT, () -> write(invalid));
+			assertEquals(before, read());
+		}
+		var unrelated = edit(before, b -> b.getKernelBuilder().getWorkloadKeyPolicyBuilder().setMaxLifetimeSeconds(60));
+		write(unrelated);
+		reload();
+		assertEquals(unrelated, read());
+	}
+
+	/**
+	 * A write whose snapshot fails is not acknowledged. As for every tenant
+	 * config write, the live value has changed: a restart restores the last
+	 * saved one, unless a later save succeeded first.
+	 */
+	@Test
+	void unsavedSignInSettingsAreNotAcknowledged() throws Exception {
+		var before = write(withSettings(read(), 300));
+		var edited = withSettings(before, 600);
+		// A regular file where the snapshot's directory has to be (IdentitySnapshotFailureTest).
+		Path saved = disk.resolve("_root");
+		Path aside = disk.resolve("aside");
+		Files.move(saved, aside);
+		Files.writeString(saved, "not a directory");
+
+		assertThrows(StatusRuntimeException.class, () -> write(edited));
+		assertEquals(edited, read());
+
+		Files.delete(saved);
+		Files.move(aside, saved);
+		reload();
+		assertEquals(before, read());
+	}
+
+	@Test
+	void aRecreatedTenantHasNoSignInSettings() throws Exception {
+		var parent = as("cred-pair:root", "/", fullGrants());
+		var first = createDisposable();
+		write(parent, DISPO, withSettings(baseline(DISPO), 300));
+		recreate(parent, first);
+		reload();
+		assertFalse(configMap.getTenantConfigs(DISPO).getConfig().getKernel().hasSettings());
 	}
 
 	@Test

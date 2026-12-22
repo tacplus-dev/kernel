@@ -61,7 +61,7 @@ What tacplus's Rust generator gives today (tacplus 2.6.17):
 | Javalin (HTTP) | `grpcserver`'s REST multiplexing, or `axum` if more is needed | Mostly |
 | opa client, Kubernetes TokenReview, Google's JWKS | Generated opa client (`depends: opa`); `httpclient` plus `token`/`jwk` | Yes |
 | gson, snakeyaml, toml4j, logback | `serde`, chassis `grpcconfig`, `logger` (redacting) | Yes |
-| configpush, tenant deletion, approval, identity managers | Chassis `configpush`, `tenantdeletion`, `approval`, `service_im`, `client_im` | Yes |
+| Tenant deletion, approval, identity managers | Chassis `tenantdeletion`, `approval`, `service_im`, `client_im` | Yes |
 
 ## 2. The order to build in
 

@@ -34,7 +34,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Exercises first-admin delegation with the entitlements of the deployed root credential. */
+/**
+ * Exercises first-admin delegation: once per tenant with a ceiling, an ancestor may install a grant-manager pair
+ * beyond its own entitlements. An unbounded tenant has no such exception.
+ */
 class FirstAdminBootstrapTest {
 	private static final String ALPHA = "/tenants/alpha";
 	private static final String ROOT_ID = "root-0f50076af3cfdb03";
@@ -48,21 +51,25 @@ class FirstAdminBootstrapTest {
 	private static final String GET = "KERNEL_TENANT_ADMIN_GET_TENANT_CONFIG";
 	private static final String UPDATE = "KERNEL_TENANT_ADMIN_UPDATE_TENANT_CONFIG";
 	private static final String CONTEXT = "OUTSIDE_PRODUCT_UPDATE_TENANT_CONTEXT";
-	private static final String CREATE_SLICE = "STRATUM_SLICE_WRITER_CREATE_TENANT_SLICE_RECORD";
-	private static final String UPDATE_SLICE = "STRATUM_SLICE_WRITER_UPDATE_TENANT_SLICE_RECORD";
-	private static final String DELETE_SLICE = "STRATUM_SLICE_WRITER_DELETE_TENANT_SLICE_RECORD";
-	private static final TokenEntitlements ADMIN_GRANTS = grants(GET, MANAGE, CREATE_SLICE, UPDATE_SLICE);
-	private static final TokenEntitlements WRITER_GRANTS = grants(CREATE_SLICE, UPDATE_SLICE);
+	private static final String CREATE_KEY = "KERNEL_TENANT_ADMIN_CREATE_WORKLOAD_KEY";
+	private static final String REVOKE_KEY = "KERNEL_TENANT_ADMIN_REVOKE_WORKLOAD_KEY";
+	private static final TokenEntitlements PARENT_GRANTS = grants(GET, MANAGE);
+	private static final TokenEntitlements ADMIN_GRANTS = grants(GET, MANAGE, CREATE_KEY, REVOKE_KEY);
+	private static final TokenEntitlements WRITER_GRANTS = grants(CREATE_KEY, REVOKE_KEY);
 	private static final TokenEntitlements CI_GRANTS = grants(GET, UPDATE, CONTEXT);
+	private static final Kernel.Constraints CEILING = Kernel.Constraints.newBuilder()
+			.setEntitlementsCeiling(grants(GET, UPDATE, MANAGE, CREATE_KEY, REVOKE_KEY, CONTEXT)).build();
 	private static final Timestamp CREATED = Timestamp.newBuilder().setSeconds(1_796_774_400L).build();
 
 	private final ConfigMap configMap = new ConfigMap(new InMemoryManager());
 	private final TenantAdminServiceImpl admin = new TenantAdminServiceImpl(configMap, () -> "kernel.test", null);
 	private Caller root;
+	/** An ancestor that manages grants and lacks the workload-key grants of the pair it installs. */
+	private Caller parent;
 
 	@BeforeEach
 	void setUp() throws InvalidProtocolBufferException {
-		TestTenants.create(admin, configMap, ALPHA);
+		TestTenants.create(admin, configMap, ALPHA, CEILING);
 		var operatorPair = pair("/", ROOT_ID, grants("KERNEL_ANY"));
 		TenantAdminServiceImpl.seedRootCredPairs(configMap, List.of(operatorPair), "/");
 		var seeded = configMap.getTenantConfigs("/").getConfig().getKernel().getCredPairs(0);
@@ -73,6 +80,7 @@ class FirstAdminBootstrapTest {
 		assertTrue(grants.containsAll(Set.of("KERNEL_ANY", "OAUTH_ANY")));
 		assertTrue(grants.stream().allMatch(grant -> grant.endsWith("_ANY")));
 		root = caller("/", ROOT_ID, seeded.getEntitlements());
+		parent = caller("/", "parent-0000000000000001", PARENT_GRANTS);
 	}
 
 	private static TokenEntitlements grants(String... names) {
@@ -123,16 +131,16 @@ class FirstAdminBootstrapTest {
 				.setTenantNamespace(ns).addAllCredPairs(requested).build());
 	}
 
-	private void writeConfig(List<CredPair> requested) {
+	private void writeConfig(Caller caller, List<CredPair> requested) {
 		var config = entry(ALPHA).getConfig().toBuilder();
 		config.getKernelBuilder().clearCredPairs().addAllCredPairs(requested);
-		admin.updateTenantConfig(root, Kernel.SetTenantConfigRequest.newBuilder()
+		admin.updateTenantConfig(caller, Kernel.SetTenantConfigRequest.newBuilder()
 				.setTenantNamespace(ALPHA).setConfig(config).build());
 	}
 
 	private CredPair bootstrap(String ns) {
 		var first = pair(ns, ADMIN_ID, ADMIN_GRANTS);
-		write(root, ns, withPairs(ns, first));
+		write(parent, ns, withPairs(ns, first));
 		return first;
 	}
 
@@ -146,7 +154,7 @@ class FirstAdminBootstrapTest {
 	}
 
 	@Test
-	void rootBootstrapsTheFirstAdminPairOnce() {
+	void anAncestorBootstrapsTheFirstAdminPairOnce() {
 		var ci = pair(ALPHA, CI_ID, CI_GRANTS);
 		seedLegacy(ALPHA, ci);
 		var first = bootstrap(ALPHA);
@@ -158,7 +166,7 @@ class FirstAdminBootstrapTest {
 	@Test
 	void secondBootstrapRefused() {
 		bootstrap(ALPHA);
-		assertRefused(ALPHA, SECOND_ID, ALREADY, () -> write(root, ALPHA,
+		assertRefused(ALPHA, SECOND_ID, ALREADY, () -> write(parent, ALPHA,
 				withPairs(ALPHA, pair(ALPHA, SECOND_ID, ADMIN_GRANTS))));
 	}
 
@@ -166,7 +174,7 @@ class FirstAdminBootstrapTest {
 		ready.countDown();
 		assertTrue(start.await(10, TimeUnit.SECONDS));
 		try {
-			write(root, ns, List.of(candidate));
+			write(parent, ns, List.of(candidate));
 			return true;
 		} catch (ProtoException e) {
 			assertEquals(ProtoException.PERMISSION_DENIED, e.getCode());
@@ -179,7 +187,7 @@ class FirstAdminBootstrapTest {
 		try (var workers = Executors.newFixedThreadPool(2)) {
 			for (int round = 0; round < 50; round++) {
 				String ns = "/tenants/race-" + round;
-				TestTenants.create(admin, configMap, ns);
+				TestTenants.create(admin, configMap, ns, CEILING);
 				var a = pair(ns, ADMIN_ID, ADMIN_GRANTS);
 				var b = pair(ns, SECOND_ID, ADMIN_GRANTS);
 				var ready = new CountDownLatch(2);
@@ -202,10 +210,10 @@ class FirstAdminBootstrapTest {
 		var ci = pair(ALPHA, CI_ID, CI_GRANTS);
 		seedLegacy(ALPHA, ci);
 		bootstrap(ALPHA);
-		write(caller("/", "slice-delegator", ADMIN_GRANTS), ALPHA, List.of(ci));
+		write(root, ALPHA, List.of(ci));
 		assertEquals(List.of(ci), pairs(ALPHA));
 		assertTrue(entry(ALPHA).getFirstAdminBootstrapped());
-		assertRefused(ALPHA, SECOND_ID, ALREADY, () -> write(root, ALPHA,
+		assertRefused(ALPHA, SECOND_ID, ALREADY, () -> write(parent, ALPHA,
 				withPairs(ALPHA, pair(ALPHA, SECOND_ID, ADMIN_GRANTS))));
 	}
 
@@ -215,15 +223,15 @@ class FirstAdminBootstrapTest {
 		var legacy = pair(ALPHA, ADMIN_ID, grants("KERNEL_ANY"));
 		seedLegacy(ALPHA, ci, legacy);
 		assertFalse(entry(ALPHA).getFirstAdminBootstrapped());
-		assertRefused(ALPHA, SECOND_ID, ALREADY, () -> write(root, ALPHA,
+		assertRefused(ALPHA, SECOND_ID, ALREADY, () -> write(parent, ALPHA,
 				withPairs(ALPHA, pair(ALPHA, SECOND_ID, ADMIN_GRANTS))));
-		writeConfig(List.of(ci));
+		writeConfig(root, List.of(ci));
 		assertTrue(entry(ALPHA).getFirstAdminBootstrapped());
-		assertRefused(ALPHA, SECOND_ID, ALREADY, () -> write(root, ALPHA,
+		assertRefused(ALPHA, SECOND_ID, ALREADY, () -> write(parent, ALPHA,
 				withPairs(ALPHA, pair(ALPHA, SECOND_ID, ADMIN_GRANTS))));
 
 		String beta = "/tenants/beta";
-		TestTenants.create(admin, configMap, beta);
+		TestTenants.create(admin, configMap, beta, CEILING);
 		var ciOnly = pair(beta, "ci-beta-0000000000000001", CI_GRANTS);
 		seedLegacy(beta, ciOnly);
 		assertFalse(entry(beta).getFirstAdminBootstrapped());
@@ -234,35 +242,47 @@ class FirstAdminBootstrapTest {
 
 	@Test
 	void bootstrapOutsideAllowedGrantsRefused() {
-		for (var outside : List.of(ADMIN_GRANTS.toBuilder().addGrants(CONTEXT).build(),
+		for (var outside : List.of(ADMIN_GRANTS.toBuilder().addGrants("KERNEL_TENANT_ADMIN_DELETE_TENANT").build(),
+				ADMIN_GRANTS.toBuilder().addGrants("KERNEL_ANY").build(),
 				ADMIN_GRANTS.toBuilder().addDataGrants("KERNEL_TENANT_NAME").build(),
 				ADMIN_GRANTS.toBuilder().setPrincipalScope("PRINCIPAL_SCOPE_ANY").build())) {
-			assertRefused(ALPHA, ADMIN_ID, "", () -> write(root, ALPHA, List.of(pair(ALPHA, ADMIN_ID, outside))));
+			assertRefused(ALPHA, ADMIN_ID, "", () -> write(parent, ALPHA, List.of(pair(ALPHA, ADMIN_ID, outside))));
 		}
 		String narrow = ALPHA + "/narrow";
 		TestTenants.create(admin, configMap, narrow, Kernel.Constraints.newBuilder()
-				.setEntitlementsCeiling(grants(GET, MANAGE)).build());
+				.setEntitlementsCeiling(PARENT_GRANTS).build());
 		assertRefused(narrow, ADMIN_ID, "", () -> bootstrap(narrow));
 
-		String bounded = ALPHA + "/bounded";
-		TestTenants.create(admin, configMap, bounded, Kernel.Constraints.newBuilder()
+		String exact = ALPHA + "/exact";
+		TestTenants.create(admin, configMap, exact, Kernel.Constraints.newBuilder()
 				.setEntitlementsCeiling(ADMIN_GRANTS).build());
-		var first = bootstrap(bounded);
-		assertEquals(List.of(first), pairs(bounded));
-		assertTrue(entry(bounded).getFirstAdminBootstrapped());
-		assertRefused(bounded, SECOND_ID, ALREADY, () -> write(root, bounded,
-				withPairs(bounded, pair(bounded, SECOND_ID, ADMIN_GRANTS))));
+		assertEquals(List.of(bootstrap(exact)), pairs(exact));
+	}
+
+	/** A top-level tenant has no ceiling unless it was created with one. */
+	@Test
+	void anUnboundedTenantHasNoBootstrap() {
+		String open = "/tenants/open";
+		TestTenants.create(admin, configMap, open);
+		assertRefused(open, ADMIN_ID, "", () -> bootstrap(open));
+		assertRefused(open, ADMIN_ID, "", () -> write(root, open,
+				List.of(pair(open, ADMIN_ID, ADMIN_GRANTS.toBuilder().addGrants(CONTEXT).build()))));
+
+		// The pair the fleet's root installs in every tenant is within root's own grants.
+		var first = pair(open, ADMIN_ID, grants(GET, MANAGE));
+		write(root, open, List.of(first));
+		assertEquals(List.of(first), pairs(open));
 	}
 
 	@Test
 	void bootstrapPairMustManageGrants() {
-		assertRefused(ALPHA, NEW_WRITER, "", () -> write(root, ALPHA, List.of(pair(ALPHA, NEW_WRITER, WRITER_GRANTS))));
+		assertRefused(ALPHA, NEW_WRITER, "", () -> write(parent, ALPHA, List.of(pair(ALPHA, NEW_WRITER, WRITER_GRANTS))));
 		var first = pair(ALPHA, ADMIN_ID, ADMIN_GRANTS);
-		assertRefused(ALPHA, SECOND_ID, "", () -> write(root, ALPHA, List.of(first, pair(ALPHA, SECOND_ID, ADMIN_GRANTS))));
+		assertRefused(ALPHA, SECOND_ID, "", () -> write(parent, ALPHA, List.of(first, pair(ALPHA, SECOND_ID, ADMIN_GRANTS))));
 
 		var existing = pair(ALPHA, ADMIN_ID, grants(GET));
 		seedLegacy(ALPHA, existing);
-		assertRefused(ALPHA, ADMIN_ID, "", () -> write(root, ALPHA, List.of(first)));
+		assertRefused(ALPHA, ADMIN_ID, "", () -> write(parent, ALPHA, List.of(first)));
 	}
 
 	@Test
@@ -275,7 +295,7 @@ class FirstAdminBootstrapTest {
 		var rotated = pair(ALPHA, NEW_WRITER, WRITER_GRANTS);
 		write(holder, ALPHA, List.of(first, rotated));
 		assertEquals(List.of(first, rotated), pairs(ALPHA));
-		var excessive = rotated.toBuilder().setEntitlements(WRITER_GRANTS.toBuilder().addGrants(DELETE_SLICE)).build();
+		var excessive = rotated.toBuilder().setEntitlements(WRITER_GRANTS.toBuilder().addGrants(UPDATE)).build();
 		assertRefused(ALPHA, NEW_WRITER, "", () -> write(holder, ALPHA, List.of(first, excessive)));
 	}
 
@@ -291,11 +311,11 @@ class FirstAdminBootstrapTest {
 	@Test
 	void updateTenantConfigNeverBootstraps() {
 		var first = pair(ALPHA, ADMIN_ID, ADMIN_GRANTS);
-		assertRefused(ALPHA, ADMIN_ID, "", () -> writeConfig(List.of(first)));
+		assertRefused(ALPHA, ADMIN_ID, "", () -> writeConfig(parent, List.of(first)));
 		assertFalse(entry(ALPHA).getFirstAdminBootstrapped());
 
 		var withinScope = pair(ALPHA, ADMIN_ID, grants(GET, MANAGE));
-		writeConfig(List.of(withinScope));
+		writeConfig(parent, List.of(withinScope));
 		assertEquals(List.of(withinScope), pairs(ALPHA));
 		assertTrue(entry(ALPHA).getFirstAdminBootstrapped());
 	}
@@ -305,7 +325,7 @@ class FirstAdminBootstrapTest {
 		var ci = pair(ALPHA, CI_ID, CI_GRANTS);
 		seedLegacy(ALPHA, ci);
 		bootstrap(ALPHA);
-		write(caller("/", "slice-delegator", ADMIN_GRANTS), ALPHA, List.of(ci));
+		write(root, ALPHA, List.of(ci));
 		String member = "stratum-0.stratum." + configMap.getTenants(ALPHA).getTid() + ".svc.cluster.local:5001";
 		TenantAdminServiceImpl.seedBootstrapTenants(configMap, List.of(Kernel.BootstrapTenant.newBuilder()
 				.setName("alpha").setTid(configMap.getTenants(ALPHA).getTid()).addStratumSeedMembers(member).build()));

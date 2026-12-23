@@ -8,30 +8,21 @@ the looper then marks it `promoted` or `declined` here with the date.
 - **A stale tenant incarnation outside kernel: tacplus's generated Authorizer** (2026-12-11, #35): kernel now refuses a token whose `tid` is not its tenant's current tid (`TenantIncarnationInterceptor`), but kernel cannot reach the products' doors. The generated Authorizer's `checkHostTenant` admits a caller at-or-below the instance's tenant by NAMESPACE (`/tenants/<name>`), and `checkRouteTenant` compares the request's route tid with the instance's own, never the caller's `tid` claim; so a recreated tenant's new instances admit the old incarnation's unexpired tokens. Proposed for tacplus (not kernel; generated code): in `verifyBearer`, on a tenant-owned instance (`hostTid` set from its subject `/tenants/<tid>/services/<svc>`), refuse PERMISSION_DENIED a token whose `tid` claim is set and differs from `hostTid`; no lookup needed. A shared (`/system`) instance serving tenants knows no current tid and would need kernel's tenant registry (TenantRegistryWatch) or a short token lifetime; and a recreated SUB-tenant is not told apart by `tid` at all (the claim names the top tenant, #32).
 - **Tenant SetConfig / UpdateConfig and history** (2026-12-10, #35): designed in docs/tenant-uniconfig.md, not built: GetConfig/SetConfig (replacement with a deletion warning)/UpdateConfig (typed keyed changes, secrets kept), per-change authority (built for UpdateTenantConfig as the grant-management authority; the typed changes reuse it), revisions holding only sanitized copies, and the migration of UpdateTenantConfig (kept as replacement, deprecated, callers moved, then removed). Five questions for Jody are in the doc. Also: oauth marking `OAuthProvider.client_secret` and `OAuthTenantConfig.signin_idp_client_secret` sensitive would let the generated redactor replace `TenantConfigSecrets`.
 - **Grant-management authority follow-ups** (2026-12-10, #35): (1) fleet-seatrials: a tenant's own pair that installs or rotates pairs (`tenantAdminGrants`, `tenant settings-writer --as` a tenant pair) needs `KERNEL_TENANT_ADMIN_UPDATE_TENANT_GRANTS` once this kernel is pinned; root (`KERNEL_ANY`) is unaffected; the ceiling `tenant create` gives must include it where a tenant manages its own pairs. (2) Review which oauth `signin` sub-fields and whether `opa.proxy_policy` are non-authority (fail closed today). (3) No mint path compares a person's OPA-evaluated entitlements with the tenant ceiling (cred_pairs are bounded when written). (4) CreateWorkloadKey registers a workload credential on its own grant, outside this rule.
-- **Who may delegate a grant no wildcard covers** (2026-12-11, fleet-seatrials#142; DECIDED: Jody chose option (c), built as
-  the one-time first-admin bootstrap, STATE.md; still open below: off-catalog literals such as `DOPPELGANGER_*`, which no
-  token carries, so no caller can delegate them and fleet-seatrials' ci-T rotation stays refused): #35's
-  delegation scope (a changed pair's old and new grants within the caller's own) and tacplus#1256's exact-only
-  `STRATUM_SLICE_WRITER_*` grants combine so that only a token that already holds an exact grant can delegate it.
-  `seedRootCredPairs` gives root only `buildFullEntitlements()` (`KERNEL_ANY`, `OAUTH_ANY`). So nobody holds the
-  slice-writer grants, and no pair holding them can be installed. The same goes for any grant outside the catalog
-  (`DOPPELGANGER_*`, compared as a literal, #81): root cannot rotate a tenant admin pair that holds one. The
-  Grant-management follow-up (1) above therefore does not hold for those grants: "root is unaffected" is true of
-  kernel grants only. `SettingsWriterDelegationTest` proves it. Options, with their consequences:
-  (a) Root's seed also holds every exact-only grant, so it can delegate them. This gives root authority it does not
-  have today. Stratum admits the slice grants only at or below the tenant, so root could not use them itself.
-  (b) An ancestor may grant within the tenant's ceiling, not its own scope. This reopens what #35 closed for every
-  ancestor: an unbounded tenant's ceiling is everything.
-  (c) A distinct first-pair bootstrap: a tenant with no admin pair may receive its first pair, bounded by its
-  ceiling, from an ancestor holding `KERNEL_TENANT_ADMIN_UPDATE_TENANT_GRANTS`. After that, #35's scope applies,
-  and the tenant's own admin (holding the slice grants) installs its writer. Authority is given once, when the
-  tenant is born, as a ceiling is. The min-admin invariant prevents re-entering that state.
-  (d) The tenant's admin pair comes through the registry onboarding (#69), written by kernel, not TenantAdmin.
-  This needs the operator's writer and must fit Jody's Dec 9 rule that the fleet pipeline supplies no tenant
-  config.
-  Recommended: (c). It keeps #35 for every later edit and gives root no new standing authority. It matches Jody's
-  "a tenant-side test client may exercise the same authorized API as a real tenant", and seatrials' client-steps
-  is already the distinct bootstrap path. Not built: the rule is Jody's.
+- **Owner question: keep or remove the one-time first-admin bootstrap** (2026-12-22, #134; it is fleet-seatrials#142's
+  option (c), approved by Jody, so removing it is Jody's): for a tenant with an `entitlements_ceiling`, an ancestor
+  holding `KERNEL_TENANT_ADMIN_UPDATE_TENANT_GRANTS` may install the first grant-manager pair beyond its own grants,
+  once (STATE.md). Nothing uses it today: the registry and the boot seed set no ceiling; only
+  `TenantProvisioning.CreateTenant` can, and no service calls it and no fleet manifest allows a caller; the one caller
+  of `UpdateTenantGrants` is the sea-trials client as root, whose wildcards cover the pair it installs. It was built so
+  a tenant's admin could install its settings writer, and that writer is gone (#134). With the exception switched off,
+  the only failures in the server suite are `FirstAdminBootstrapTest` and `TenantRecreationTest`'s own bootstrap
+  helper. Remove: nobody ever delegates a grant they lack, and `TenantConfigEntry.first_admin_bootstrapped` goes with
+  it. Keep: only if a service that lacks a tenant's admin grants will hand them over, for example Admiral once it owns
+  runtime tenants (tacplus-dev/admiral#18, which does not ask for it).
+- **Off-catalog grant literals** (2026-12-11, fleet-seatrials#142): a grant outside the catalog
+  (`DOPPELGANGER_DOPPELGANGER_UPDATE_TENANT_CONTEXT` in a kernel built alone, #81) is compared as a literal, no
+  wildcard covers it, and root's token does not carry it. So root can neither delegate it nor rotate a pair that holds
+  it (`SettingsWriterDelegationTest`).
 - **Return `configs` and the people IdP client secrets to the Admiral's sanitized read** (2026-12-10, #71): the read omits them
   because the generated sanitizer cannot redact them yet without breaking consumers' generate. Either (a) the owners mark their
   secrets so Redact<Config> recurses into configs (the name gate's unanswered fields today: admiral.Config.github_app_key,
@@ -547,3 +538,6 @@ the looper then marks it `promoted` or `declined` here with the date.
 - **Tenant-owned service identity carries the tid** (2026-10-28, #23): promoted 2026-10-28 (kernel ROADMAP.md, Next),
   built in #23 as proposed: the subject names the tid, and the namespace claim, delegate keys and grants stay on
   the name through `TenantIds.namespaceOfSubject`.
+- **Who may delegate a grant no wildcard covers** (2026-12-11, fleet-seatrials#142): promoted, option (c), the one-time
+  first-admin bootstrap. Its rule for unbounded tenants, the catalog's exact-only grants, was removed 2026-12-22 with
+  the only such grants, Stratum's slice writer (#134).

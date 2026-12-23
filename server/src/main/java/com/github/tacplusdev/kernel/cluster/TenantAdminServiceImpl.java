@@ -64,7 +64,6 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
     private static final Logger logger = LoggerFactory.getLogger(TenantAdminServiceImpl.class);
 
     static final String GRANT_MANAGEMENT = "KERNEL_TENANT_ADMIN_UPDATE_TENANT_GRANTS";
-    private static final Set<String> EXACT_ONLY_GRANTS = exactOnlyGrants();
 
     /** Canonical root of the tenant subtree; every tenant namespace lives under it. */
     private static final String TENANTS_ROOT = "/tenants";
@@ -440,7 +439,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
                 throw new ProtoException(ProtoException.PERMISSION_DENIED, field + " requires " + GRANT_MANAGEMENT);
             }
             boolean ancestorGrantsWrite = grantsRpc && callerCredPairId == null;
-            var bootstrapLimit = ancestorGrantsWrite && !bootstrapped ? allowedBootstrapGrants(own, ceiling) : null;
+            var bootstrapLimit = ancestorGrantsWrite && !bootstrapped ? ceiling : null;
             bootstrapPairId = checkPairScope(stored.getKernel().getCredPairsList(),
                     requested.getKernel().getCredPairsList(), changes.credPairIds(), own, bootstrapLimit,
                     ancestorGrantsWrite && bootstrapped);
@@ -509,25 +508,7 @@ public class TenantAdminServiceImpl implements TenantAdmin.TenantAdminHandler, T
         return entry.getFirstAdminBootstrapped() || hasGrantManager(entry.getConfig());
     }
 
-    /** Exact catalog grants that no wildcard delegates. */
-    private static Set<String> exactOnlyGrants() {
-        var tokens = Grants.tokens();
-        var exact = new HashSet<>(tokens);
-        for (String token : tokens) {
-            if (Grants.isWildcard(token)) {
-                exact.remove(token);
-                exact.removeAll(Grants.expand(token));
-            }
-        }
-        return Set.copyOf(exact);
-    }
-
-    /** A bounded tenant uses its ceiling. An unbounded tenant adds only exact-only grants to the caller's scope. */
-    private static Entitlements.TokenEntitlements allowedBootstrapGrants(Entitlements.TokenEntitlements own,
-            Entitlements.TokenEntitlements ceiling) {
-        return ceiling != null ? ceiling : own.toBuilder().addAllGrants(EXACT_ONLY_GRANTS).build();
-    }
-
+    /** {@code bootstrapLimit} bounds a first-admin pair beyond {@code own}; null allows none. */
     private static String checkPairScope(List<Credentials.CredPair> stored, List<Credentials.CredPair> requested,
             Set<String> changedIds, Entitlements.TokenEntitlements own, Entitlements.TokenEntitlements bootstrapLimit,
             boolean alreadyBootstrapped) throws ProtoException {

@@ -47,9 +47,10 @@ class SettingsWriterDelegationTest {
 	private static final String GET = "KERNEL_TENANT_ADMIN_GET_TENANT_CONFIG";
 	private static final String UPDATE = "KERNEL_TENANT_ADMIN_UPDATE_TENANT_CONFIG";
 	private static final String CONTEXT = "OUTSIDE_PRODUCT_UPDATE_TENANT_CONTEXT";
-	private static final String CREATE_SLICE = "STRATUM_SLICE_WRITER_CREATE_TENANT_SLICE_RECORD";
-	private static final String UPDATE_SLICE = "STRATUM_SLICE_WRITER_UPDATE_TENANT_SLICE_RECORD";
-	private static final TokenEntitlements WRITER_GRANTS = grants(CREATE_SLICE, UPDATE_SLICE);
+	// Grants outside the catalog: root's wildcards cover every catalog grant, and none of these.
+	private static final String CREATE_SETTINGS = "OUTSIDE_PRODUCT_CREATE_SETTINGS";
+	private static final String UPDATE_SETTINGS = "OUTSIDE_PRODUCT_UPDATE_SETTINGS";
+	private static final TokenEntitlements WRITER_GRANTS = grants(CREATE_SETTINGS, UPDATE_SETTINGS);
 	private static final TokenEntitlements CI_GRANTS = grants(GET, UPDATE, CONTEXT);
 	private static final Timestamp CREATED = Timestamp.newBuilder().setSeconds(1_796_774_400L).build();
 
@@ -200,10 +201,21 @@ class SettingsWriterDelegationTest {
 	}
 
 	@Test
+	void anAncestorCannotDelegateACatalogGrantItLacks() throws InvalidProtocolBufferException {
+		var stored = seedAlpha(false);
+		var manager = caller("/", "grant-manager", grants(TenantAdminServiceImpl.GRANT_MANAGEMENT, GET));
+		var held = replacePair(manager, SETTINGS_ID, pair(ALPHA, NEW_WRITER, grants(GET)));
+		var beyond = replacePair(manager, SETTINGS_ID, pair(ALPHA, NEW_WRITER, grants(GET, UPDATE)));
+		assertRefused(NEW_WRITER, stored, () -> updateGrants(manager, beyond));
+		updateGrants(manager, held);
+		assertEquals(held.getKernel().getCredPairsList(), storedConfig().getKernel().getCredPairsList());
+	}
+
+	@Test
 	void holderOfTheExactGrantsMayDelegateThem() throws InvalidProtocolBufferException {
 		var stored = seedAlpha(true);
-		var holder = caller("/", "slice-delegator", grants(TenantAdminServiceImpl.GRANT_MANAGEMENT, GET,
-				CREATE_SLICE, UPDATE_SLICE));
+		var holder = caller("/", "settings-delegator", grants(TenantAdminServiceImpl.GRANT_MANAGEMENT, GET,
+				CREATE_SETTINGS, UPDATE_SETTINGS));
 		var writer = pair(ALPHA, NEW_WRITER, WRITER_GRANTS);
 		var request = replacePair(holder, SETTINGS_ID, writer);
 		updateGrants(holder, request);

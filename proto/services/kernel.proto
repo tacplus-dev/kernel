@@ -3131,10 +3131,10 @@ service TenantAdmin {
   // caller's own token entitlements. UpdateTenantConfig alone cannot change
   // who holds authority. Its ceiling, min-admin and self-lockout guards apply.
   //
-  // Once per tenant, an ancestor with grant management may add its first
-  // grant-manager pair beyond the caller's scope, within the tenant's ceiling.
-  // For an unbounded tenant this adds only exact grants covered by no catalog
-  // wildcard. Removing the pair does not reopen bootstrap.
+  // Once per tenant with a ceiling, an ancestor with grant management may add
+  // its first grant-manager pair beyond the caller's scope, within that ceiling.
+  // An unbounded tenant has no such exception. Removing the pair does not
+  // reopen bootstrap.
   rpc UpdateTenantGrants(UpdateTenantGrantsRequest) returns (UpdateTenantGrantsResponse) {
     option (spec.rpc) = {principal: RPC_PRINCIPAL_USER, exposure: RPC_EXPOSURE_EXTERNAL, flags: [RPC_FLAG_AUTH_ENTITLED_USERS], target_namespace_field: "tenant_namespace"};
   }

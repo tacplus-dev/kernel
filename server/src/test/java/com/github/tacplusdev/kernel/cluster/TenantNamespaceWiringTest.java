@@ -46,17 +46,17 @@ class TenantNamespaceWiringTest {
 
     @Test
     void emptyDeploymentSkipsProjectionAndScheduler(@TempDir Path dir) throws Exception {
-        var requester = ClusterServer.tenantNamespaceRequester(ENABLED.toBuilder()
-                .clearTenantNamespaceDeployment().build(), established(dir), null, dir);
-        assertNull(requester);
-        assertNull(ClusterServer.startTenantNamespaces(config, requester));
+        var reconcile = ClusterServer.tenantNamespaceReconciler(ENABLED.toBuilder()
+                .clearTenantNamespaceDeployment().build(), established(dir), null, dir, config, () -> true);
+        assertNull(reconcile);
+        assertNull(ClusterServer.startTenantNamespaces(config, reconcile));
     }
 
     @Test
     void deploymentRequiresBoundInstallationBeforeReadingProjection(@TempDir Path dir) {
         var unbound = ENABLED.toBuilder().clearInstallation().build();
         assertThrows(IllegalStateException.class,
-                () -> ClusterServer.tenantNamespaceRequester(unbound, null, null, dir));
+                () -> ClusterServer.tenantNamespaceReconciler(unbound, null, null, dir, config, () -> true));
     }
 
     @Test
@@ -64,7 +64,7 @@ class TenantNamespaceWiringTest {
         var installation = established(dir);
         Files.writeString(dir.resolve("namespace"), "tac-other");
         assertThrows(IllegalStateException.class,
-                () -> ClusterServer.tenantNamespaceRequester(ENABLED, installation, null, dir));
+                () -> ClusterServer.tenantNamespaceReconciler(ENABLED, installation, null, dir, config, () -> true));
     }
 
     @Test
@@ -81,8 +81,8 @@ class TenantNamespaceWiringTest {
         Files.writeString(dir.resolve("namespace"), "tac-test\n");
         Files.writeString(dir.resolve("ca.crt"), TestPki.Ca.create("test-ca").pem());
         // No token file. The request stops at the header provider, before any network call.
-        var requester = ClusterServer.tenantNamespaceRequester(ENABLED, established(dir), snapshot, dir);
-        var scheduler = ClusterServer.startTenantNamespaces(config, requester);
+        var reconcile = ClusterServer.tenantNamespaceReconciler(ENABLED, established(dir), snapshot, dir, config, () -> true);
+        var scheduler = ClusterServer.startTenantNamespaces(config, reconcile);
         try {
             assertTrue(saving.await(10, TimeUnit.SECONDS));
             // The synchronized read waits for the snapshot write to finish before stopping the worker.

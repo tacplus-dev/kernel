@@ -376,6 +376,11 @@ message Config {
   // Independent installation receipt for a bound kernel volume (kernel#134).
   // A bound deployment requires this receipt and the mounted installer marker.
   KernelInstallation installation = 50;
+
+  // Set by the fleet-only installer from the fleet deployment name. Kernel
+  // requests tenant namespaces only for this bound deployment. Empty leaves
+  // namespace management with Operator.
+  string tenant_namespace_deployment = 51 [(spec.assert_max_size) = 16];
 }
 
 // TraceRoles says who holds the trace roles. A role is held by a service, by

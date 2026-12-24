@@ -13,7 +13,6 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import io.grpc.Status;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -36,7 +35,7 @@ import java.util.function.Supplier;
  */
 public final class TokenReviewKubernetesTokenVerifier implements KubernetesTokenVerifier {
 
-    static final String DEFAULT_TOKEN_FILE = "/var/run/secrets/kubernetes.io/serviceaccount/token";
+    static final String DEFAULT_TOKEN_FILE = KubernetesApiClient.SERVICE_ACCOUNT.resolve("token").toString();
 
     private static final Gson GSON = new Gson();
     private static final String SERVICE_ACCOUNT_USERNAME_PREFIX = "system:serviceaccount:";
@@ -91,15 +90,8 @@ public final class TokenReviewKubernetesTokenVerifier implements KubernetesToken
         Files.readString(tokenPath, StandardCharsets.UTF_8);
         TypedClient client = KubernetesApiClient.trustingOnly(
                 Path.of(getenvDefault("KERNEL_KUBE_CA_FILE", KubernetesApiClient.DEFAULT_CA_FILE)));
-        return new TokenReviewKubernetesTokenVerifier(apiServerUri, () -> readReviewerToken(tokenPath), client);
-    }
-
-    private static String readReviewerToken(Path path) {
-        try {
-            return Files.readString(path, StandardCharsets.UTF_8).strip();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        return new TokenReviewKubernetesTokenVerifier(apiServerUri,
+                () -> KubernetesApiClient.readServiceAccountToken(tokenPath), client);
     }
 
     @Override

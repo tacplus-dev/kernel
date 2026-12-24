@@ -432,7 +432,9 @@ message BootstrapTenant {
   // CreateTenantRequest.
   repeated string services = 5 [(spec.assert_max_size) = 64];
   // Fleet-rendered resources for this permanent tid. Bootstrap only.
-  repeated BootstrapWorkload workloads = 6 [(spec.assert_max_size) = 128];
+  // One service renders multiple objects. Allow up to one per 64 bytes
+  // of the installer's 1 MiB serialized bootstrap budget.
+  repeated BootstrapWorkload workloads = 6 [(spec.assert_max_size) = 16384];
 }
 
 // BootstrapWorkload carries a single rendered Kubernetes object.

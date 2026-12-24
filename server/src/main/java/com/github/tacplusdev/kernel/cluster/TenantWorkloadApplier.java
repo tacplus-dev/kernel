@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -37,9 +38,11 @@ final class TenantWorkloadApplier implements BiConsumer<String, List<Kernel.Boot
     private final TypedClient client;
     private final String deployment;
     private final Map<String, Kernel.BootstrapTenant> tenants;
+    private final Predicate<Kernel.BootstrapTenant> active;
 
     TenantWorkloadApplier(URI apiServer, Supplier<String> token, TypedClient client, String deployment,
-            List<Kernel.BootstrapTenant> tenants) {
+            List<Kernel.BootstrapTenant> tenants, Predicate<Kernel.BootstrapTenant> active) {
+        this.active = active;
         if (apiServer.getRawPath() != null && !apiServer.getRawPath().isEmpty() && !apiServer.getRawPath().equals("/")) {
             throw new IllegalArgumentException("apiServer must have no path");
         }
@@ -55,7 +58,8 @@ final class TenantWorkloadApplier implements BiConsumer<String, List<Kernel.Boot
     @Override
     public void accept(String tid, List<Kernel.BootstrapWorkload> workloads) {
         for (var object : prepare(tid, workloads)) {
-            reconcile(object);
+            requireActive(tid);
+            reconcile(tid, object);
         }
     }
 
@@ -65,6 +69,7 @@ final class TenantWorkloadApplier implements BiConsumer<String, List<Kernel.Boot
         var observed = new HashMap<String, JsonObject>();
         for (var object : desired) {
             if (TenantWorkloadReadiness.controller(object.resource())) {
+                requireActive(tid);
                 var body = read(object);
                 if (body == null) {
                     return false;
@@ -145,10 +150,18 @@ final class TenantWorkloadApplier implements BiConsumer<String, List<Kernel.Boot
         }
     }
 
-    private void reconcile(Desired desired) {
+    private void requireActive(String tid) {
+        if (!active.test(tenants.get(tid))) {
+            throw new IllegalStateException("Tenant workload reconciliation no longer active");
+        }
+    }
+
+    private void reconcile(String tid, Desired desired) {
         if (read(desired) != null) {
             return;
         }
+        // The tenant or leadership can change while the GET is in flight.
+        requireActive(tid);
         var resource = desired.resource();
         TypedResponse<String> response;
         try {

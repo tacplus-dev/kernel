@@ -8,8 +8,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.github.tacplusdev.kernel.authz.InMemoryManager;
 import com.github.tacplusdev.kernel.model.chassis.httpclient.TypedClient;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
@@ -18,9 +20,11 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -125,7 +129,7 @@ class TenantWorkloadApplierTest {
     }
 
     private TenantWorkloadApplier applier(Kernel.BootstrapTenant tenant) {
-        return new TenantWorkloadApplier(uri, () -> "fake-token", client, "prod", List.of(tenant));
+        return new TenantWorkloadApplier(uri, () -> "fake-token", client, "prod", List.of(tenant), ignored -> true);
     }
 
     private void apply(String... manifests) {
@@ -137,6 +141,79 @@ class TenantWorkloadApplierTest {
         var failure = assertThrows(IllegalStateException.class, action::run);
         assertFalse(failure.getMessage().contains("private-marker"));
         assertNull(failure.getCause());
+    }
+
+    private static ConfigMap activeTenant() throws Exception {
+        var config = new ConfigMap(new InMemoryManager());
+        TenantIds.claim(config, TID, "/tenants/acme");
+        config.putTenants("/tenants/acme", Kernel.Tenant.newBuilder().setName("acme").setTid(TID)
+                .setStatus(Kernel.TenantStatus.TENANT_STATUS_ACTIVE).build());
+        return config;
+    }
+
+    private static Kernel.Config deployment() {
+        return Kernel.Config.newBuilder().setTenantNamespaceDeployment("prod").addTenants(tenant(APP)).build();
+    }
+
+    @Test
+    void suspensionDuringNamespaceCheckPreventsWorkloadAccess() throws Exception {
+        var config = activeTenant();
+        var row = Kernel.TenantNamespaceRequest.newBuilder().setTid(TID).build();
+        var reconcile = ClusterServer.tenantReconciliation(config, deployment(), tid -> {
+            config.putTenants("/tenants/acme", config.getTenants("/tenants/acme").toBuilder()
+                    .setStatus(Kernel.TenantStatus.TENANT_STATUS_SUSPENDED).build());
+            return new TenantNamespaceRequester.Outcome(row, true, "");
+        }, uri, () -> "fake-token", client, () -> true);
+        TenantNamespaceScheduler.runPass(config, reconcile, () -> false);
+        assertNull(TenantIds.liveTid(config, "/tenants/acme"));
+        assertTrue(calls.isEmpty());
+    }
+
+    @Test
+    void startupAppliesThenObservesOnlyWhileLeaderAndNamespaceReady() throws Exception {
+        var config = activeTenant();
+        var leader = new AtomicBoolean();
+        var requests = new ArrayList<String>();
+        var row = Kernel.TenantNamespaceRequest.newBuilder().setTid(TID).build();
+        var reconcile = ClusterServer.tenantReconciliation(config, deployment(), tid -> {
+            requests.add(tid);
+            return new TenantNamespaceRequester.Outcome(row, requests.size() > 1, "");
+        }, uri, () -> "fake-token", client, leader::get);
+
+        TenantNamespaceScheduler.runPass(config, reconcile, () -> false);
+        assertTrue(requests.isEmpty());
+        leader.set(true);
+        TenantNamespaceScheduler.runPass(config, reconcile, () -> false);
+        assertTrue(calls.isEmpty());
+        reply(404, APP_MISSING);
+        create(201);
+        reply(404, APP_MISSING);
+        TenantNamespaceScheduler.runPass(config, reconcile, () -> false);
+        String get = "GET " + APPS + "/api";
+        assertEquals(List.of(get, "POST " + APPS, get), calls);
+
+        // The next pass must check the namespace and observe the still-pending rollout again.
+        reply(200, created.toString());
+        reply(200, created.toString());
+        TenantNamespaceScheduler.runPass(config, reconcile, () -> false);
+        assertEquals(List.of(TID, TID, TID), requests);
+        assertEquals(List.of(get, "POST " + APPS, get, get, get), calls);
+    }
+
+    @Test
+    void lostLeadershipAfterNotFoundPreventsCreate() throws Exception {
+        var config = activeTenant();
+        var leader = new AtomicBoolean(true);
+        var row = Kernel.TenantNamespaceRequest.newBuilder().setTid(TID).build();
+        var reconcile = ClusterServer.tenantReconciliation(config, deployment(),
+                tid -> new TenantNamespaceRequester.Outcome(row, true, ""),
+                uri, () -> "fake-token", client, leader::get);
+        replies.add(new Reply(404, ignored -> {
+            leader.set(false);
+            return APP_MISSING;
+        }));
+        TenantNamespaceScheduler.runPass(config, reconcile, () -> false);
+        assertEquals(List.of("GET " + APPS + "/api"), calls);
     }
 
     @Test
@@ -353,7 +430,7 @@ class TenantWorkloadApplierTest {
         var tenant = tenant(CONFIG);
         var writer = new TenantWorkloadApplier(uri, () -> {
             throw new IllegalStateException("private-marker");
-        }, client, "prod", List.of(tenant));
+        }, client, "prod", List.of(tenant), ignored -> true);
         failsSafely(() -> writer.accept(TID, tenant.getWorkloadsList()));
         assertTrue(calls.isEmpty());
     }

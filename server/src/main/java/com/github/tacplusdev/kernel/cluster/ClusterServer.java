@@ -21,6 +21,7 @@ import com.github.tacplusdev.kernel.model.types.services.kernel.PeopleStateServi
 import com.github.tacplusdev.kernel.model.types.common.hazelcast.Hazelcast;
 import com.github.tacplusdev.kernel.tacplusbackend.BackendServers;
 import com.github.tacplusdev.kernel.tacplusbackend.SerializerRegistry;
+import com.github.tacplusdev.kernel.model.chassis.httpclient.TypedClient;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
 import com.github.tacplusdev.kernel.tacplusbackend.views.JwkVerifyingKeysViewServer;
 import com.hazelcast.cluster.MembershipEvent;
@@ -75,6 +76,9 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -243,7 +247,8 @@ public class ClusterServer {
 	private final KeyRotator keyRotator;
 	private final IdentitySnapshot identitySnapshot;
 	private final ConfigMap kernelConfigMap;
-	private final TenantNamespaceRequester tenantNamespaceRequester;
+	private final Consumer<String> tenantReconciliation;
+	private volatile boolean stopping;
 	private TenantNamespaceScheduler tenantNamespaceScheduler;
 	private final ImmutableCertChain signingCa;
 	private final RatisFencedLock fencedLock;
@@ -502,8 +507,8 @@ public class ClusterServer {
 			throw DiskStoreException.invalidData("Converted first sign-in state is missing FencedLock log");
 		}
 		rehydrateFromSnapshot(snapshot, identityState, caState, workloadState, kernelConfigMap);
-		this.tenantNamespaceRequester = tenantNamespaceRequester(cfg, installation, identitySnapshot,
-				KubernetesApiClient.SERVICE_ACCOUNT);
+		this.tenantReconciliation = tenantNamespaceReconciler(cfg, installation, identitySnapshot,
+				KubernetesApiClient.SERVICE_ACCOUNT, kernelConfigMap, this::canReconcileTenants);
 		restoreGrantRevocations(snapshot, liveGrants);
 		// Restore existing workload trust separately from the active directory.
 		tenantRegistry.restore(snapshot.getTenantRegistryList());
@@ -1865,8 +1870,16 @@ public class ClusterServer {
 		}
 	}
 
-	static TenantNamespaceRequester tenantNamespaceRequester(Kernel.Config cfg, InstallationMarker installation,
-			IdentitySnapshot snapshot, Path serviceAccount) {
+	private boolean canReconcileTenants() {
+		try {
+			return !stopping && !Thread.currentThread().isInterrupted() && fencedLock.isLeader();
+		} catch (IOException e) {
+			throw new UncheckedIOException("Cannot verify tenant reconciliation leadership", e);
+		}
+	}
+
+	static Consumer<String> tenantNamespaceReconciler(Kernel.Config cfg, InstallationMarker installation,
+			IdentitySnapshot snapshot, Path serviceAccount, ConfigMap config, BooleanSupplier running) {
 		String deployment = cfg.getTenantNamespaceDeployment();
 		if (deployment.isEmpty()) {
 			return null;
@@ -1880,17 +1893,44 @@ public class ClusterServer {
 				throw new IllegalStateException("Projected namespace does not match tenant namespace deployment");
 			}
 			Path token = serviceAccount.resolve("token");
-			return new TenantNamespaceRequester(snapshot, URI.create("https://kubernetes.default.svc"),
-					() -> KubernetesApiClient.readServiceAccountToken(token),
-					KubernetesApiClient.trustingOnly(serviceAccount.resolve("ca.crt")), namespace, deployment);
+			URI api = URI.create("https://kubernetes.default.svc");
+			var client = KubernetesApiClient.trustingOnly(serviceAccount.resolve("ca.crt"));
+			Supplier<String> credential = () -> {
+				if (!running.getAsBoolean()) {
+					throw new IllegalStateException("Tenant reconciliation stopped");
+				}
+				return KubernetesApiClient.readServiceAccountToken(token);
+			};
+			var requester = new TenantNamespaceRequester(snapshot, api, credential, client, namespace, deployment);
+			return tenantReconciliation(config, cfg, requester::reconcile, api, credential, client, running);
 		} catch (IOException e) {
 			throw new UncheckedIOException("Cannot load tenant namespace service account projection", e);
 		}
 	}
 
-	static TenantNamespaceScheduler startTenantNamespaces(ConfigMap config, TenantNamespaceRequester requester) {
-		return requester == null ? null
-				: TenantNamespaceScheduler.start(config, requester::reconcile, TimeUnit.SECONDS.toMillis(30));
+	static Consumer<String> tenantReconciliation(ConfigMap config, Kernel.Config cfg,
+			Function<String, TenantNamespaceRequester.Outcome> request, URI api, Supplier<String> credential,
+			TypedClient client, BooleanSupplier running) {
+		var tenants = cfg.getTenantsList();
+		var applier = new TenantWorkloadApplier(api, credential, client, cfg.getTenantNamespaceDeployment(), tenants,
+				tenant -> running.getAsBoolean()
+						&& tenant.getTid().equals(TenantIds.liveTid(config, "/tenants/" + tenant.getName())));
+		var delivery = new TenantWorkloadDelivery(tenants, request, (tid, workloads) -> {
+			applier.accept(tid, workloads);
+			if (!applier.ready(tid, workloads)) {
+				logger.debug("Tenant workloads pending for {}", tid);
+			}
+		});
+		return tid -> {
+			if (running.getAsBoolean()) {
+				delivery.accept(tid);
+			}
+		};
+	}
+
+	static TenantNamespaceScheduler startTenantNamespaces(ConfigMap config, Consumer<String> reconcile) {
+		return reconcile == null ? null
+				: TenantNamespaceScheduler.start(config, reconcile, TimeUnit.SECONDS.toMillis(30));
 	}
 
 	public void start() throws IOException {
@@ -1901,7 +1941,7 @@ public class ClusterServer {
 			keyRotator.start();
 		}
 		xidAgeing.start();
-		tenantNamespaceScheduler = startTenantNamespaces(kernelConfigMap, tenantNamespaceRequester);
+		tenantNamespaceScheduler = startTenantNamespaces(kernelConfigMap, tenantReconciliation);
 		// SERVING only now that :5000 accepts. The kubelet probes the separate
 		// 8444 listener, so reporting SERVING during construction left a pod Ready
 		// while startup was still blocked ahead of grpcServer.start().
@@ -1921,6 +1961,7 @@ public class ClusterServer {
 	 * skip the cleanup after it.
 	 */
 	public void shutdown() {
+		stopping = true;
 		try {
 			stopLogged("the key rotator", () -> {
 				if (keyRotator != null) {

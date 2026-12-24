@@ -246,8 +246,8 @@ public final class RatisFencedLock implements AutoCloseable {
 		return reply.getMessage().getContent().toByteArray();
 	}
 
-	/** isLeader reports whether this peer leads the FencedLock group now (tests). */
-	boolean isLeader() throws IOException {
+	/** isLeader reports whether this peer leads the FencedLock group now. */
+	public boolean isLeader() throws IOException {
 		return server.getDivision(GROUP_ID).getInfo().isLeader();
 	}
 

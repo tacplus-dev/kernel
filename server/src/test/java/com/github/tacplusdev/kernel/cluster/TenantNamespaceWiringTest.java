@@ -3,6 +3,8 @@
 package com.github.tacplusdev.kernel.cluster;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.github.tacplusdev.kernel.authz.InMemoryManager;
@@ -12,23 +14,92 @@ import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.CaMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.IdentityMap;
 import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.WorkloadMap;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** Kernel #135: drive the scheduler pass synchronously. */
+/** Kernel #135: production startup and deterministic scheduler passes. */
 class TenantNamespaceWiringTest {
 
     private final ConfigMap config = new ConfigMap(new InMemoryManager());
     private final List<String> calls = new ArrayList<>();
 
-    private static Runnable start(ConfigMap config, Consumer<String> reconcile) {
-        Runnable tick = () -> TenantNamespaceScheduler.runPass(config, reconcile, () -> false);
-        tick.run();
-        return tick;
+    private static final Kernel.KernelInstallation RECEIPT = Kernel.KernelInstallation.newBuilder()
+            .setInstallationId("c22b8a73-a2d1-4e33-a511-8366691aed02")
+            .setVolumeId("d3db2459-b247-4446-bf1a-86215c9c8958").build();
+    private static final Kernel.Config ENABLED = Kernel.Config.newBuilder()
+            .setInstallation(RECEIPT).setTenantNamespaceDeployment("test").build();
+
+    private static InstallationMarker established(Path dir) throws Exception {
+        Path marker = dir.resolve("marker.json");
+        Files.writeString(marker, """
+                {"version":1,"phase":"established","installation_id":"%s","volume_id":"%s"}
+                """.formatted(RECEIPT.getInstallationId(), RECEIPT.getVolumeId()));
+        return InstallationMarker.requireEstablished(marker, RECEIPT);
+    }
+
+    @Test
+    void emptyDeploymentSkipsProjectionAndScheduler(@TempDir Path dir) throws Exception {
+        var requester = ClusterServer.tenantNamespaceRequester(ENABLED.toBuilder()
+                .clearTenantNamespaceDeployment().build(), established(dir), null, dir);
+        assertNull(requester);
+        assertNull(ClusterServer.startTenantNamespaces(config, requester));
+    }
+
+    @Test
+    void deploymentRequiresBoundInstallationBeforeReadingProjection(@TempDir Path dir) {
+        var unbound = ENABLED.toBuilder().clearInstallation().build();
+        assertThrows(IllegalStateException.class,
+                () -> ClusterServer.tenantNamespaceRequester(unbound, null, null, dir));
+    }
+
+    @Test
+    void deploymentMustMatchProjectedNamespaceBeforeLoadingCa(@TempDir Path dir) throws Exception {
+        var installation = established(dir);
+        Files.writeString(dir.resolve("namespace"), "tac-other");
+        assertThrows(IllegalStateException.class,
+                () -> ClusterServer.tenantNamespaceRequester(ENABLED, installation, null, dir));
+    }
+
+    @Test
+    void enabledStartupPersistsIntentForActiveTenant(@TempDir Path dir) throws Exception {
+        activate("acme", "abcd1234");
+        var saving = new CountDownLatch(1);
+        String disk = Files.createDirectory(dir.resolve("disk")).toString();
+        var snapshot = new IdentitySnapshot(disk, null, null, null,
+                ClusterServer.snapshotReader("ConfigState", () -> {
+                    saving.countDown();
+                    return ClusterServer.snapshotConfigState(config);
+                }), null, null, null);
+        snapshot.load();
+        Files.writeString(dir.resolve("namespace"), "tac-test\n");
+        Files.writeString(dir.resolve("ca.crt"), TestPki.Ca.create("test-ca").pem());
+        // No token file. The request stops at the header provider, before any network call.
+        var requester = ClusterServer.tenantNamespaceRequester(ENABLED, established(dir), snapshot, dir);
+        var scheduler = ClusterServer.startTenantNamespaces(config, requester);
+        try {
+            assertTrue(saving.await(10, TimeUnit.SECONDS));
+            // The synchronized read waits for the snapshot write to finish before stopping the worker.
+            assertTrue(snapshot.tenantNamespaceRequests().containsKey("abcd1234"));
+        } finally {
+            scheduler.stop();
+        }
+        var reopened = new IdentitySnapshot(disk, null, null, null, null, null, null, null);
+        reopened.load();
+        var intent = reopened.tenantNamespaceRequests().get("abcd1234");
+        assertEquals("tac-test", intent.getFleetNamespace());
+        assertEquals("test", intent.getDeployment());
+        assertEquals(Kernel.TenantNamespacePhase.TENANT_NAMESPACE_PHASE_INTENDED, intent.getPhase());
+    }
+
+    private static void pass(ConfigMap config, Consumer<String> reconcile) {
+        TenantNamespaceScheduler.runPass(config, reconcile, () -> false);
     }
 
     @Test
@@ -37,7 +108,7 @@ class TenantNamespaceWiringTest {
         TenantIds.claim(config, "beta1234", "/tenants/beta");
         config.putTenants("/tenants/beta", Kernel.Tenant.newBuilder().setName("beta").setTid("beta1234")
                 .setStatus(Kernel.TenantStatus.TENANT_STATUS_SUSPENDED).build());
-        start(config, calls::add);
+        pass(config, calls::add);
         assertTrue(calls.isEmpty());
     }
 
@@ -70,17 +141,17 @@ class TenantNamespaceWiringTest {
         assertEquals(tid, TenantIds.liveTid(restored, "/tenants/acme"));
 
         var resumed = new ArrayList<Kernel.TenantNamespaceRequest>();
-        start(restored, id -> resumed.add(reopened.tenantNamespaceRequests().get(id)));
+        pass(restored, id -> resumed.add(reopened.tenantNamespaceRequests().get(id)));
         assertEquals(List.of(pending), resumed);
     }
 
     @Test
     void periodicPassDiscoversTenantCreatedAfterStartup() throws Exception {
-        Runnable tick = start(config, calls::add);
+        pass(config, calls::add);
         assertTrue(calls.isEmpty());
 
         activate("beta", "beta1234");
-        tick.run();
+        pass(config, calls::add);
         assertEquals(List.of("beta1234"), calls);
     }
 
@@ -91,13 +162,13 @@ class TenantNamespaceWiringTest {
         activate("gone", "gone1234");
         TenantIds.tombstone(config, "gone1234");
         activate("acme", "abcd1234");
-        Runnable tick = start(config, calls::add);
+        pass(config, calls::add);
         assertEquals(List.of("abcd1234"), calls);
 
         calls.clear();
         TenantIds.tombstone(config, "abcd1234");
         activate("beta", "beta1234");
-        tick.run();
+        pass(config, calls::add);
         assertEquals(List.of("beta1234"), calls);
     }
 
@@ -105,16 +176,17 @@ class TenantNamespaceWiringTest {
     void oneFailureDoesNotPreventOtherTenantsOrRetries() throws Exception {
         activate("alpha", "abcd1234");
         activate("beta", "beta1234");
-        Runnable tick = start(config, tid -> {
+        Consumer<String> reconcile = tid -> {
             calls.add(tid);
             if (calls.size() == 1) {
                 throw new IllegalStateException("temporary failure");
             }
-        });
+        };
+        pass(config, reconcile);
         assertEquals(2, calls.size());
         String failed = calls.get(0);
         calls.clear();
-        tick.run();
+        pass(config, reconcile);
         assertEquals(2, calls.size());
         assertTrue(calls.contains(failed));
     }
@@ -135,9 +207,9 @@ class TenantNamespaceWiringTest {
         TenantIds.claim(flaky, "abcd1234", "/tenants/alpha");
         flaky.putTenants("/tenants/alpha", Kernel.Tenant.newBuilder().setName("alpha").setTid("abcd1234")
                 .setStatus(Kernel.TenantStatus.TENANT_STATUS_ACTIVE).build());
-        Runnable tick = start(flaky, calls::add);
+        pass(flaky, calls::add);
         assertTrue(calls.isEmpty());
-        tick.run();
+        pass(flaky, calls::add);
         assertEquals(List.of("abcd1234"), calls);
     }
 }

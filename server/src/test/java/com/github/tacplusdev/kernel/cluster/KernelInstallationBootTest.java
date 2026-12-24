@@ -64,13 +64,26 @@ class KernelInstallationBootTest {
 
 	@Test
 	void startupFilesRetainReceiptPresence() throws Exception {
-		var config = SanitizedConfigCoverageTest.plantedConfig().config().toBuilder().clearInstallation().build();
+		var config = SanitizedConfigCoverageTest.plantedConfig().config().toBuilder().clearInstallation().clearTenantNamespaceDeployment().build();
 		var path = root.resolve("config.json");
 		var args = new String[]{"--config", path.toString()};
 		Files.writeString(path, Helpers.configToJson(config));
 		assertFalse(Bootstrap.resolveConfig(args).hasInstallation());
 		Files.writeString(path, Helpers.configToJson(config.toBuilder().setInstallation(RECEIPT).build()));
 		assertEquals(RECEIPT, Bootstrap.resolveConfig(args).getInstallation());
+	}
+
+	@Test
+	void namespaceOwnershipRequiresBoundStartupConfiguration() throws Exception {
+		var config = SanitizedConfigCoverageTest.plantedConfig().config().toBuilder()
+				.clearInstallation().setTenantNamespaceDeployment("trials");
+		var path = root.resolve("config.json");
+		var args = new String[]{"--config", path.toString()};
+		Files.writeString(path, Helpers.configToJson(config.build()));
+		assertThrows(IllegalArgumentException.class, () -> Bootstrap.resolveConfig(args));
+		Files.writeString(path, Helpers.configToJson(config.setInstallation(RECEIPT).build()));
+		assertEquals("trials", Bootstrap.resolveConfig(args).getTenantNamespaceDeployment());
+		boot("env-deployment");
 	}
 
 	@Test
@@ -120,7 +133,9 @@ class KernelInstallationBootTest {
 				"-cp", System.getProperty("java.class.path"), Node.class.getName(), phase)
 				.directory(root.toFile()).redirectError(ProcessBuilder.Redirect.INHERIT)
 				.redirectOutput(ProcessBuilder.Redirect.DISCARD);
-		if (phase.equals("env")) {
+		if (phase.equals("env-deployment")) {
+			command.environment().put("PROTO_CONFIG_TENANT_NAMESPACE_DEPLOYMENT", "elsewhere");
+		} else if (phase.equals("env")) {
 			command.environment().put("PROTO_KERNEL_INSTALLATION_INSTALLATION_ID", INSTALL);
 			command.environment().put("PROTO_KERNEL_INSTALLATION_VOLUME_ID", VOLUME);
 		}
@@ -134,10 +149,10 @@ class KernelInstallationBootTest {
 
 	static final class Node {
 		public static void main(String[] args) throws Exception {
-			if (args[0].equals("env")) {
+			if (args[0].startsWith("env")) {
 				var failure = assertThrows(IllegalArgumentException.class,
 						() -> Bootstrap.resolveConfig(new String[]{"--config", "config.json"}));
-				assertTrue(failure.getMessage().contains("receipt"));
+				assertTrue(failure.getMessage().contains(args[0].equals("env") ? "receipt" : "deployment"));
 				return;
 			}
 			var cfg = Helpers.configFromBinary(Files.readAllBytes(Path.of("config.bin")));

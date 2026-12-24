@@ -16,8 +16,8 @@ final class Pollers {
 
     /**
      * How long {@link #stop} waits for an interrupted tick to end. Shutdown stops
-     * three pollers in turn, so this bounds the poller phase alone at 15 s, half
-     * of the Kubernetes default 30 s termination grace period. It does not bound
+     * up to four pollers in turn, so this bounds the poller phase alone at 20 s of
+     * the Kubernetes default 30 s termination grace period. It does not bound
      * the rest of shutdown (the gRPC listener, Ratis, Hazelcast).
      */
     static final long STOP_SECONDS = 5;

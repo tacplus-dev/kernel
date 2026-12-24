@@ -21,6 +21,7 @@ import com.github.tacplusdev.kernel.model.types.services.kernel.PeopleStateServi
 import com.github.tacplusdev.kernel.model.types.common.hazelcast.Hazelcast;
 import com.github.tacplusdev.kernel.tacplusbackend.BackendServers;
 import com.github.tacplusdev.kernel.tacplusbackend.SerializerRegistry;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
 import com.github.tacplusdev.kernel.tacplusbackend.views.JwkVerifyingKeysViewServer;
 import com.hazelcast.cluster.MembershipEvent;
 import com.hazelcast.cluster.MembershipListener;
@@ -63,6 +64,9 @@ import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.ke
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.TenantAdmin;
 import com.github.tacplusdev.kernel.model.s2sm.internal.grpc.servers.services.kernel.TenantProvisioning;
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.URI;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -238,6 +242,9 @@ public class ClusterServer {
 	private final Server grpcServer;
 	private final KeyRotator keyRotator;
 	private final IdentitySnapshot identitySnapshot;
+	private final ConfigMap kernelConfigMap;
+	private final TenantNamespaceRequester tenantNamespaceRequester;
+	private TenantNamespaceScheduler tenantNamespaceScheduler;
 	private final ImmutableCertChain signingCa;
 	private final RatisFencedLock fencedLock;
 	/** The XID ageing sweep (kernel#20); see {@link XidAgeing}. */
@@ -414,7 +421,7 @@ public class ClusterServer {
 		final var identityState = backendServers.services().getIdentityMap();
 		final var caState = backendServers.services().getCaMap();
 		final var workloadState = backendServers.services().getWorkloadMap();
-		final var kernelConfigMap = backendServers.services().getConfigMap();
+		this.kernelConfigMap = backendServers.services().getConfigMap();
 		final var principalState = backendServers.services().getPrincipalMap();
 		final var people = backendServers.services().getPeopleMap();
 
@@ -495,6 +502,8 @@ public class ClusterServer {
 			throw DiskStoreException.invalidData("Converted first sign-in state is missing FencedLock log");
 		}
 		rehydrateFromSnapshot(snapshot, identityState, caState, workloadState, kernelConfigMap);
+		this.tenantNamespaceRequester = tenantNamespaceRequester(cfg, installation, identitySnapshot,
+				KubernetesApiClient.SERVICE_ACCOUNT);
 		restoreGrantRevocations(snapshot, liveGrants);
 		// Restore existing workload trust separately from the active directory.
 		tenantRegistry.restore(snapshot.getTenantRegistryList());
@@ -1856,6 +1865,34 @@ public class ClusterServer {
 		}
 	}
 
+	static TenantNamespaceRequester tenantNamespaceRequester(Kernel.Config cfg, InstallationMarker installation,
+			IdentitySnapshot snapshot, Path serviceAccount) {
+		String deployment = cfg.getTenantNamespaceDeployment();
+		if (deployment.isEmpty()) {
+			return null;
+		}
+		if (installation == null) {
+			throw new IllegalStateException("Tenant namespace provisioning requires a bound installation");
+		}
+		try {
+			String namespace = Files.readString(serviceAccount.resolve("namespace")).strip();
+			if (!namespace.equals("tac-" + deployment)) {
+				throw new IllegalStateException("Projected namespace does not match tenant namespace deployment");
+			}
+			Path token = serviceAccount.resolve("token");
+			return new TenantNamespaceRequester(snapshot, URI.create("https://kubernetes.default.svc"),
+					() -> KubernetesApiClient.readServiceAccountToken(token),
+					KubernetesApiClient.trustingOnly(serviceAccount.resolve("ca.crt")), namespace, deployment);
+		} catch (IOException e) {
+			throw new UncheckedIOException("Cannot load tenant namespace service account projection", e);
+		}
+	}
+
+	static TenantNamespaceScheduler startTenantNamespaces(ConfigMap config, TenantNamespaceRequester requester) {
+		return requester == null ? null
+				: TenantNamespaceScheduler.start(config, requester::reconcile, TimeUnit.SECONDS.toMillis(30));
+	}
+
 	public void start() throws IOException {
 		InstallationMarker.requireEstablished(installationPath, installationReceipt);
 		grpcServer.start();
@@ -1864,6 +1901,7 @@ public class ClusterServer {
 			keyRotator.start();
 		}
 		xidAgeing.start();
+		tenantNamespaceScheduler = startTenantNamespaces(kernelConfigMap, tenantNamespaceRequester);
 		// SERVING only now that :5000 accepts. The kubelet probes the separate
 		// 8444 listener, so reporting SERVING during construction left a pod Ready
 		// while startup was still blocked ahead of grpcServer.start().
@@ -1889,6 +1927,9 @@ public class ClusterServer {
 					keyRotator.stop();
 				}
 			});
+			if (tenantNamespaceScheduler != null) {
+				stopLogged("tenant namespace scheduler", tenantNamespaceScheduler::stop);
+			}
 			stopLogged("health-poller", () -> Pollers.stop(healthPoller, "health-poller"));
 			stopLogged("watch-jwks-poller", clusterService::close);
 			stopLogged("the kernel Authorizer", kernelAuthorizer::close);

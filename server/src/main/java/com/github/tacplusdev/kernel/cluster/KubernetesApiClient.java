@@ -8,6 +8,7 @@ import com.github.tacplusdev.kernel.model.types.sys.httpclient.Httpclient.HttpCl
 import com.github.tacplusdev.kernel.model.types.sys.httpclient.Httpclient.RetryConfig;
 import com.github.tacplusdev.kernel.model.types.sys.x509.X509.X509Cert;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
@@ -26,7 +27,8 @@ import java.util.function.Supplier;
  */
 final class KubernetesApiClient {
 
-    static final String DEFAULT_CA_FILE = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt";
+    static final Path SERVICE_ACCOUNT = Path.of("/var/run/secrets/kubernetes.io/serviceaccount");
+    static final String DEFAULT_CA_FILE = SERVICE_ACCOUNT.resolve("ca.crt").toString();
     static final int TIMEOUT_SECONDS = 10;
 
     private KubernetesApiClient() {}
@@ -51,6 +53,14 @@ final class KubernetesApiClient {
                 // sys/x509.proto: base64url of the PEM text. The client reads every block of it.
                 .addRootCerts(X509Cert.newBuilder().setBase64(Base64.getUrlEncoder().encodeToString(caPem)))
                 .build();
+    }
+
+    static String readServiceAccountToken(Path path) {
+        try {
+            return Files.readString(path).strip();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     /**

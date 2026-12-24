@@ -114,6 +114,13 @@ public class Bootstrap {
 		if (envConfig.hasInstallation()) {
 			throw new IllegalArgumentException("Kernel installation receipt must come from startup configuration");
 		}
+		if (!envConfig.getTenantNamespaceDeployment().isEmpty()) {
+			throw new IllegalArgumentException("Tenant namespace deployment must come from startup configuration");
+		}
+		if (fileConfig != null && !fileConfig.getTenantNamespaceDeployment().isEmpty()
+				&& !fileConfig.hasInstallation()) {
+			throw new IllegalArgumentException("Tenant namespace deployment requires a bound installation");
+		}
 		Kernel.Config config;
 		if (fileConfig != null && fileConfig.hasInstallation()) {
 			// Keep the bound installation's cluster and disk settings together with its receipt.

@@ -431,6 +431,13 @@ message BootstrapTenant {
   // services is the tenant's selection when its type selects by subset, as on
   // CreateTenantRequest.
   repeated string services = 5 [(spec.assert_max_size) = 64];
+  // Fleet-rendered resources for this permanent tid. Bootstrap only.
+  repeated BootstrapWorkload workloads = 6 [(spec.assert_max_size) = 128];
+}
+
+// BootstrapWorkload carries a single rendered Kubernetes object.
+message BootstrapWorkload {
+  string manifest_yaml = 1 [(spec.assert_required) = true, (spec.assert_min_size) = 1, (spec.assert_max_size) = 262144, (spec.sensitive) = {}];
 }
 
 // Legacy wire format. Kernel no longer consumes overrides. Deploy fleet

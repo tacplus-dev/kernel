@@ -84,7 +84,9 @@ class SanitizedConfigCoverageTest {
 						.setLevel(Logger.Level.LEVEL_INFO))
 				.setRateLimit(Hazelcast.RateLimitConfig.getDefaultInstance())
 				.setTls(chain("tls", plants)).setSigningCa(chain("signing_ca", plants))
-				.addTenants(Kernel.BootstrapTenant.newBuilder().setName("acme"));
+				.addTenants(Kernel.BootstrapTenant.newBuilder().setName("acme")
+						.addWorkloads(Kernel.BootstrapWorkload.newBuilder().setManifestYaml("workload-marker")));
+		plants.add(new Plant("tenants[].workloads[].manifest_yaml", "workload-marker", false));
 		config.getPeopleIdpCredentialsBuilder(0).setClientId("public-client-id")
 				.setProvider(Kernel.PeopleIdpProvider.PEOPLE_IDP_PROVIDER_GOOGLE);
 		Kernel.Config live = Helpers.configDefaults(config.build()).build();
@@ -223,6 +225,7 @@ class SanitizedConfigCoverageTest {
 			assertTrue(paths.stream().anyMatch(p -> p.startsWith("configs." + service + "_config.")), service);
 		}
 		assertTrue(paths.stream().anyMatch(p -> p.startsWith("people_idp_credentials") && p.endsWith(".client_secret")), "idp secret");
+		assertTrue(paths.stream().anyMatch(p -> p.startsWith("tenants") && p.endsWith(".manifest_yaml")), "bootstrap workload");
 		fixture.checkRepresentations(full, before, true);
 		Kernel.Config sanitized = SanitizedConfigRead.sanitize(full);
 		assertEquals(copy, full);

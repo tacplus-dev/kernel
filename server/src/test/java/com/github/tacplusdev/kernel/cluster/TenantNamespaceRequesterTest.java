@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.github.tacplusdev.kernel.authz.InMemoryManager;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.DiskStoreException;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.Snapshot;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.stores.DiskStores;
@@ -15,6 +16,7 @@ import com.github.tacplusdev.kernel.model.chassis.httpclient.TypedClient;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Helpers;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel.TenantNamespacePhase;
+import com.github.tacplusdev.kernel.tacplusbackend.services.kernel.ConfigMap;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -179,6 +181,20 @@ class TenantNamespaceRequesterTest {
         var created = restart().resume().get(TID);
         assertEquals(TenantNamespacePhase.TENANT_NAMESPACE_PHASE_REQUESTED, created.request().getPhase());
         assertNotEquals("foreign-uid", created.request().getRequestUid());
+    }
+
+    @Test
+    void startupAdvancesPendingRequestWithoutAnotherCreate() throws Exception {
+        requester(open()).reconcile(TID);
+        api.ready(TID, CHILD, "child-uid-1");
+        var config = new ConfigMap(new InMemoryManager());
+        TenantIds.claim(config, TID, "/tenants/acme");
+        config.putTenants("/tenants/acme", Kernel.Tenant.newBuilder().setName("acme").setTid(TID)
+                .setStatus(Kernel.TenantStatus.TENANT_STATUS_ACTIVE).build());
+
+        TenantNamespaceScheduler.runPass(config, restart()::reconcile, () -> false);
+        assertEquals(TenantNamespacePhase.TENANT_NAMESPACE_PHASE_READY, onDisk().getPhase());
+        assertEquals(1, api.posts.size());
     }
 
     @Test

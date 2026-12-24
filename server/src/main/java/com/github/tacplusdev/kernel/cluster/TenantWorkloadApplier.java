@@ -18,6 +18,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -26,7 +27,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
-/** Create-only delivery of a ready tenant's bootstrap declarations. No workload readiness inference. */
+/** Create-only delivery of a ready tenant's bootstrap declarations. Readiness is checked separately. */
 final class TenantWorkloadApplier implements BiConsumer<String, List<Kernel.BootstrapWorkload>> {
     private static final String OWNER = "kernel.tacplus.dev/workload-owner";
     private static final Set<String> FRESH_METADATA = Set.of("name", "namespace", "labels", "annotations");
@@ -53,16 +54,36 @@ final class TenantWorkloadApplier implements BiConsumer<String, List<Kernel.Boot
 
     @Override
     public void accept(String tid, List<Kernel.BootstrapWorkload> workloads) {
+        for (var object : prepare(tid, workloads)) {
+            reconcile(object);
+        }
+    }
+
+    /** Read-only pass. Verify every declared controller before looking up any claims. */
+    boolean ready(String tid, List<Kernel.BootstrapWorkload> workloads) {
+        var desired = prepare(tid, workloads);
+        var observed = new HashMap<String, JsonObject>();
+        for (var object : desired) {
+            if (TenantWorkloadReadiness.controller(object.resource())) {
+                var body = read(object);
+                if (body == null) {
+                    return false;
+                }
+                observed.put(object.resource().objectPath(), body);
+            }
+        }
+        return TenantWorkloadReadiness.ready(desired.stream().map(Desired::resource).toList(), observed,
+                path -> observed.computeIfAbsent(path, this::readClaim));
+    }
+
+    private List<Desired> prepare(String tid, List<Kernel.BootstrapWorkload> workloads) {
         var tenant = tenants.get(tid);
         if (tenant == null || !tenant.getWorkloadsList().equals(workloads)) {
             throw new IllegalArgumentException("Undeclared tenant workloads");
         }
         // The default validator refuses even Coop RBAC. Finish all preparation before the first GET.
         var resources = TenantWorkloadResources.prepare(deployment, tenant.getName(), tid, tenant.getWorkloadsList());
-        var desired = resources.stream().map(resource -> prepare(tenant.getName(), resource)).toList();
-        for (var object : desired) {
-            reconcile(object);
-        }
+        return resources.stream().map(resource -> prepare(tenant.getName(), resource)).toList();
     }
 
     private record Desired(Resource resource, JsonObject body, String owner) {
@@ -125,7 +146,7 @@ final class TenantWorkloadApplier implements BiConsumer<String, List<Kernel.Boot
     }
 
     private void reconcile(Desired desired) {
-        if (read(desired)) {
+        if (read(desired) != null) {
             return;
         }
         var resource = desired.resource();
@@ -136,34 +157,42 @@ final class TenantWorkloadApplier implements BiConsumer<String, List<Kernel.Boot
                     desired.body().toString().getBytes(StandardCharsets.UTF_8), TenantWorkloadApplier::utf8,
                     RequestOptions.NONE);
         } catch (HttpStatusException e) {
-            if (e.statusCode() == 409 && read(desired)) {
+            if (e.statusCode() == 409 && read(desired) != null) {
                 return;
             }
-            throw failure(resource, "POST", e.statusCode());
+            throw failure(resource.kind(), "POST", e.statusCode());
         } catch (RuntimeException e) {
-            throw failure(resource, "POST", 0);
+            throw failure(resource.kind(), "POST", 0);
         }
         verify(desired, response, "POST", 201);
     }
 
-    /** Only a Kubernetes NotFound for this exact resource permits creation. */
-    private boolean read(Desired desired) {
+    private JsonObject read(Desired desired) {
         var resource = desired.resource();
-        TypedResponse<String> response;
+        var response = get(resource.objectPath(), resource.kind(), desired);
+        return response == null ? null : verify(desired, response, "GET", 200);
+    }
+
+    private JsonObject readClaim(String path) {
+        String kind = "PersistentVolumeClaim";
+        var response = get(path, kind, null);
+        return response == null ? null : parse(response, kind, "GET", 200);
+    }
+
+    private TypedResponse<String> get(String path, String kind, Desired desired) {
         try {
             // trace: unrelated: the Kubernetes API server takes no trace_id.
-            response = client.doGetResponse(apiServer.resolve(resource.objectPath()).toString(),
+            return client.doGetResponse(apiServer.resolve(path).toString(),
                     TenantWorkloadApplier::utf8, RequestOptions.NONE);
         } catch (HttpStatusException e) {
-            if (e.statusCode() == 404 && notFound(desired, e.body())) {
-                return false;
+            // Claims are read-only. Only an exact Kubernetes NotFound permits creation.
+            if (e.statusCode() == 404 && (desired == null || notFound(desired, e.body()))) {
+                return null;
             }
-            throw failure(resource, "GET", e.statusCode());
+            throw failure(kind, "GET", e.statusCode());
         } catch (RuntimeException e) {
-            throw failure(resource, "GET", 0);
+            throw failure(kind, "GET", 0);
         }
-        verify(desired, response, "GET", 200);
-        return true;
     }
 
     private static boolean notFound(Desired desired, byte[] bytes) {
@@ -185,12 +214,20 @@ final class TenantWorkloadApplier implements BiConsumer<String, List<Kernel.Boot
         }
     }
 
-    private static void verify(Desired desired, TypedResponse<String> response, String method, int expected) {
+    private static JsonObject parse(TypedResponse<String> response, String kind, String method, int expected) {
         if (response.statusCode() != expected) {
-            throw failure(desired.resource(), method, response.statusCode());
+            throw failure(kind, method, response.statusCode());
         }
         try {
-            var object = JSON.fromJson(response.body(), JsonObject.class);
+            return JSON.fromJson(response.body(), JsonObject.class);
+        } catch (RuntimeException e) {
+            throw failure(kind, method, 0);
+        }
+    }
+
+    private static JsonObject verify(Desired desired, TypedResponse<String> response, String method, int expected) {
+        var object = parse(response, desired.resource().kind(), method, expected);
+        try {
             var metadata = object.getAsJsonObject("metadata");
             var declared = desired.body();
             String uid = string(metadata, "uid");
@@ -201,7 +238,7 @@ final class TenantWorkloadApplier implements BiConsumer<String, List<Kernel.Boot
                     && uid != null && !uid.isBlank() && !metadata.has("deletionTimestamp")
                     && !metadata.has("ownerReferences")
                     && desired.owner().equals(string(metadata.getAsJsonObject("annotations"), OWNER))) {
-                return;
+                return object;
             }
         } catch (RuntimeException e) {
             // Parser errors and response bodies can contain sensitive data.
@@ -222,8 +259,8 @@ final class TenantWorkloadApplier implements BiConsumer<String, List<Kernel.Boot
         return new String(bytes, StandardCharsets.UTF_8);
     }
 
-    private static IllegalStateException failure(Resource resource, String method, int code) {
-        return new IllegalStateException("Kubernetes " + method + " " + resource.kind() + " failed"
+    private static IllegalStateException failure(String kind, String method, int code) {
+        return new IllegalStateException("Kubernetes " + method + " " + kind + " failed"
                 + (code == 0 ? "" : " HTTP " + code));
     }
 }

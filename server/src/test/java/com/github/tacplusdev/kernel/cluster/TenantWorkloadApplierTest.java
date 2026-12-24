@@ -140,6 +140,91 @@ class TenantWorkloadApplierTest {
     }
 
     @Test
+    void observesOnlyVerifiedControllersAndTheirExactClaimsOnEachPass() {
+        String store = APP.replace("Deployment", "StatefulSet") + """
+                spec:
+                  replicas: 2
+                  ordinals: {start: 3}
+                  volumeClaimTemplates: [{metadata: {name: data}}]
+                """;
+        var tenant = tenant(CONFIG, store);
+        var reader = applier(tenant);
+        var workloads = tenant.getWorkloadsList();
+        reply(404, APP_MISSING.replace("deployments", "statefulsets"));
+        create(201);
+        apply(store);
+        calls.clear();
+        created.getAsJsonObject("metadata").addProperty("generation", 1);
+        created.add("status", JsonParser.parseString("""
+                {"observedGeneration":1,"replicas":2,"updatedReplicas":2,"readyReplicas":2,
+                 "availableReplicas":2,"currentReplicas":2,"currentRevision":"a","updateRevision":"a"}
+                """));
+        String controller = created.toString();
+        String claim = """
+                {"apiVersion":"v1","kind":"PersistentVolumeClaim",
+                 "metadata":{"namespace":"%s","name":"data-api-3","uid":"pvc-3"},"status":{"phase":"Bound"}}
+                """.formatted(NS);
+        reply(200, controller);
+        reply(200, claim);
+        reply(200, claim.replace("api-3", "api-4").replace("pvc-3", "pvc-4"));
+        assertTrue(reader.ready(TID, workloads));
+        String get = "GET " + APPS.replace("deployments", "statefulsets") + "/api";
+        String pvc = "GET /api/v1/namespaces/" + NS + "/persistentvolumeclaims/data-api-";
+        assertEquals(List.of(get, pvc + "3", pvc + "4"), calls);
+
+        reply(200, controller);
+        reply(200, claim);
+        reply(200, claim);
+        assertFalse(reader.ready(TID, workloads));
+        reply(200, controller);
+        reply(404, "private-marker");
+        assertFalse(reader.ready(TID, workloads));
+        for (int code : List.of(403, 200)) {
+            reply(200, controller);
+            reply(code, "private-marker");
+            failsSafely(() -> reader.ready(TID, workloads));
+        }
+        assertTrue(calls.stream().allMatch(call -> call.startsWith("GET ")));
+    }
+
+    @Test
+    void missingOrUnverifiedDeploymentCannotAdvanceOrTriggerClaimReads() {
+        String app = APP + "spec: {replicas: 1, template: {spec: {volumes: [{persistentVolumeClaim: {claimName: data}}]}}}";
+        var tenant = tenant(app);
+        var reader = applier(tenant);
+        var workloads = tenant.getWorkloadsList();
+        assertThrows(IllegalArgumentException.class, () -> reader.ready(TID, tenant(CONFIG).getWorkloadsList()));
+        assertTrue(calls.isEmpty());
+        reply(404, APP_MISSING);
+        assertFalse(reader.ready(TID, workloads));
+        assertEquals(List.of("GET " + APPS + "/api"), calls);
+        reply(404, APP_MISSING);
+        create(201);
+        apply(app);
+        calls.clear();
+        created.getAsJsonObject("metadata").addProperty("generation", 1);
+        created.add("status", JsonParser.parseString("""
+                {"observedGeneration":1,"replicas":1,"updatedReplicas":1,"readyReplicas":1,"availableReplicas":1}
+                """));
+        String controller = created.toString();
+        for (String body : List.of(controller.replace(OWNER, "other"), controller.replace("uid-1", ""),
+                controller.replace("\"uid\"", "\"ownerReferences\":[],\"uid\""))) {
+            reply(200, body);
+            failsSafely(() -> reader.ready(TID, workloads));
+        }
+        assertEquals(java.util.Collections.nCopies(3, "GET " + APPS + "/api"), calls);
+        calls.clear();
+        reply(200, controller);
+        reply(200, """
+                {"apiVersion":"v1","kind":"PersistentVolumeClaim",
+                 "metadata":{"namespace":"%s","name":"data","uid":"pvc-1"},"status":{"phase":"Bound"}}
+                """.formatted(NS));
+        assertTrue(reader.ready(TID, workloads));
+        assertEquals(List.of("GET " + APPS + "/api",
+                "GET /api/v1/namespaces/" + NS + "/persistentvolumeclaims/data"), calls);
+    }
+
+    @Test
     void rejectsWholeGroupBeforeAnyCall() {
         assertThrows(IllegalArgumentException.class, () -> apply(CONFIG, CONFIG));
         for (String invalid : List.of(APP.replace(NS, "other"), APP.replace("apps/v1", "apps/v2"),

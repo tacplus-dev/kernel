@@ -49,7 +49,7 @@ class TenantWorkloadReadinessTest {
 
     private static JsonObject bound(String name) {
         return JsonParser.parseString("""
-                {"apiVersion":"v1","kind":"PersistentVolumeClaim","metadata":{"namespace":"%s","name":"%s"},
+                {"apiVersion":"v1","kind":"PersistentVolumeClaim","metadata":{"namespace":"%s","name":"%s","uid":"pvc-1"},
                  "status":{"phase":"Bound"}}
                 """.formatted(NS, name)).getAsJsonObject();
     }
@@ -155,6 +155,31 @@ class TenantWorkloadReadinessTest {
             observed.put(CLAIMS + name, bound(name));
         }
         assertTrue(TenantWorkloadReadiness.ready(List.of(store), observed));
+    }
+
+    @Test
+    void rejectsUnsafeClaimPathsAndMismatchedGeneratedClaimIdentity() {
+        for (String name : List.of("../other", "data?watch=true", "data%2fother", "a#b", "..")) {
+            var api = declare("Deployment",
+                    "{template: {spec: {volumes: [{persistentVolumeClaim: {claimName: '" + name + "'}}]}}}");
+            assertFalse(TenantWorkloadReadiness.ready(List.of(api),
+                    Map.of(api.objectPath(), rolledOut(api, 1), CLAIMS + name, bound(name))));
+        }
+        var store = declare("StatefulSet", "{volumeClaimTemplates: [{metadata: {name: data}}]}");
+        var claim = bound("data-app-0");
+        var observed = Map.of(store.objectPath(), rolledOut(store, 1), CLAIMS + "data-app-0", claim);
+        var metadata = claim.getAsJsonObject("metadata");
+        metadata.remove("uid");
+        assertFalse(TenantWorkloadReadiness.ready(List.of(store), observed));
+        metadata.addProperty("uid", " ");
+        assertFalse(TenantWorkloadReadiness.ready(List.of(store), observed));
+        metadata.addProperty("uid", "pvc-1");
+        for (String field : List.of("apiVersion", "kind")) {
+            var previous = claim.get(field);
+            claim.addProperty(field, "other");
+            assertFalse(TenantWorkloadReadiness.ready(List.of(store), observed));
+            claim.add(field, previous);
+        }
     }
 
     @Test

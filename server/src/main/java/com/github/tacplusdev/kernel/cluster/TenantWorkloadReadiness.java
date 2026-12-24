@@ -7,15 +7,29 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
+import java.util.regex.Pattern;
 
 /** Evaluates one prepared tenant group against a snapshot keyed by Kubernetes object path. */
 final class TenantWorkloadReadiness {
+    private static final Pattern CLAIM_NAME = Pattern.compile(
+            "[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*");
+
     private TenantWorkloadReadiness() {}
 
     static boolean ready(List<Resource> declared, Map<String, JsonObject> observed) {
+        return ready(declared, observed, observed::get);
+    }
+
+    static boolean controller(Resource resource) {
+        return resource.kind().equals("Deployment") || resource.kind().equals("StatefulSet");
+    }
+
+    static boolean ready(List<Resource> declared, Map<String, JsonObject> observed,
+            Function<String, JsonObject> claimAt) {
         boolean hasController = false;
         for (var resource : declared) {
-            if (!resource.kind().equals("Deployment") && !resource.kind().equals("StatefulSet")) {
+            if (!controller(resource)) {
                 continue;
             }
             hasController = true;
@@ -28,7 +42,7 @@ final class TenantWorkloadReadiness {
             }
             long replicas = spec.has("replicas") ? number(spec, "replicas") : 1;
             if (replicas < 1 || replicas > Integer.MAX_VALUE || !rolledOut(body, replicas)
-                    || !claimsBound(resource, namespace, spec, replicas, observed)) {
+                    || !claimsBound(resource, namespace, spec, replicas, claimAt)) {
                 return false;
             }
         }
@@ -55,7 +69,7 @@ final class TenantWorkloadReadiness {
     }
 
     private static boolean claimsBound(Resource resource, String namespace, JsonObject spec, long replicas,
-            Map<String, JsonObject> observed) {
+            Function<String, JsonObject> claimAt) {
         var pod = object(object(spec, "template"), "spec");
         if (pod != null && pod.has("volumes")) {
             if (!pod.get("volumes").isJsonArray()) {
@@ -67,7 +81,7 @@ final class TenantWorkloadReadiness {
                 }
                 var source = volume.getAsJsonObject();
                 if (source.has("persistentVolumeClaim")
-                        && !bound(namespace, string(object(source, "persistentVolumeClaim"), "claimName"), observed)) {
+                        && !bound(namespace, string(object(source, "persistentVolumeClaim"), "claimName"), claimAt)) {
                     return false;
                 }
             }
@@ -89,7 +103,7 @@ final class TenantWorkloadReadiness {
                 return false;
             }
             for (long ordinal = start; ordinal < start + replicas; ordinal++) {
-                if (!bound(namespace, name + "-" + resource.name() + "-" + ordinal, observed)) {
+                if (!bound(namespace, name + "-" + resource.name() + "-" + ordinal, claimAt)) {
                     return false;
                 }
             }
@@ -97,12 +111,14 @@ final class TenantWorkloadReadiness {
         return true;
     }
 
-    private static boolean bound(String namespace, String name, Map<String, JsonObject> observed) {
-        if (name == null || name.isBlank()) {
+    private static boolean bound(String namespace, String name, Function<String, JsonObject> claimAt) {
+        if (name == null || name.length() > 253 || !CLAIM_NAME.matcher(name).matches()) {
             return false;
         }
-        var claim = observed.get("/api/v1/namespaces/" + namespace + "/persistentvolumeclaims/" + name);
+        var claim = claimAt.apply("/api/v1/namespaces/" + namespace + "/persistentvolumeclaims/" + name);
+        String uid = string(object(claim, "metadata"), "uid");
         return live(claim, "v1", "PersistentVolumeClaim", namespace, name)
+                && uid != null && !uid.isBlank()
                 && "Bound".equals(string(object(claim, "status"), "phase"));
     }
 

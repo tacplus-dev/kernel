@@ -30,7 +30,6 @@ Built inside the fleet build from a manifest, not standalone. Ported from SeaBea
 - Kernel holds `tenantdeletion.TenantDeletions`, one row per tombstoned tid, read-only to the product services (#75; tacplus-dev/tacplus#475, the product layer). Hub, on its recommendation with Jody's standing agreement (tp-act-on-recommendations), 2026-11-27.
 - Keep the IdP's Entra tid as origin_tid, so a tid-routed tenant also matches on oauth's re-auth path (#79; oauth PROPOSALS.md #40). Hub, on its recommendation with Jody's standing agreement (tp-act-on-recommendations), 2026-11-29.
 - Workload tokens for VMs outside the cluster: a GCE instance identity token from an allow-listed project and service account → a 1 h workload token (#80; tacplus-dev/roadmap:decisions/offcluster-tokens-2026-11-28.md; Jody 2026-11-28)
-- The kernel in Rust: a parallel rewrite with a looper on it; the Java kernel stays in production until parity (#90). Jody, 2026-11-30: "We need to rewrite kernel in rust. Maybe we put a looper on that and see where it gets."
 - Token audience from Config, not KERNEL_K8S_TOKEN_AUDIENCE; Bootstrap reads the fixed config path (uni-config, operator#17) ([#93](https://github.com/tacplus-dev/kernel/issues/93)). Part of operator#17 (the uni-config defines a deployment entirely), approved and in the first release's scope; hub, 2026-12-01, under Jody's "I think we need all of this. And we should do it in parallel".
 
 ## Later
@@ -40,7 +39,7 @@ Built inside the fleet build from a manifest, not standalone. Ported from SeaBea
 - Release: tag from v0.1.0 and publish the image (#7; blocked on tacplus-dev/looper#12)
 - Move the identity graph to the people service (#2; blocked on tacplus-dev/people#1, tacplus-dev/tacplus#170)
 - Stratum as identity's durable record; nothing new in kernel depends on Hazelcast (tacplus-dev/roadmap:decisions/platform-direction-2026-10-23.md, tacplus-dev/roadmap:decisions/stratum-per-tenant-2026-10-25.md)
-- Remove Hazelcast from kernel; the Rust rewrite (README, tacplus-dev/roadmap:decisions/platform-direction-2026-10-23.md)
+- Rewrite Kernel in Rust (#90). No target release or committed date. Keep Java in production until parity. Historical context on Hazelcast (README, tacplus-dev/roadmap:decisions/platform-direction-2026-10-23.md)
 - Version-aware endpoint pools for canary, design needed (tacplus-dev/roadmap:decisions/fleets-and-canary-huddle-2026-10-22.md)
 
 ## Not doing

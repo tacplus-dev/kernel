@@ -6,11 +6,17 @@ import com.github.tacplusdev.kernel.model.chassis.diskstore.DiskStoreException;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.Snapshot;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.StorePath;
 import com.github.tacplusdev.kernel.model.chassis.diskstore.stores.DiskStores;
+import com.github.tacplusdev.kernel.model.types.services.kernel.Helpers;
 import com.github.tacplusdev.kernel.model.types.services.kernel.Kernel.*;
 import com.google.protobuf.ByteString;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -75,6 +81,137 @@ class ManagedRestoreTest {
         assertThrows(DiskStoreException.class, this::rebind);
         assertFalse(Files.exists(StorePath.storePath(replacement, "/", "kernel_disk_state", ".snapshot")));
         requireClosed();
+    }
+
+    private String[] arguments() throws Exception {
+        pinCut();
+        marker = Files.move(marker, root.resolve("marker.json"));
+        Files.copy(cut.path("kernel_disk_state"), primary);
+        var measured = Files.createDirectory(root.resolve("measured"));
+        Files.createDirectories(StorePath.storePath(measured, "/", "kernel_backup_manifest", ".snapshot").getParent());
+        DiskStores.saveKernelBackupManifest(measured, "/", cut.pin, Snapshot.Opts.strict());
+        var config = SanitizedConfigCoverageTest.plantedConfig().config().toBuilder()
+                .setClusterId(cut.state.getClusterId()).setDiskDir(replacement.toString()).setInstallation(target).build();
+        var file = Files.writeString(root.resolve("config.json"), Helpers.configToJson(config));
+        return new String[]{"--config", file.toString(), "--stopped", source.toString(), "--copy", cut.root.toString(),
+                "--replacement", replacement.toString(), "--pinned", retained.toString(), "--measured", measured.toString(),
+                "--manifest-sha256", HexFormat.of().formatHex(manifest.toByteArray()),
+                "--targets-sha256", RestoreInputsTest.TARGETS, "--max-bytes", Integer.toString(LIMIT)};
+    }
+
+    @Test void offlineCommandRebindsOnceAndLeavesStartupClosed() throws Exception {
+        var args = arguments();
+        var before = Files.readAllBytes(primary);
+        RestoreInstallation.restore(args, marker);
+        assertEquals(cut.state.toBuilder().setVolumeId(target.getVolumeId()).build(),
+                DiskStores.loadKernelDiskState(replacement, "/"));
+        assertArrayEquals(before, Files.readAllBytes(primary));
+        assertArrayEquals(before, Files.readAllBytes(cut.path("kernel_disk_state")));
+        assertThrows(DiskStoreException.class, () -> RestoreInstallation.restore(args, marker));
+        requireClosed();
+    }
+
+    private void rejectCommand(String[] args) throws Exception {
+        List<Path> before;
+        try (var entries = Files.list(replacement)) {
+            before = entries.sorted().toList();
+        }
+        assertThrows(Exception.class, () -> RestoreInstallation.restore(args, marker));
+        try (var entries = Files.list(replacement)) {
+            assertEquals(before, entries.sorted().toList());
+        }
+        requireClosed();
+    }
+
+    @Test void commandRequiresDetachedMarker() throws Exception {
+        var args = arguments();
+        marker = Files.move(marker, replacement.resolve("marker.json"));
+        rejectCommand(args);
+    }
+
+    @Test void commandRequiresIndependentEvidenceAndExplicitBounds() throws Exception {
+        var args = arguments();
+        rejectCommand(Arrays.copyOf(args, args.length - 2));
+        for (var change : Map.of(1, "relative.json", 3, args[5], 7, args[3], 9, args[5],
+                11, args[9], 13, "00".repeat(32), 15, "ab".repeat(32), 17, "1").entrySet()) {
+            var bad = args.clone();
+            bad[change.getKey()] = change.getValue();
+            rejectCommand(bad);
+        }
+        for (var value : List.of("0", "-1", "2147483648", "unbounded")) {
+            var bad = args.clone();
+            bad[17] = value;
+            rejectCommand(bad);
+        }
+        var measured = Path.of(args[11]);
+        DiskStores.saveKernelBackupManifest(measured, "/", cut.pin.toBuilder().setKernelGeneration(99).build(),
+                Snapshot.Opts.strict());
+        rejectCommand(args);
+        var file = StorePath.storePath(measured, "/", "kernel_backup_manifest", ".snapshot");
+        Files.delete(file);
+        rejectCommand(args);
+        Files.createLink(file, pinPath);
+        rejectCommand(args);
+    }
+
+    @Test void commandRejectsAliasedOrChangedPublication() throws Exception {
+        var args = arguments();
+        Files.delete(pinPath);
+        Files.createSymbolicLink(pinPath, cut.path("kernel_backup_manifest"));
+        rejectCommand(args);
+        Files.delete(pinPath);
+        DiskStores.saveKernelBackupManifest(retained, "/", cut.pin.toBuilder().setKernelGeneration(99).build(),
+                Snapshot.Opts.strict());
+        rejectCommand(args);
+    }
+
+    @Test void commandBindsTheConfiguredReceiptAndCluster() throws Exception {
+        var args = arguments();
+        var file = Path.of(args[1]);
+        var config = Helpers.configFromJson(Files.readString(file));
+        for (var invalid : List.of(config.toBuilder().clearInstallation(),
+                config.toBuilder().setInstallation(target.toBuilder().setVolumeId(cut.state.getVolumeId())),
+                config.toBuilder().setClusterId("other"), config.toBuilder().setDiskDir(source.toString()))) {
+            Files.writeString(file, Helpers.configToJson(invalid.build()));
+            rejectCommand(args);
+        }
+    }
+
+    @Test void restoreProcessIsSilentOrReportsOnlyGenericFailure() throws Exception {
+        var args = arguments();
+        var file = Path.of(args[1]);
+        var config = Files.readString(file);
+        Files.writeString(file, "{\"sensitive-fixture\":");
+        checkProcess(args, 1, "Kernel installation restore failed\n");
+        assertFalse(Files.exists(StorePath.storePath(replacement, "/", "kernel_disk_state", ".snapshot")));
+        Files.writeString(file, config);
+        checkProcess(args, 0, "");
+        assertEquals(target.getVolumeId(), DiskStores.loadKernelDiskState(replacement, "/").getVolumeId());
+        requireClosed();
+    }
+
+    private void checkProcess(String[] args, int status, String stderr) throws Exception {
+        var output = root.resolve("stdout");
+        var errors = root.resolve("stderr");
+        var command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp", System.getProperty("java.class.path"), Child.class.getName(), marker.toString()));
+        command.addAll(List.of(args));
+        var cmd = new ProcessBuilder(command).redirectOutput(output.toFile()).redirectError(errors.toFile());
+        cmd.environment().keySet().removeAll(List.of("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"));
+        var child = cmd.start();
+        if (!child.waitFor(30, TimeUnit.SECONDS)) {
+            child.destroyForcibly().waitFor();
+            fail("restore did not exit");
+        }
+        assertEquals(status, child.exitValue());
+        assertEquals("", Files.readString(output));
+        assertEquals(stderr, Files.readString(errors));
+    }
+
+    static class Child {
+        public static void main(String[] args) {
+            RestoreInstallation.run(Arrays.copyOfRange(args, 1, args.length), Path.of(args[0]));
+        }
     }
 
     @Test void coherentCutPredatesRevocationAndDeletion() throws Exception {

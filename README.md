@@ -190,6 +190,54 @@ no loopback (#42). `ratis_listener` (5002) is retired: nothing listens on it. Se
 | 5002 | `ratis_listener` | retired since #42: nothing listens |
 | 8444 | `health_probe_port` | plaintext health probe |
 
+## Offline Kernel restore (#134)
+
+Only the installation owner can authorize this one-shot write for a planned stop at the latest
+published cut. Keep traffic and writers excluded throughout. Hold the stopped original and immutable
+copy read-only, reserve a fresh empty replacement exclusively, and protect the config, retained
+marker and both evidence stores against changes. Verify the physical volumes independently.
+Path checks cannot establish ownership or detect every mount alias.
+
+Pin the latest publication independently of the copy. Have the store owners remeasure the cut,
+including Stratum member identities and journal histories and the fenced log. Check the actual
+replacement receipt against the complete approved target mapping. Immediately before dispatch,
+recheck ownership, approval, publication freshness and the retained marker's UID, resource version
+and exact contents. Abort on any change. Supply the retained v1 `restoring` marker read-only at
+`/etc/tacplus/installation/marker.json`.
+
+Run once with these flags in order, using absolute paths and five separate, non-nested store roots.
+
+```sh
+java -cp /app/kernel.jar com.github.tacplusdev.kernel.cluster.RestoreInstallation \
+  --config /restore/config.json \
+  --stopped /restore/stopped \
+  --copy /restore/copy \
+  --replacement /restore/replacement \
+  --pinned /restore/published \
+  --measured /restore/remeasured \
+  --manifest-sha256 "${MANIFEST_SHA256}" \
+  --targets-sha256 "${TARGETS_SHA256}" \
+  --max-bytes "${MAX_BYTES}"
+```
+
+- Use the same single-node config format as `VerifyInstallation`. Set `disk_dir` to the exact
+  replacement path, `cluster_id` to the pinned cluster and `installation` to the authorized
+  installation ID and new volume ID. Keep this file outside the store roots.
+- Supply existing DiskStores primaries in namespace `/`. The stopped root holds `kernel_disk_state`.
+  The copy holds that state and `kernel_backup_manifest`. The pinned and remeasured roots each
+  hold their own `kernel_backup_manifest` snapshot. Archives cannot substitute for primaries.
+- Pass both independently approved SHA-256 values as 64 lowercase hex digits each, excluding all
+  zeros. The first covers the exact published manifest payload returned by `Snapshot.readStrict`.
+  The second covers the complete approved target mapping. Never take either value from the marker
+  or copy. Set `MAX_BYTES` to the owner's positive decimal per-snapshot byte bound (Java `int`),
+  used for both manifests, the copied and stopped primaries and replacement readback.
+
+Exit 0 is silent and means only that Kernel rebound the volume ID and verified the written state.
+On validation or I/O failure the command exits 1 with `Kernel installation restore failed`. If a write may have begun,
+discard the replacement and obtain a fresh authorized target. Preserve the original and the marker.
+The command does no remote work, restores no member journals or Raft log, and leaves startup blocked.
+Serving requires separate current evidence and an owner-controlled transition.
+
 ## Releasing
 
 Releases are tags `vMAJOR.MINOR.PATCH` on main (on a `release/MAJOR.MINOR` branch for a patch to an older

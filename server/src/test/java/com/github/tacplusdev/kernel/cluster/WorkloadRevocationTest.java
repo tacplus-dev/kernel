@@ -36,7 +36,9 @@ import io.grpc.stub.MetadataUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -71,6 +73,7 @@ class WorkloadRevocationTest {
 
 	private KeyRotator keyRotator;
 	private WorkloadMap workloadMap;
+	@TempDir Path diskDir;
 	private Authorizer authorizer;
 	private Server server;
 	private ManagedChannel channel;
@@ -125,7 +128,7 @@ class WorkloadRevocationTest {
 				null,            // configMap
 				workloadMap,
 				new PrincipalMap(new InMemoryManager()),
-				null,            // writeIdentitySnapshot (no disk snapshot in-test)
+				disk(),
 				null,            // kubernetesTokenVerifier
 				null,            // kubernetesTokenAudience
 				null);           // webauthnRelyingParty (fail closed)
@@ -273,6 +276,33 @@ class WorkloadRevocationTest {
 
 		// Direction 2: the unrevoked sibling is untouched.
 		assertNotNull(refresh(sibling).getAccessToken());
+		assertFalse(refresh(sibling).getAccessToken().getBase64().isEmpty());
+	}
+
+	private IdentitySnapshot disk() {
+		return new IdentitySnapshot(diskDir.toString(), null, null, null, null,
+				ClusterServer.snapshotReader("revocations", () -> workloadMap.proto().getRevocationsList()), null, null);
+	}
+
+	@Test
+	void acknowledgedRevocationBlocksTheSameRefreshAfterDiskReplay() {
+		var child = bringUpWorkload("child");
+		var sibling = bringUpWorkload("sibling");
+		String id = workloadSpiffe("child");
+		revoke(id);
+		var recorded = workloadMap.getRevocations(id);
+
+		// Keep the original keys and tokens. Prove no in-memory denial survives.
+		workloadMap.deleteRevocations(id);
+		assertFalse(refresh(child).getAccessToken().getBase64().isEmpty());
+
+		var saved = disk().load();
+		assertNotNull(saved);
+		ClusterServer.rehydrateFromSnapshot(saved, null, null, workloadMap, null);
+		assertEquals(recorded, workloadMap.getRevocations(id));
+		var denied = assertThrows(StatusRuntimeException.class, () -> refresh(child));
+		assertEquals(Status.Code.PERMISSION_DENIED, denied.getStatus().getCode());
+		assertTrue(denied.getStatus().getDescription().contains(id));
 		assertFalse(refresh(sibling).getAccessToken().getBase64().isEmpty());
 	}
 
